@@ -1,0 +1,208 @@
+package com.flipcover.flip_cover_hub
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Calendar
+
+data class CctvScheduleWindow(
+    val id: Int,
+    val startHour: Int,
+    val startMin: Int,
+    val endHour: Int,
+    val endMin: Int,
+    val enabled: Boolean = true
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("startHour", startHour)
+        put("startMin", startMin)
+        put("endHour", endHour)
+        put("endMin", endMin)
+        put("enabled", enabled)
+    }
+
+    fun toMap(): Map<String, Any> = mapOf(
+        "id" to id,
+        "startHour" to startHour,
+        "startMin" to startMin,
+        "endHour" to endHour,
+        "endMin" to endMin,
+        "enabled" to enabled
+    )
+
+    companion object {
+        fun fromJson(obj: JSONObject): CctvScheduleWindow = CctvScheduleWindow(
+            id = obj.optInt("id", 1),
+            startHour = obj.optInt("startHour", 12),
+            startMin = obj.optInt("startMin", 0),
+            endHour = obj.optInt("endHour", 15),
+            endMin = obj.optInt("endMin", 0),
+            enabled = obj.optBoolean("enabled", true)
+        )
+    }
+}
+
+object CctvPrefs {
+    private const val PREF_NAME = "flip_cover_cctv_prefs"
+    private const val KEY_WINDOWS = "windows_json"
+    private const val KEY_LENS = "cctv_lens"
+    private const val KEY_QUALITY = "cctv_quality"
+    private const val KEY_FPS = "cctv_fps"
+    private const val KEY_CHUNK_MIN = "cctv_chunk_min"
+    private const val KEY_MAX_GB = "cctv_max_gb"
+    private const val KEY_MIN_FREE_GB = "cctv_min_free_gb"
+    private const val KEY_THERMAL_GUARD = "cctv_thermal_guard"
+    private const val KEY_MOTION_ONLY = "cctv_motion_only"
+    private const val KEY_TG_TOKEN = "cctv_tg_token"
+    private const val KEY_TG_CHAT = "cctv_tg_chat"
+    private const val KEY_SCHEDULER_ENABLED = "cctv_scheduler_enabled"
+
+    private fun prefs(ctx: Context) =
+        ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+
+    fun getWindows(ctx: Context): List<CctvScheduleWindow> {
+        val raw = prefs(ctx).getString(KEY_WINDOWS, null) ?: return defaultCoolingWindows()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { CctvScheduleWindow.fromJson(arr.getJSONObject(it)) }
+        } catch (_: Exception) {
+            defaultCoolingWindows()
+        }
+    }
+
+    fun saveWindows(ctx: Context, list: List<CctvScheduleWindow>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it.toJson()) }
+        prefs(ctx).edit().putString(KEY_WINDOWS, arr.toString()).apply()
+    }
+
+    fun defaultCoolingWindows(): List<CctvScheduleWindow> = listOf(
+        CctvScheduleWindow(1, 12, 0, 15, 0, true),
+        CctvScheduleWindow(2, 15, 3, 18, 0, true),
+        CctvScheduleWindow(3, 18, 3, 21, 0, true),
+        CctvScheduleWindow(4, 21, 3, 23, 59, true)
+    )
+
+    fun getConfig(ctx: Context): Map<String, Any> {
+        val p = prefs(ctx)
+        return mapOf(
+            "lensKey" to (p.getString(KEY_LENS, "back_main") ?: "back_main"),
+            "quality" to (p.getString(KEY_QUALITY, "HD") ?: "HD"),
+            "fps" to p.getInt(KEY_FPS, 15),
+            "chunkMinutes" to p.getInt(KEY_CHUNK_MIN, 30),
+            "maxGb" to p.getFloat(KEY_MAX_GB, 350f).toDouble(),
+            "minFreeGb" to p.getFloat(KEY_MIN_FREE_GB, 20f).toDouble(),
+            "thermalGuard" to p.getBoolean(KEY_THERMAL_GUARD, true),
+            "motionOnly" to p.getBoolean(KEY_MOTION_ONLY, false),
+            "tgToken" to (p.getString(KEY_TG_TOKEN, "") ?: ""),
+            "tgChatId" to (p.getString(KEY_TG_CHAT, "") ?: ""),
+            "schedulerEnabled" to p.getBoolean(KEY_SCHEDULER_ENABLED, false)
+        )
+    }
+
+    fun saveConfig(ctx: Context, map: Map<String, Any?>) {
+        val ed = prefs(ctx).edit()
+        (map["lensKey"] as? String)?.let { ed.putString(KEY_LENS, it) }
+        (map["quality"] as? String)?.let { ed.putString(KEY_QUALITY, it) }
+        (map["fps"] as? Number)?.let { ed.putInt(KEY_FPS, it.toInt()) }
+        (map["chunkMinutes"] as? Number)?.let { ed.putInt(KEY_CHUNK_MIN, it.toInt()) }
+        (map["maxGb"] as? Number)?.let { ed.putFloat(KEY_MAX_GB, it.toFloat()) }
+        (map["minFreeGb"] as? Number)?.let { ed.putFloat(KEY_MIN_FREE_GB, it.toFloat()) }
+        (map["thermalGuard"] as? Boolean)?.let { ed.putBoolean(KEY_THERMAL_GUARD, it) }
+        (map["motionOnly"] as? Boolean)?.let { ed.putBoolean(KEY_MOTION_ONLY, it) }
+        (map["tgToken"] as? String)?.let { ed.putString(KEY_TG_TOKEN, it) }
+        (map["tgChatId"] as? String)?.let { ed.putString(KEY_TG_CHAT, it) }
+        (map["schedulerEnabled"] as? Boolean)?.let { ed.putBoolean(KEY_SCHEDULER_ENABLED, it) }
+        ed.apply()
+    }
+
+    fun isSchedulerEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_SCHEDULER_ENABLED, false)
+
+    fun isNowInsideActiveWindow(ctx: Context): Boolean {
+        val now = Calendar.getInstance()
+        val nowMins = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+        return getWindows(ctx).any { w ->
+            if (!w.enabled) return@any false
+            val startM = w.startHour * 60 + w.startMin
+            val endM = w.endHour * 60 + w.endMin
+            if (startM <= endM) {
+                nowMins in startM until endM
+            } else {
+                nowMins >= startM || nowMins < endM
+            }
+        }
+    }
+
+    fun rescheduleAllAlarms(ctx: Context) {
+        val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val windows = getWindows(ctx)
+
+        // Clear possible old IDs up to 30
+        for (i in 1..30) {
+            cancelAlarm(ctx, am, i * 10 + 1, ScheduleAlarmReceiver.ACTION_START)
+            cancelAlarm(ctx, am, i * 10 + 2, ScheduleAlarmReceiver.ACTION_STOP)
+        }
+
+        if (!isSchedulerEnabled(ctx)) return
+
+        for (w in windows) {
+            if (!w.enabled) continue
+            scheduleNextDailyAlarm(ctx, am, w.id * 10 + 1, w.startHour, w.startMin, ScheduleAlarmReceiver.ACTION_START)
+            scheduleNextDailyAlarm(ctx, am, w.id * 10 + 2, w.endHour, w.endMin, ScheduleAlarmReceiver.ACTION_STOP)
+        }
+    }
+
+    private fun scheduleNextDailyAlarm(
+        ctx: Context,
+        am: AlarmManager,
+        reqCode: Int,
+        hour: Int,
+        minute: Int,
+        action: String
+    ) {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, hour)
+            set(Calendar.MINUTE, minute)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (timeInMillis <= System.currentTimeMillis()) {
+                add(Calendar.DAY_OF_YEAR, 1)
+            }
+        }
+        val intent = Intent(ctx, ScheduleAlarmReceiver::class.java).apply {
+            this.action = action
+        }
+        val pi = PendingIntent.getBroadcast(
+            ctx,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+        } else {
+            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+        }
+    }
+
+    private fun cancelAlarm(ctx: Context, am: AlarmManager, reqCode: Int, action: String) {
+        val intent = Intent(ctx, ScheduleAlarmReceiver::class.java).apply {
+            this.action = action
+        }
+        val pi = PendingIntent.getBroadcast(
+            ctx,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pi != null) {
+            am.cancel(pi)
+            pi.cancel()
+        }
+    }
+}

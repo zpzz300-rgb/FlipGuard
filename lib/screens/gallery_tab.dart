@@ -1,0 +1,131 @@
+import 'dart:io';
+import 'package:flutter/material.dart';
+import '../services/hub_bridge.dart';
+import 'media_viewer_screen.dart';
+
+class GalleryTab extends StatefulWidget {
+  const GalleryTab({super.key});
+
+  @override
+  State<GalleryTab> createState() => _GalleryTabState();
+}
+
+class _GalleryTabState extends State<GalleryTab> {
+  final _bridge = HubBridge.instance;
+  List<Map<String, dynamic>> _media = [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    final list = await _bridge.getRecentMedia();
+    if (mounted) {
+      setState(() {
+        _media = list;
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _openInApp(Map<String, dynamic> item) async {
+    final deleted = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => MediaViewerScreen(
+          uri: (item['uri'] as String?) ?? '',
+          path: (item['path'] as String?) ?? '',
+          name: (item['name'] as String?) ?? 'ملف',
+          isVideo: item['isVideo'] == true,
+          width: (item['width'] as int?) ?? 0,
+          height: (item['height'] as int?) ?? 0,
+        ),
+      ),
+    );
+    if (deleted == true) {
+      await _load();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_media.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('لا توجد صور أو فيديوهات حديثة', style: TextStyle(fontSize: 12)),
+            const SizedBox(height: 8),
+            ElevatedButton(onPressed: _load, child: const Text('تحديث')),
+          ],
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: GridView.builder(
+        padding: const EdgeInsets.all(6),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 3,
+          crossAxisSpacing: 4,
+          mainAxisSpacing: 4,
+        ),
+        itemCount: _media.length,
+        itemBuilder: (ctx, i) {
+          final item = _media[i];
+          final path = (item['path'] as String?) ?? '';
+          final isVideo = item['isVideo'] == true;
+          final w = (item['width'] as int?) ?? 0;
+          final h = (item['height'] as int?) ?? 0;
+
+          return InkWell(
+            onTap: () => _openInApp(item),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Container(
+                  color: Colors.white10,
+                  child: !isVideo && path.isNotEmpty && File(path).existsSync()
+                      ? Image.file(File(path), fit: BoxFit.cover)
+                      : Icon(
+                          isVideo ? Icons.videocam : Icons.photo,
+                          color: Colors.white54,
+                          size: 28,
+                        ),
+                ),
+                Positioned(
+                  bottom: 2,
+                  left: 2,
+                  right: 2,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+                    color: Colors.black.withValues(alpha: 0.65),
+                    child: Text(
+                      w > 0 && h > 0 ? '${w}x$h' : (isVideo ? 'VIDEO' : 'IMG'),
+                      style: const TextStyle(fontSize: 8, color: Colors.white),
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ),
+                if (isVideo)
+                  const Positioned(
+                    top: 3,
+                    right: 3,
+                    child: Icon(Icons.play_circle_fill, size: 18, color: Colors.white),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
