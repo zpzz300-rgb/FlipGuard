@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../services/hub_bridge.dart';
 import 'media_viewer_screen.dart';
@@ -13,6 +13,7 @@ class GalleryTab extends StatefulWidget {
 class _GalleryTabState extends State<GalleryTab> {
   final _bridge = HubBridge.instance;
   List<Map<String, dynamic>> _media = [];
+  final Map<String, Uint8List?> _thumbCache = {};
   bool _loading = true;
 
   @override
@@ -32,6 +33,13 @@ class _GalleryTabState extends State<GalleryTab> {
     }
   }
 
+  Future<Uint8List?> _getThumb(String uri) async {
+    if (_thumbCache.containsKey(uri)) return _thumbCache[uri];
+    final bytes = await _bridge.getMediaThumbnail(uri);
+    _thumbCache[uri] = bytes;
+    return bytes;
+  }
+
   Future<void> _openInApp(Map<String, dynamic> item) async {
     final deleted = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
@@ -46,6 +54,7 @@ class _GalleryTabState extends State<GalleryTab> {
       ),
     );
     if (deleted == true) {
+      _thumbCache.remove((item['uri'] as String?) ?? '');
       await _load();
     }
   }
@@ -80,7 +89,7 @@ class _GalleryTabState extends State<GalleryTab> {
         itemCount: _media.length,
         itemBuilder: (ctx, i) {
           final item = _media[i];
-          final path = (item['path'] as String?) ?? '';
+          final uri = (item['uri'] as String?) ?? '';
           final isVideo = item['isVideo'] == true;
           final w = (item['width'] as int?) ?? 0;
           final h = (item['height'] as int?) ?? 0;
@@ -92,13 +101,20 @@ class _GalleryTabState extends State<GalleryTab> {
               children: [
                 Container(
                   color: Colors.white10,
-                  child: !isVideo && path.isNotEmpty && File(path).existsSync()
-                      ? Image.file(File(path), fit: BoxFit.cover)
-                      : Icon(
-                          isVideo ? Icons.videocam : Icons.photo,
-                          color: Colors.white54,
-                          size: 28,
-                        ),
+                  child: FutureBuilder<Uint8List?>(
+                    future: _getThumb(uri),
+                    builder: (context, snap) {
+                      final bytes = snap.data;
+                      if (bytes != null && bytes.isNotEmpty) {
+                        return Image.memory(bytes, fit: BoxFit.cover);
+                      }
+                      return Icon(
+                        isVideo ? Icons.videocam : Icons.photo,
+                        color: Colors.white38,
+                        size: 28,
+                      );
+                    },
+                  ),
                 ),
                 Positioned(
                   bottom: 2,
@@ -106,7 +122,7 @@ class _GalleryTabState extends State<GalleryTab> {
                   right: 2,
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
-                    color: Colors.black.withValues(alpha: 0.65),
+                    color: Colors.black.withValues(alpha: 0.68),
                     child: Text(
                       w > 0 && h > 0 ? '${w}x$h' : (isVideo ? 'VIDEO' : 'IMG'),
                       style: const TextStyle(fontSize: 8, color: Colors.white),

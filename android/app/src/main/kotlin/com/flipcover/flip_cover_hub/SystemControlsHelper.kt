@@ -10,7 +10,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.ServiceConnection
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
@@ -22,9 +24,17 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.Settings
+import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
+import android.util.Size
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import rikka.shizuku.Shizuku
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 class SystemControlsHelper(private val context: Context) {
 
@@ -150,6 +160,9 @@ class SystemControlsHelper(private val context: Context) {
 
         val battIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val battTempC = (battIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10.0
+        val battVoltMv = battIntent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val powerSave = pm.isPowerSaveMode
 
         return mapOf(
             "wifiEnabled" to wifiManager.isWifiEnabled,
@@ -165,6 +178,8 @@ class SystemControlsHelper(private val context: Context) {
             "batteryLevel" to batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
             "isCharging" to batteryManager.isCharging,
             "batteryTempC" to battTempC,
+            "batteryVoltageMv" to battVoltMv,
+            "powerSaveMode" to powerSave,
             "shizukuRunning" to shizukuRunning,
             "shizukuGranted" to shizukuGranted,
             "shizukuBound" to isBound
@@ -414,6 +429,257 @@ class SystemControlsHelper(private val context: Context) {
             context.contentResolver.delete(Uri.parse(uriString), null, null) > 0
         } catch (_: Exception) {
             false
+        }
+    }
+
+    fun getMediaThumbnail(uriString: String): ByteArray? {
+        return try {
+            val uri = Uri.parse(uriString)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val bmp = context.contentResolver.loadThumbnail(uri, Size(240, 240), null)
+                val out = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, 75, out)
+                bmp.recycle()
+                out.toByteArray()
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun readMediaBytes(uriString: String): ByteArray? {
+        return try {
+            context.contentResolver.openInputStream(Uri.parse(uriString))?.use { it.readBytes() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun openHotspotSettings(): String {
+        if (tryBindShizuku() && shellService != null) {
+            execShell("am start -n com.android.settings/.TetherSettings")
+        }
+        val candidates = listOf(
+            ComponentName("com.android.settings", "com.samsung.android.settings.wifi.mobileap.WifiApSettings"),
+            ComponentName("com.android.settings", "com.android.settings.TetherSettings")
+        )
+        for (cn in candidates) {
+            try {
+                val i = Intent().apply {
+                    component = cn
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(i)
+                return "OPENED"
+            } catch (_: Exception) {
+            }
+        }
+        openSystemSettings(Settings.ACTION_WIRELESS_SETTINGS)
+        return "OPENED"
+    }
+
+    fun setHotspotViaShizuku(enable: Boolean): String {
+        if (tryBindShizuku() && shellService != null) {
+            val res = execShell(if (enable) "cmd connectivity start-tethering wifi" else "cmd connectivity stop-tethering wifi")
+            if (res.startsWith("OK:")) return "OK_SHIZUKU"
+        }
+        return openHotspotSettings()
+    }
+
+    fun getSimStatus(): Map<String, Any?> {
+        val sims = mutableListOf<Map<String, Any?>>()
+        var defaultDataSubId = -1
+        var defaultVoiceSubId = -1
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                defaultDataSubId = SubscriptionManager.getDefaultDataSubscriptionId()
+                defaultVoiceSubId = SubscriptionManager.getDefaultVoiceSubscriptionId()
+            }
+            val sm = context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as SubscriptionManager
+            val list = sm.activeSubscriptionInfoList ?: emptyList()
+            for (info in list) {
+                sims.add(
+                    mapOf(
+                        "subId" to info.subscriptionId,
+                        "slot" to info.simSlotIndex,
+                        "carrier" to (info.carrierName?.toString() ?: "SIM ${info.simSlotIndex + 1}"),
+                        "number" to (info.number ?: "")
+                    )
+                )
+            }
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {
+        }
+        return mapOf(
+            "sims" to sims,
+            "defaultDataSubId" to defaultDataSubId,
+            "defaultVoiceSubId" to defaultVoiceSubId
+        )
+    }
+
+    fun switchSimData(subId: Int): String {
+        if (tryBindShizuku() && shellService != null) {
+            val res = execShell("settings put global multi_sim_data_call $subId; cmd phone set-default-data-sub-id $subId")
+            if (res.startsWith("OK:")) return "OK_SHIZUKU"
+        }
+        return openSimManager()
+    }
+
+    fun switchSimVoice(subId: Int): String {
+        if (tryBindShizuku() && shellService != null) {
+            val res = execShell("settings put global multi_sim_voice_call $subId")
+            if (res.startsWith("OK:")) return "OK_SHIZUKU"
+        }
+        return openSimManager()
+    }
+
+    fun openSimManager(): String {
+        val candidates = listOf(
+            ComponentName("com.samsung.android.app.telephonyui", "com.samsung.android.app.telephonyui.netsettings.ui.simcardmanager.SimCardMgrActivity"),
+            ComponentName("com.android.settings", "com.samsung.android.settings.simcardmanager.SimCardMgrActivity"),
+            ComponentName("com.android.settings", "com.android.settings.Settings\$SimCardsActivity")
+        )
+        for (cn in candidates) {
+            try {
+                val i = Intent().apply {
+                    component = cn
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(i)
+                return "OPENED"
+            } catch (_: Exception) {
+            }
+        }
+        openSystemSettings(Settings.ACTION_NETWORK_OPERATOR_SETTINGS)
+        return "OPENED"
+    }
+
+    fun dialNumber(number: String, slotIndex: Int? = null): Boolean {
+        val clean = number.trim()
+        if (clean.isEmpty()) return false
+        return try {
+            val hasCallPerm = ContextCompat.checkSelfPermission(context, android.Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+            val action = if (hasCallPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL
+            val intent = Intent(action, Uri.parse("tel:${Uri.encode(clean)}")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (slotIndex != null) {
+                    putExtra("com.android.phone.force.slot", true)
+                    putExtra("Cdma_Supp", true)
+                    putExtra("slot", slotIndex)
+                    putExtra("simSlot", slotIndex)
+                    putExtra("com.samsung.android.extra.SIM_ID", slotIndex)
+                }
+            }
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun openUrl(url: String): Boolean {
+        return try {
+            val i = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(i)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun setPowerSaveMode(enable: Boolean): String {
+        if (tryBindShizuku() && shellService != null) {
+            val v = if (enable) 1 else 0
+            val res = execShell("settings put global low_power $v")
+            if (res.startsWith("OK:")) return "OK_SHIZUKU"
+        }
+        openSystemSettings(Settings.ACTION_BATTERY_SAVER_SETTINGS)
+        return "OPENED_SETTINGS"
+    }
+
+    fun getLaunchableApps(): List<Map<String, String>> {
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = pm.queryIntentActivities(intent, 0)
+        val seen = HashSet<String>()
+        val list = mutableListOf<Map<String, String>>()
+        for (ri in resolved) {
+            val pkg = ri.activityInfo.packageName
+            if (pkg == context.packageName || !seen.add(pkg)) continue
+            val isSys = (ri.activityInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            val label = ri.loadLabel(pm).toString()
+            if (!isSys || pkg.contains("whatsapp") || pkg.contains("camera") || pkg.contains("dialer") || pkg.contains("messaging") || pkg.contains("chrome") || pkg.contains("settings") || pkg.contains("gallery")) {
+                list.add(mapOf("label" to label, "package" to pkg))
+            }
+        }
+        list.sortBy { it["label"] }
+        return list
+    }
+
+    fun downloadAndInstallApk(apkUrl: String, onProgress: (Int) -> Unit): String {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                context.startActivity(permIntent)
+                return "NEED_INSTALL_PERMISSION"
+            }
+
+            var currentUrl = apkUrl
+            var conn: HttpURLConnection
+            var redirects = 0
+            while (true) {
+                conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 15000
+                    readTimeout = 30000
+                    setRequestProperty("User-Agent", "FlipGuard-Updater")
+                }
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location") ?: break
+                    conn.disconnect()
+                    currentUrl = loc
+                    redirects++
+                    if (redirects > 6) break
+                } else break
+            }
+
+            val total = conn.contentLengthLong.coerceAtLeast(1L)
+            val outFile = File(context.cacheDir, "FlipGuard_update.apk")
+            conn.inputStream.use { input ->
+                FileOutputStream(outFile).use { output ->
+                    val buf = ByteArray(16384)
+                    var downloaded = 0L
+                    var lastPct = -1
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                        downloaded += n
+                        val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
+                        if (pct != lastPct) {
+                            lastPct = pct
+                            onProgress(pct)
+                        }
+                    }
+                }
+            }
+            conn.disconnect()
+
+            val apkUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(installIntent)
+            "INSTALLING"
+        } catch (e: Exception) {
+            "ERR:${e.message}"
         }
     }
 

@@ -17,6 +17,8 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
 import android.util.Range
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2Interop
@@ -56,6 +58,8 @@ class SurveillanceForegroundService : LifecycleService() {
         const val ACTION_START = "com.flipcover.flip_cover_hub.START_SURV"
         const val ACTION_STOP = "com.flipcover.flip_cover_hub.STOP_SURV"
         const val ACTION_KEEPALIVE_ONLY = "com.flipcover.flip_cover_hub.KEEPALIVE_ONLY"
+        const val ACTION_CAMERA_STANDBY = "com.flipcover.flip_cover_hub.CAMERA_STANDBY"
+        const val ACTION_ENGINE_REC_STOP = "com.flipcover.flip_cover_hub.ENGINE_REC_STOP"
 
         @Volatile
         var isServiceRunning: Boolean = false
@@ -63,6 +67,10 @@ class SurveillanceForegroundService : LifecycleService() {
 
         @Volatile
         var isKeepAliveOnly: Boolean = false
+            private set
+
+        @Volatile
+        var isEngineRecording: Boolean = false
             private set
 
         @Volatile
@@ -85,6 +93,31 @@ class SurveillanceForegroundService : LifecycleService() {
                 context.startForegroundService(intent)
             } else {
                 context.startService(intent)
+            }
+        }
+
+        fun startCameraStandby(context: Context) {
+            val intent = Intent(context, SurveillanceForegroundService::class.java).apply {
+                action = ACTION_CAMERA_STANDBY
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {
+            }
+        }
+
+        fun setEngineRecordingActive(context: Context, active: Boolean) {
+            isEngineRecording = active
+            val intent = Intent(context, SurveillanceForegroundService::class.java).apply {
+                action = if (active) ACTION_KEEPALIVE_ONLY else ACTION_ENGINE_REC_STOP
+            }
+            try {
+                if (active && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Exception) {
             }
         }
 
@@ -119,8 +152,10 @@ class SurveillanceForegroundService : LifecycleService() {
     private var activeRecording: Recording? = null
     private var isStopping = false
     private var isCoolingPause = false
+    private var pausedByPhoneCall = false
     private var lastMotionMs = 0L
     private var prevLumaAvg: Double? = null
+    private var telephonyCallbackRef: Any? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private val serviceExecutor by lazy { ContextCompat.getMainExecutor(this) }
@@ -144,20 +179,39 @@ class SurveillanceForegroundService : LifecycleService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
-        if (intent?.action == ACTION_STOP) {
+        val act = intent?.action
+        if (act == ACTION_STOP) {
             isKeepAliveOnly = false
+            if (isEngineRecording) {
+                CameraEngine.stopRecording()
+            }
             shutdownService()
             return START_NOT_STICKY
         }
 
-        if (intent?.action == ACTION_KEEPALIVE_ONLY) {
+        if (act == ACTION_CAMERA_STANDBY) {
             if (!isServiceRunning) {
                 isStopping = false
-                isKeepAliveOnly = true
-                createChannel()
-                startForeground(NOTIF_ID, buildNotification("جاري تسجيل الفيديو من الكاميرا..."))
-                acquireWakeLock()
+                CameraEngine.attachServiceLifecycle(this, this)
             }
+            return START_STICKY
+        }
+
+        if (act == ACTION_ENGINE_REC_STOP) {
+            isEngineRecording = false
+            isKeepAliveOnly = false
+            releaseWakeLock()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            return START_STICKY
+        }
+
+        if (act == ACTION_KEEPALIVE_ONLY) {
+            isStopping = false
+            isKeepAliveOnly = true
+            createChannel()
+            startForeground(NOTIF_ID, buildNotification("يسجل فيديو متواصل (إيقاف يدوي فقط)"))
+            acquireWakeLock()
+            registerCallStateWatcher()
             return START_STICKY
         }
 
@@ -166,9 +220,11 @@ class SurveillanceForegroundService : LifecycleService() {
             isKeepAliveOnly = false
             isServiceRunning = true
             chunksRecorded = 0
+            CameraEngine.shutdown()
             createChannel()
             startForeground(NOTIF_ID, buildNotification("جاري تهيئة كاميرا المراقبة..."))
             acquireWakeLock()
+            registerCallStateWatcher()
             startHeadlessCamera()
             handler.removeCallbacks(thermalMonitorRunnable)
             handler.postDelayed(thermalMonitorRunnable, 15_000L)
@@ -505,7 +561,54 @@ class SurveillanceForegroundService : LifecycleService() {
             .build()
     }
 
+    private fun registerCallStateWatcher() {
+        if (telephonyCallbackRef != null) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        try {
+            val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+            val cb = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                override fun onCallStateChanged(state: Int) {
+                    if (state == TelephonyManager.CALL_STATE_OFFHOOK) {
+                        if (isEngineRecording && !pausedByPhoneCall) {
+                            pausedByPhoneCall = true
+                            CameraEngine.pauseOrResumeRecording()
+                        } else if (isServiceRunning && activeRecording != null && !pausedByPhoneCall) {
+                            pausedByPhoneCall = true
+                            try { activeRecording?.pause() } catch (_: Exception) {}
+                        }
+                    } else if (state == TelephonyManager.CALL_STATE_IDLE && pausedByPhoneCall) {
+                        pausedByPhoneCall = false
+                        if (isEngineRecording) {
+                            CameraEngine.pauseOrResumeRecording()
+                        } else if (isServiceRunning && activeRecording != null) {
+                            try { activeRecording?.resume() } catch (_: Exception) {}
+                        }
+                    }
+                }
+            }
+            tm.registerTelephonyCallback(serviceExecutor, cb)
+            telephonyCallbackRef = cb
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterCallStateWatcher() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                val cb = telephonyCallbackRef as? TelephonyCallback
+                if (cb != null) {
+                    val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+                    tm.unregisterTelephonyCallback(cb)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        telephonyCallbackRef = null
+    }
+
     override fun onDestroy() {
+        unregisterCallStateWatcher()
         isServiceRunning = false
         handler.removeCallbacksAndMessages(null)
         try {

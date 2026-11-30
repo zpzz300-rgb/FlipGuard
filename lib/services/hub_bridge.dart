@@ -25,34 +25,34 @@ class HubBridge {
     return await _methods.invokeMethod<bool>('requestPermissions') ?? false;
   }
 
+  Future<String> getAppVersion() async {
+    return await _methods.invokeMethod<String>('getAppVersion') ?? '1.2.0';
+  }
+
   // Camera
   Future<void> configureCamera({
     bool? isVideoMode,
     String? aspectMode,
     String? videoQuality,
-    bool? lowBitrate,
     int? videoFps,
     bool? eisEnabled,
-    String? wbMode,
-    int? manualIso,
     String? extensionMode,
     String? lensKey,
     String? orientationPolicy,
     String? flashMode,
+    bool? scannerEnabled,
   }) async {
     final payload = <String, dynamic>{};
     if (isVideoMode != null) payload['isVideoMode'] = isVideoMode;
     if (aspectMode != null) payload['aspectMode'] = aspectMode;
     if (videoQuality != null) payload['videoQuality'] = videoQuality;
-    if (lowBitrate != null) payload['lowBitrate'] = lowBitrate;
     if (videoFps != null) payload['videoFps'] = videoFps;
     if (eisEnabled != null) payload['eisEnabled'] = eisEnabled;
-    if (wbMode != null) payload['wbMode'] = wbMode;
-    if (manualIso != null) payload['manualIso'] = manualIso;
     if (extensionMode != null) payload['extensionMode'] = extensionMode;
     if (lensKey != null) payload['lensKey'] = lensKey;
     if (orientationPolicy != null) payload['orientationPolicy'] = orientationPolicy;
     if (flashMode != null) payload['flashMode'] = flashMode;
+    if (scannerEnabled != null) payload['scannerEnabled'] = scannerEnabled;
     await _methods.invokeMethod('cameraConfigure', payload);
   }
 
@@ -79,6 +79,10 @@ class HubBridge {
 
   Future<bool> pauseOrResumeRecording() async {
     return await _methods.invokeMethod<bool>('cameraPauseResume') ?? false;
+  }
+
+  Future<bool> toggleMuteRecording() async {
+    return await _methods.invokeMethod<bool>('cameraToggleMute') ?? false;
   }
 
   Future<bool> stopRecording() async {
@@ -127,6 +131,14 @@ class HubBridge {
     return await _methods.invokeMethod<String>('setMobileData', {'enable': enable}) ?? '';
   }
 
+  Future<String> setHotspot(bool enable) async {
+    return await _methods.invokeMethod<String>('setHotspot', {'enable': enable}) ?? '';
+  }
+
+  Future<String> setPowerSave(bool enable) async {
+    return await _methods.invokeMethod<String>('setPowerSave', {'enable': enable}) ?? '';
+  }
+
   Future<String> setRingerMode(String mode) async {
     return await _methods.invokeMethod<String>('setRingerMode', {'mode': mode}) ?? '';
   }
@@ -155,24 +167,65 @@ class HubBridge {
     return await _methods.invokeMethod<bool>('launchApp', {'package': packageName}) ?? false;
   }
 
+  Future<List<Map<String, String>>> getLaunchableApps() async {
+    final res = await _methods.invokeMethod<List>('getLaunchableApps') ?? [];
+    return res.map((e) => Map<String, String>.from(e as Map)).toList();
+  }
+
+  Future<bool> openUrl(String url) async {
+    return await _methods.invokeMethod<bool>('openUrl', {'url': url}) ?? false;
+  }
+
   Future<bool> openSettings(String action) async {
     return await _methods.invokeMethod<bool>('openSettings', {'action': action}) ?? false;
   }
 
+  // Dual SIM & Dialer
+  Future<Map<String, dynamic>> getSimStatus() async {
+    final res = await _methods.invokeMethod<Map>('simStatus');
+    return Map<String, dynamic>.from(res ?? {});
+  }
+
+  Future<String> switchSimData(int subId) async {
+    return await _methods.invokeMethod<String>('switchSimData', {'subId': subId}) ?? '';
+  }
+
+  Future<String> switchSimVoice(int subId) async {
+    return await _methods.invokeMethod<String>('switchSimVoice', {'subId': subId}) ?? '';
+  }
+
+  Future<String> openSimManager() async {
+    return await _methods.invokeMethod<String>('openSimManager') ?? '';
+  }
+
+  Future<bool> dialNumber(String number, {int? slot}) async {
+    return await _methods.invokeMethod<bool>('dialNumber', {'number': number, 'slot': slot}) ?? false;
+  }
+
+  // Media Gallery
   Future<List<Map<String, dynamic>>> getRecentMedia() async {
     final res = await _methods.invokeMethod<List>('recentMedia') ?? [];
     return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
   }
 
-  Future<bool> openMedia(String uri, bool isVideo) async {
-    return await _methods.invokeMethod<bool>('openMedia', {'uri': uri, 'isVideo': isVideo}) ?? false;
+  Future<Uint8List?> getMediaThumbnail(String uri) async {
+    return await _methods.invokeMethod<Uint8List>('mediaThumb', {'uri': uri});
+  }
+
+  Future<Uint8List?> getMediaBytes(String uri) async {
+    return await _methods.invokeMethod<Uint8List>('mediaBytes', {'uri': uri});
   }
 
   Future<bool> deleteMedia(String uri) async {
     return await _methods.invokeMethod<bool>('deleteMedia', {'uri': uri}) ?? false;
   }
 
-  // Scheduler & Surveillance
+  // Updater
+  Future<String> downloadAndInstallApk(String url) async {
+    return await _methods.invokeMethod<String>('downloadAndInstallApk', {'url': url}) ?? '';
+  }
+
+  // Scheduler & CCTV
   Future<bool> scheduleRecording({
     required int delaySeconds,
     required int durationMin,

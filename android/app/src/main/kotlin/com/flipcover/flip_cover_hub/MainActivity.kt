@@ -14,7 +14,6 @@ import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.WindowManager
-import kotlin.math.atan2
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -24,6 +23,8 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMessageCodec
 import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
+import java.util.concurrent.Executors
+import kotlin.math.atan2
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -36,14 +37,18 @@ class MainActivity : FlutterActivity() {
 
     private var eventSink: EventChannel.EventSink? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val bgExecutor = Executors.newCachedThreadPool()
     private lateinit var systemControls: SystemControlsHelper
     private lateinit var voiceRecorder: VoiceRecorderHelper
     private lateinit var fileServer: LocalFileServer
-    private var cameraView: CoverCameraPlatformView? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var volumeShutterEnabled: Boolean = true
     private var sensorManager: SensorManager? = null
     private var lastTiltEmitMs: Long = 0L
+
+    private val engineListener: (Map<String, Any?>) -> Unit = { event ->
+        emitEvent(event)
+    }
 
     private val tiltListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
@@ -65,17 +70,16 @@ class MainActivity : FlutterActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         systemControls = SystemControlsHelper(this)
-        voiceRecorder = VoiceRecorderHelper(this) { event ->
-            emitEvent(event)
-        }
+        voiceRecorder = VoiceRecorderHelper(this) { event -> emitEvent(event) }
         fileServer = LocalFileServer(this)
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        CameraEngine.addListener(engineListener)
 
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, EVENT_CHANNEL)
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                     eventSink = events
-                    cameraView?.emitState()
+                    CameraEngine.emitState()
                 }
 
                 override fun onCancel(arguments: Any?) {
@@ -87,11 +91,9 @@ class MainActivity : FlutterActivity() {
             CAMERA_VIEW_TYPE,
             object : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
                 override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
-                    val view = CoverCameraPlatformView(this@MainActivity, this@MainActivity) { event ->
+                    return CoverCameraPlatformView(this@MainActivity) { event ->
                         emitEvent(event)
                     }
-                    cameraView = view
-                    return view
                 }
             }
         )
@@ -103,7 +105,12 @@ class MainActivity : FlutterActivity() {
                     val map = (args as? Map<*, *>)?.entries
                         ?.associate { it.key.toString() to it.value }
                         ?: emptyMap()
-                    return NativeVideoPlayerView(this@MainActivity, map)
+                    return NativeVideoPlayerView(
+                        this@MainActivity,
+                        flutterEngine.dartExecutor.binaryMessenger,
+                        viewId,
+                        map
+                    )
                 }
             }
         )
@@ -113,47 +120,43 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "requestPermissions" -> requestRequiredPermissions(result)
                     "checkPermissions" -> result.success(hasCorePermissions())
+                    "getAppVersion" -> {
+                        val pInfo = packageManager.getPackageInfo(packageName, 0)
+                        result.success(pInfo.versionName ?: "1.2.0")
+                    }
 
-                    // Camera controls
+                    // Camera Engine Controls
                     "cameraConfigure" -> {
                         val args = call.arguments as? Map<String, Any?> ?: emptyMap()
-                        cameraView?.configure(args)
+                        CameraEngine.configure(args)
                         result.success(true)
                     }
                     "cameraZoom" -> {
                         val ratio = (call.argument<Double>("ratio")) ?: 1.0
-                        cameraView?.setZoomRatio(ratio)
+                        CameraEngine.setZoomRatio(ratio)
                         result.success(true)
                     }
                     "cameraExposure" -> {
                         val index = (call.argument<Int>("index")) ?: 0
-                        cameraView?.setExposureIndex(index)
+                        CameraEngine.setExposureIndex(index)
                         result.success(true)
                     }
                     "cameraTakePhoto" -> {
-                        val cam = cameraView
-                        if (cam == null) {
-                            result.error("NO_CAM", "Camera not initialized", null)
-                        } else {
-                            cam.takePhoto { res ->
-                                res.onSuccess { result.success(it) }
-                                    .onFailure { result.error("PHOTO_ERR", it.message, null) }
-                            }
+                        CameraEngine.takePhoto { res ->
+                            res.onSuccess { result.success(it) }
+                                .onFailure { result.error("PHOTO_ERR", it.message, null) }
                         }
                     }
                     "cameraStartRecording" -> {
                         val withAudio = call.argument<Boolean>("withAudio") ?: true
                         val surveillance = call.argument<Boolean>("surveillance") ?: false
-                        result.success(cameraView?.startRecording(withAudio, surveillance) ?: false)
+                        result.success(CameraEngine.startRecording(withAudio, surveillance))
                     }
-                    "cameraPauseResume" -> {
-                        result.success(cameraView?.pauseOrResumeRecording() ?: false)
-                    }
-                    "cameraStopRecording" -> {
-                        result.success(cameraView?.stopRecording() ?: false)
-                    }
+                    "cameraPauseResume" -> result.success(CameraEngine.pauseOrResumeRecording())
+                    "cameraToggleMute" -> result.success(CameraEngine.toggleMuteRecording())
+                    "cameraStopRecording" -> result.success(CameraEngine.stopRecording())
                     "cameraRefreshState" -> {
-                        cameraView?.emitState()
+                        CameraEngine.emitState()
                         result.success(true)
                     }
 
@@ -168,57 +171,64 @@ class MainActivity : FlutterActivity() {
 
                     // System controls
                     "systemStatus" -> result.success(systemControls.getStatus())
-                    "setWifi" -> {
-                        val enable = call.argument<Boolean>("enable") ?: true
-                        result.success(systemControls.setWifiEnabled(enable))
-                    }
-                    "setBluetooth" -> {
-                        val enable = call.argument<Boolean>("enable") ?: true
-                        result.success(systemControls.setBluetoothEnabled(enable))
-                    }
-                    "setMobileData" -> {
-                        val enable = call.argument<Boolean>("enable") ?: true
-                        result.success(systemControls.setMobileDataEnabled(enable))
-                    }
-                    "setRingerMode" -> {
-                        val mode = call.argument<String>("mode") ?: "normal"
-                        result.success(systemControls.setRingerMode(mode))
-                    }
-                    "setDnd" -> {
-                        val enable = call.argument<Boolean>("enable") ?: false
-                        result.success(systemControls.setDndEnabled(enable))
-                    }
-                    "setTorch" -> {
-                        val enable = call.argument<Boolean>("enable") ?: false
-                        result.success(systemControls.setTorchEnabled(enable))
-                    }
-                    "setBrightness" -> {
-                        val value = call.argument<Double>("value") ?: 0.5
-                        result.success(systemControls.setBrightness(value))
-                    }
-                    "setMediaVolume" -> {
-                        val value = call.argument<Double>("value") ?: 0.5
-                        result.success(systemControls.setMediaVolume(value))
-                    }
+                    "setWifi" -> result.success(systemControls.setWifiEnabled(call.argument<Boolean>("enable") ?: true))
+                    "setBluetooth" -> result.success(systemControls.setBluetoothEnabled(call.argument<Boolean>("enable") ?: true))
+                    "setMobileData" -> result.success(systemControls.setMobileDataEnabled(call.argument<Boolean>("enable") ?: true))
+                    "setHotspot" -> result.success(systemControls.setHotspotViaShizuku(call.argument<Boolean>("enable") ?: true))
+                    "setPowerSave" -> result.success(systemControls.setPowerSaveMode(call.argument<Boolean>("enable") ?: true))
+                    "setRingerMode" -> result.success(systemControls.setRingerMode(call.argument<String>("mode") ?: "normal"))
+                    "setDnd" -> result.success(systemControls.setDndEnabled(call.argument<Boolean>("enable") ?: false))
+                    "setTorch" -> result.success(systemControls.setTorchEnabled(call.argument<Boolean>("enable") ?: false))
+                    "setBrightness" -> result.success(systemControls.setBrightness(call.argument<Double>("value") ?: 0.5))
+                    "setMediaVolume" -> result.success(systemControls.setMediaVolume(call.argument<Double>("value") ?: 0.5))
                     "requestShizuku" -> result.success(systemControls.requestShizukuPermission())
-                    "launchApp" -> {
-                        val pkg = call.argument<String>("package") ?: ""
-                        result.success(systemControls.launchApp(pkg))
-                    }
-                    "openSettings" -> {
-                        val action = call.argument<String>("action") ?: android.provider.Settings.ACTION_SETTINGS
-                        result.success(systemControls.openSystemSettings(action))
-                    }
+                    "launchApp" -> result.success(systemControls.launchApp(call.argument<String>("package") ?: ""))
+                    "getLaunchableApps" -> result.success(systemControls.getLaunchableApps())
+                    "openUrl" -> result.success(systemControls.openUrl(call.argument<String>("url") ?: ""))
+                    "openSettings" -> result.success(systemControls.openSystemSettings(call.argument<String>("action") ?: android.provider.Settings.ACTION_SETTINGS))
+
+                    // Dual SIM & Dialer
+                    "simStatus" -> result.success(systemControls.getSimStatus())
+                    "switchSimData" -> result.success(systemControls.switchSimData(call.argument<Int>("subId") ?: -1))
+                    "switchSimVoice" -> result.success(systemControls.switchSimVoice(call.argument<Int>("subId") ?: -1))
+                    "openSimManager" -> result.success(systemControls.openSimManager())
+                    "dialNumber" -> result.success(systemControls.dialNumber(call.argument<String>("number") ?: "", call.argument<Int>("slot")))
+
+                    // Media Gallery & Thumbnails
                     "recentMedia" -> result.success(systemControls.getRecentMedia())
+                    "mediaThumb" -> {
+                        val uri = call.argument<String>("uri") ?: ""
+                        bgExecutor.execute {
+                            val bytes = systemControls.getMediaThumbnail(uri)
+                            mainHandler.post { result.success(bytes) }
+                        }
+                    }
+                    "mediaBytes" -> {
+                        val uri = call.argument<String>("uri") ?: ""
+                        bgExecutor.execute {
+                            val bytes = systemControls.readMediaBytes(uri)
+                            mainHandler.post { result.success(bytes) }
+                        }
+                    }
                     "openMedia" -> {
                         val uri = call.argument<String>("uri") ?: ""
                         val isVideo = call.argument<Boolean>("isVideo") ?: false
                         result.success(systemControls.openMediaUri(uri, isVideo))
                     }
-                    "deleteMedia" -> {
-                        val uri = call.argument<String>("uri") ?: ""
-                        result.success(systemControls.deleteMediaUri(uri))
+                    "deleteMedia" -> result.success(systemControls.deleteMediaUri(call.argument<String>("uri") ?: ""))
+
+                    // Updater
+                    "downloadAndInstallApk" -> {
+                        val apkUrl = call.argument<String>("url") ?: ""
+                        bgExecutor.execute {
+                            val res = systemControls.downloadAndInstallApk(apkUrl) { pct ->
+                                emitEvent(mapOf("type" to "update_progress", "progress" to pct))
+                            }
+                            mainHandler.post { result.success(res) }
+                        }
                     }
+
+                    // Scheduler, CCTV & Automation
                     "scheduleRecording" -> {
                         val delaySec = (call.argument<Number>("delaySeconds")?.toLong()) ?: 10L
                         val durationMin = call.argument<Int>("durationMin") ?: 30
@@ -374,7 +384,9 @@ class MainActivity : FlutterActivity() {
     private fun requiredPermissions(): Array<String> {
         val list = mutableListOf(
             Manifest.permission.CAMERA,
-            Manifest.permission.RECORD_AUDIO
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.CALL_PHONE
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             list.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -428,10 +440,12 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        CameraEngine.removeListener(engineListener)
         sensorManager?.unregisterListener(tiltListener)
         fileServer.stop()
         voiceRecorder.destroy()
         systemControls.destroy()
+        bgExecutor.shutdownNow()
         super.onDestroy()
     }
 }

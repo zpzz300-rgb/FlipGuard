@@ -2,7 +2,6 @@ name: Build FlipGuard APK
 
 on:
   push:
-    branches: [ main ]
     tags: [ 'v*' ]
   workflow_dispatch:
 
@@ -29,17 +28,15 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
 
-      - name: Build Release APK (arm64 + universal)
+      - name: Build Release APK (arm64)
         run: |
-          flutter build apk --release
+          flutter build apk --release --target-platform android-arm64
           cp build/app/outputs/flutter-apk/app-release.apk FlipGuard.apk
 
-      - name: Upload to Latest Release
+      - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.1.0
-          name: FlipGuard v1.1.0
           files: FlipGuard.apk
-          body: "FlipGuard APK (Auto-built by GitHub Actions for Galaxy Z Flip 5 & Android)"
+          body: "FlipGuard APK for Galaxy Z Flip 5 & Android"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

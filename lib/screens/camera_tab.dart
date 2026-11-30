@@ -5,7 +5,9 @@ import 'package:flutter/services.dart';
 import '../services/hub_bridge.dart';
 
 class CameraTab extends StatefulWidget {
-  const CameraTab({super.key});
+  final VoidCallback? onOpenGallery;
+
+  const CameraTab({super.key, this.onOpenGallery});
 
   @override
   State<CameraTab> createState() => _CameraTabState();
@@ -20,8 +22,6 @@ class _CameraTabState extends State<CameraTab> {
   String _videoQuality = 'FHD';
   int _videoFps = 30;
   bool _eisEnabled = true;
-  String _wbMode = 'AUTO';
-  int _manualIso = 0;
   String _extensionMode = 'AUTO';
   List<String> _availableExt = const ['NONE', 'AUTO'];
   String _lensKey = 'back_main';
@@ -31,13 +31,18 @@ class _CameraTabState extends State<CameraTab> {
 
   bool _isRecording = false;
   bool _isPaused = false;
+  bool _isMuted = false;
   int _recordSec = 0;
   double _audioAmp = 0.0;
   int _timerSec = 0;
   int _countdown = 0;
   Timer? _countdownTimer;
 
-  // Features #3, #7, #10
+  bool _scannerEnabled = false;
+  String? _scannedValue;
+  String? _scannedFormat;
+  final List<String> _scanHistory = [];
+
   bool _showGrid = true;
   double _horizonDeg = 0.0;
   int _timeLapseSec = 0;
@@ -51,13 +56,14 @@ class _CameraTabState extends State<CameraTab> {
   int _expMin = -4;
   int _expMax = 4;
   int _expIndex = 0;
-  bool _showProPanel = false;
+  bool _showSettingsPanel = false;
   String? _statusBanner;
 
   @override
   void initState() {
     super.initState();
     _bridge.setHorizonEnabled(_showGrid);
+    _bridge.refreshCameraState();
     _sub = _bridge.events.listen((event) {
       if (!mounted) return;
       final type = event['type'];
@@ -68,8 +74,6 @@ class _CameraTabState extends State<CameraTab> {
           _videoQuality = (event['videoQuality'] as String?) ?? _videoQuality;
           _videoFps = (event['videoFps'] as int?) ?? _videoFps;
           _eisEnabled = event['eisEnabled'] != false;
-          _wbMode = (event['wbMode'] as String?) ?? _wbMode;
-          _manualIso = (event['manualIso'] as int?) ?? 0;
           _extensionMode = (event['extensionMode'] as String?) ?? _extensionMode;
           final exts = event['availableExtensions'];
           if (exts is List) {
@@ -80,6 +84,9 @@ class _CameraTabState extends State<CameraTab> {
           _effectiveRotDeg = (event['effectiveRotationDeg'] as int?) ?? 0;
           _isRecording = event['isRecording'] == true;
           _isPaused = event['isPaused'] == true;
+          _isMuted = event['isMuted'] == true;
+          _scannerEnabled = event['scannerEnabled'] == true;
+          _recordSec = (event['recordingSeconds'] as int?) ?? _recordSec;
           _minZoom = ((event['minZoom'] as num?) ?? 1.0).toDouble();
           _maxZoom = ((event['maxZoom'] as num?) ?? 8.0).toDouble();
           _currentZoom = ((event['currentZoom'] as num?) ?? 1.0).toDouble();
@@ -95,6 +102,19 @@ class _CameraTabState extends State<CameraTab> {
       } else if (type == 'record_saved') {
         final hasErr = event['hasError'] == true;
         _showToast(hasErr ? 'تعذر حفظ الفيديو' : 'تم حفظ الفيديو في الاستوديو');
+      } else if (type == 'barcode') {
+        final val = (event['value'] as String?) ?? '';
+        final fmt = (event['format'] as String?) ?? 'QR';
+        if (val.isNotEmpty) {
+          HapticFeedback.mediumImpact();
+          setState(() {
+            _scannedValue = val;
+            _scannedFormat = fmt;
+            _scanHistory.remove(val);
+            _scanHistory.insert(0, val);
+            if (_scanHistory.length > 20) _scanHistory.removeLast();
+          });
+        }
       } else if (type == 'volume_shutter') {
         _onShutterPressed();
       } else if (type == 'horizon_tilt') {
@@ -141,8 +161,9 @@ class _CameraTabState extends State<CameraTab> {
 
   void _cycleOrientation() {
     final next = switch (_orientationPolicy) {
-      'AUTO' => 'LANDSCAPE',
-      'LANDSCAPE' => 'PORTRAIT',
+      'AUTO' => 'PORTRAIT',
+      'PORTRAIT' => 'LANDSCAPE',
+      'LANDSCAPE' => 'FLIP180',
       _ => 'AUTO',
     };
     _bridge.configureCamera(orientationPolicy: next);
@@ -196,6 +217,12 @@ class _CameraTabState extends State<CameraTab> {
       return;
     }
     setState(() => _timeLapseSec = _timeLapseSec == 0 ? 3 : (_timeLapseSec == 3 ? 5 : 0));
+  }
+
+  void _stepZoom(double delta) {
+    final target = (_currentZoom + delta).clamp(_minZoom, _maxZoom);
+    setState(() => _currentZoom = target);
+    _bridge.setZoom(target);
   }
 
   Future<void> _onShutterPressed() async {
@@ -260,8 +287,10 @@ class _CameraTabState extends State<CameraTab> {
     final rotTag = (_effectiveRotDeg == 90 || _effectiveRotDeg == 270) ? 'عرضي' : 'طولي';
     return switch (_orientationPolicy) {
       'AUTO' => 'تلقائي ($rotTag)',
-      'LANDSCAPE' => 'عرضي ثابت',
-      _ => 'طولي ثابت',
+      'PORTRAIT' => 'طولي ثابت',
+      'LANDSCAPE' => 'عرضي 90°',
+      'FLIP180' => 'عكس 180°',
+      _ => 'تلقائي',
     };
   }
 
@@ -272,6 +301,7 @@ class _CameraTabState extends State<CameraTab> {
       builder: (ctx, constraints) {
         return Stack(
           children: [
+            // Full uncropped CameraX PreviewView
             Positioned.fill(
               child: Container(
                 color: Colors.black,
@@ -284,7 +314,7 @@ class _CameraTabState extends State<CameraTab> {
               ),
             ),
 
-            // 3x3 Grid Overlay (#3)
+            // 3x3 Grid Overlay
             if (_showGrid)
               Positioned.fill(
                 child: IgnorePointer(
@@ -292,7 +322,7 @@ class _CameraTabState extends State<CameraTab> {
                 ),
               ),
 
-            // Horizon Leveler (#3)
+            // Horizon Leveler
             if (_showGrid)
               Positioned(
                 top: 38,
@@ -312,7 +342,28 @@ class _CameraTabState extends State<CameraTab> {
                 ),
               ),
 
-            // Tap-to-focus ring (#10)
+            // Barcode viewfinder frame when QR/Barcode scanner is ON
+            if (_scannerEnabled)
+              Center(
+                child: IgnorePointer(
+                  child: Container(
+                    width: 170,
+                    height: 170,
+                    decoration: BoxDecoration(
+                      border: Border.all(color: Colors.tealAccent, width: 2),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    alignment: Alignment.bottomCenter,
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: const Text(
+                      'وجّه الكاميرا للباركود / QR',
+                      style: TextStyle(fontSize: 10, color: Colors.tealAccent, backgroundColor: Colors.black54),
+                    ),
+                  ),
+                ),
+              ),
+
+            // Tap-to-focus ring
             if (_focusPoint != null)
               Positioned(
                 left: (_focusPoint!.dx * constraints.maxWidth) - 22,
@@ -329,6 +380,15 @@ class _CameraTabState extends State<CameraTab> {
                 ),
               ),
 
+            // Transparent backdrop to close settings panel when tapping outside!
+            if (_showSettingsPanel)
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: () => setState(() => _showSettingsPanel = false),
+                ),
+              ),
+
             // Top bar
             Positioned(
               top: 4,
@@ -338,6 +398,13 @@ class _CameraTabState extends State<CameraTab> {
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
+                    _pillButton(
+                      Icons.qr_code_scanner,
+                      _scannerEnabled ? 'إغلاق باركود' : 'باركود',
+                      _scannerEnabled,
+                      _isRecording ? null : () => _bridge.configureCamera(scannerEnabled: !_scannerEnabled),
+                    ),
+                    const SizedBox(width: 4),
                     _pillButton(Icons.aspect_ratio, _aspectMode, true, _isRecording ? null : _cycleAspect),
                     const SizedBox(width: 4),
                     _pillButton(
@@ -353,8 +420,6 @@ class _CameraTabState extends State<CameraTab> {
                       _pillButton(Icons.high_quality, _videoQuality == 'UHD' ? '4K' : _videoQuality, _videoQuality == 'UHD', _isRecording ? null : _cycleQuality),
                       const SizedBox(width: 4),
                       _pillButton(Icons.speed, '${_videoFps}fps', _videoFps != 30, _isRecording ? null : _cycleFps),
-                      const SizedBox(width: 4),
-                      _pillButton(Icons.videocam_outlined, _eisEnabled ? 'EIS' : 'NoEIS', _eisEnabled, _isRecording ? null : () => _bridge.configureCamera(eisEnabled: !_eisEnabled)),
                     ] else ...[
                       _pillButton(Icons.auto_awesome, _extensionMode, _extensionMode != 'NONE', _cycleExtension),
                       const SizedBox(width: 4),
@@ -371,28 +436,23 @@ class _CameraTabState extends State<CameraTab> {
                     if (!_isVideoMode)
                       _pillButton(Icons.timer, _timerSec == 0 ? '0s' : '${_timerSec}s', _timerSec > 0, _cycleTimer),
                     const SizedBox(width: 4),
-                    _pillButton(Icons.grid_on, 'شبكة', _showGrid, () {
-                      setState(() => _showGrid = !_showGrid);
-                      _bridge.setHorizonEnabled(_showGrid);
-                    }),
-                    const SizedBox(width: 4),
-                    _pillButton(Icons.tune, 'Pro', _showProPanel, () => setState(() => _showProPanel = !_showProPanel)),
+                    _pillButton(Icons.tune, 'إعدادات', _showSettingsPanel, () => setState(() => _showSettingsPanel = !_showSettingsPanel)),
                   ],
                 ),
               ),
             ),
 
-            // Recording badge + Live Audio VU Meter (#12)
+            // Recording badge + Live Audio VU Meter
             if (_isRecording)
               Positioned(
-                top: 44,
+                top: 42,
                 left: 0,
                 right: 0,
                 child: Center(
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
-                      color: Colors.red.withValues(alpha: 0.85),
+                      color: Colors.red.withValues(alpha: 0.88),
                       borderRadius: BorderRadius.circular(14),
                     ),
                     child: Row(
@@ -407,7 +467,7 @@ class _CameraTabState extends State<CameraTab> {
                           width: 36,
                           height: 6,
                           child: LinearProgressIndicator(
-                            value: _audioAmp.clamp(0.08, 1.0),
+                            value: _isMuted ? 0.0 : _audioAmp.clamp(0.08, 1.0),
                             color: Colors.tealAccent,
                             backgroundColor: Colors.black38,
                           ),
@@ -458,42 +518,98 @@ class _CameraTabState extends State<CameraTab> {
                 ),
               ),
 
-            // Pro Manual Panel (#1 Zoom, Exposure, WB, ISO)
-            if (_showProPanel)
+            // Scanned QR / Barcode popup card (works 100% on Cover Screen!)
+            if (_scannedValue != null)
               Positioned(
-                bottom: 84,
+                top: 44,
                 left: 8,
                 right: 8,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.82),
-                    borderRadius: BorderRadius.circular(12),
+                    color: const Color(0xFF131A21).withValues(alpha: 0.96),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: Colors.tealAccent),
                   ),
                   child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Row(
                         children: [
-                          const Text('زوم', style: TextStyle(fontSize: 10)),
+                          const Icon(Icons.qr_code_2, size: 16, color: Colors.tealAccent),
+                          const SizedBox(width: 6),
                           Expanded(
-                            child: Slider(
-                              value: _currentZoom.clamp(_minZoom, _maxZoom),
-                              min: _minZoom,
-                              max: _maxZoom.clamp(1.1, 10.0),
-                              onChanged: (v) {
-                                setState(() => _currentZoom = v);
-                                _bridge.setZoom(v);
-                              },
+                            child: Text(
+                              'تم المسح ($_scannedFormat)',
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.tealAccent),
                             ),
                           ),
-                          Text('${_currentZoom.toStringAsFixed(1)}x', style: const TextStyle(fontSize: 10)),
+                          IconButton(
+                            icon: const Icon(Icons.close, size: 16),
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                            onPressed: () => setState(() => _scannedValue = null),
+                          ),
                         ],
                       ),
+                      SelectableText(
+                        _scannedValue!,
+                        style: const TextStyle(fontSize: 11, color: Colors.white),
+                        maxLines: 3,
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          ActionChip(
+                            label: const Text('نسخ', style: TextStyle(fontSize: 10)),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () {
+                              Clipboard.setData(ClipboardData(text: _scannedValue!));
+                              _showToast('تم نسخ الكود');
+                            },
+                          ),
+                          if (_scannedValue!.startsWith('http://') || _scannedValue!.startsWith('https://'))
+                            ActionChip(
+                              label: const Text('فتح الرابط', style: TextStyle(fontSize: 10)),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () => _bridge.openUrl(_scannedValue!),
+                            ),
+                          if (_scannedValue!.startsWith('tel:') || RegExp(r'^\+?[0-9]{6,}$').hasMatch(_scannedValue!.trim()))
+                            ActionChip(
+                              label: const Text('اتصال مباشر', style: TextStyle(fontSize: 10)),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () => _bridge.dialNumber(_scannedValue!.replaceFirst('tel:', '')),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+            // Simplified Arabic Settings Menu (tapping outside closes it!)
+            if (_showSettingsPanel)
+              Positioned(
+                bottom: 122,
+                left: 10,
+                right: 10,
+                child: Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF12181E).withValues(alpha: 0.94),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: Colors.tealAccent.withValues(alpha: 0.5)),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                       if (_expMax > _expMin)
                         Row(
                           children: [
-                            const Text('EV', style: TextStyle(fontSize: 10)),
+                            const Text('إضاءة الصورة:', style: TextStyle(fontSize: 11)),
                             Expanded(
                               child: Slider(
                                 value: _expIndex.toDouble().clamp(_expMin.toDouble(), _expMax.toDouble()),
@@ -507,42 +623,32 @@ class _CameraTabState extends State<CameraTab> {
                                 },
                               ),
                             ),
-                            Text('$_expIndex', style: const TextStyle(fontSize: 10)),
+                            Text('$_expIndex', style: const TextStyle(fontSize: 11)),
                           ],
                         ),
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            for (final wb in ['AUTO', 'DAYLIGHT', 'CLOUDY', 'TUNGSTEN'])
-                              Padding(
-                                padding: const EdgeInsets.only(right: 4),
-                                child: ChoiceChip(
-                                  label: Text(wb, style: const TextStyle(fontSize: 9)),
-                                  selected: _wbMode == wb,
-                                  visualDensity: VisualDensity.compact,
-                                  onSelected: (_) => _bridge.configureCamera(wbMode: wb),
-                                ),
-                              ),
-                            for (final iso in [0, 100, 400, 800, 1600])
-                              Padding(
-                                padding: const EdgeInsets.only(right: 4),
-                                child: ChoiceChip(
-                                  label: Text(iso == 0 ? 'ISO Auto' : 'ISO $iso', style: const TextStyle(fontSize: 9)),
-                                  selected: _manualIso == iso,
-                                  visualDensity: VisualDensity.compact,
-                                  onSelected: (_) => _bridge.configureCamera(manualIso: iso),
-                                ),
-                              ),
-                          ],
-                        ),
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('تثبيت الاهتزاز في الفيديو', style: TextStyle(fontSize: 11)),
+                        value: _eisEnabled,
+                        onChanged: _isRecording ? null : (v) => _bridge.configureCamera(eisEnabled: v),
+                      ),
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('شبكة التصوير وميزان الأفق', style: TextStyle(fontSize: 11)),
+                        value: _showGrid,
+                        onChanged: (v) {
+                          setState(() => _showGrid = v);
+                          _bridge.setHorizonEnabled(v);
+                        },
                       ),
                     ],
                   ),
                 ),
               ),
 
-            // Bottom Controls
+            // Always-Visible On-Screen Zoom Bar + Bottom Capture Bar
             Positioned(
               bottom: 4,
               left: 6,
@@ -550,21 +656,62 @@ class _CameraTabState extends State<CameraTab> {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                 decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.72),
+                  color: Colors.black.withValues(alpha: 0.78),
                   borderRadius: BorderRadius.circular(16),
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    // Always-visible Zoom bar (- / 0.5x / 1x / 2x / 3x / 5x / + & Slider)
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        _lensChip('0.5x واسعة', 'back_wide'),
-                        const SizedBox(width: 6),
-                        _lensChip('1x أساسية', 'back_main'),
-                        const SizedBox(width: 6),
-                        _lensChip('داخلية', 'front'),
+                        _zoomStepBtn(Icons.remove, () => _stepZoom(-0.5)),
+                        Expanded(
+                          child: SliderTheme(
+                            data: SliderTheme.of(context).copyWith(
+                              trackHeight: 2.5,
+                              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                              overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                            ),
+                            child: Slider(
+                              value: _currentZoom.clamp(_minZoom, _maxZoom.clamp(1.1, 10.0)),
+                              min: _minZoom,
+                              max: _maxZoom.clamp(1.1, 10.0),
+                              onChanged: (v) {
+                                setState(() => _currentZoom = v);
+                                _bridge.setZoom(v);
+                              },
+                            ),
+                          ),
+                        ),
+                        _zoomStepBtn(Icons.add, () => _stepZoom(0.5)),
+                        const SizedBox(width: 4),
+                        Text(
+                          '${_currentZoom.toStringAsFixed(1)}x',
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.tealAccent),
+                        ),
                       ],
+                    ),
+                    // Quick Zoom & Lens presets
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          _lensChip('0.5x واسعة', 'back_wide'),
+                          const SizedBox(width: 4),
+                          _lensChip('1x أساسية', 'back_main'),
+                          const SizedBox(width: 4),
+                          for (final z in [2.0, 3.0, 5.0])
+                            if (z <= _maxZoom)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 4),
+                                child: _zoomPresetChip(z),
+                              ),
+                          const SizedBox(width: 4),
+                          _lensChip('داخلية', 'front'),
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 6),
                     Row(
@@ -592,8 +739,8 @@ class _CameraTabState extends State<CameraTab> {
                         GestureDetector(
                           onTap: _onShutterPressed,
                           child: Container(
-                            width: 48,
-                            height: 48,
+                            width: 46,
+                            height: 46,
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
                               border: Border.all(color: Colors.white, width: 3),
@@ -610,15 +757,27 @@ class _CameraTabState extends State<CameraTab> {
                           ),
                         ),
                         if (_isRecording)
-                          IconButton.filledTonal(
-                            onPressed: () => _bridge.pauseOrResumeRecording(),
-                            icon: Icon(_isPaused ? Icons.play_arrow : Icons.pause, size: 20),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton.filledTonal(
+                                onPressed: () => _bridge.pauseOrResumeRecording(),
+                                icon: Icon(_isPaused ? Icons.play_arrow : Icons.pause, size: 18),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              const SizedBox(width: 4),
+                              IconButton.filledTonal(
+                                onPressed: () => _bridge.toggleMuteRecording(),
+                                icon: Icon(_isMuted ? Icons.mic_off : Icons.mic, size: 18, color: _isMuted ? Colors.redAccent : null),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                            ],
                           )
                         else
                           IconButton.filledTonal(
-                            onPressed: () => _bridge.launchApp('com.sec.android.app.camera'),
-                            icon: const Icon(Icons.camera_enhance, size: 18),
-                            tooltip: 'كاميرا سامسونج',
+                            onPressed: widget.onOpenGallery,
+                            icon: const Icon(Icons.photo_library, size: 18),
+                            tooltip: 'الاستوديو',
                           ),
                       ],
                     ),
@@ -632,13 +791,48 @@ class _CameraTabState extends State<CameraTab> {
     );
   }
 
+  Widget _zoomStepBtn(IconData icon, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(color: Colors.white12, borderRadius: BorderRadius.circular(10)),
+        child: Icon(icon, size: 15, color: Colors.white),
+      ),
+    );
+  }
+
+  Widget _zoomPresetChip(double z) {
+    final active = (_currentZoom - z).abs() < 0.2 && _lensKey == 'back_main';
+    return InkWell(
+      onTap: () {
+        if (_lensKey != 'back_main' && !_isRecording) {
+          _bridge.configureCamera(lensKey: 'back_main');
+        }
+        setState(() => _currentZoom = z);
+        _bridge.setZoom(z);
+      },
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        decoration: BoxDecoration(
+          color: active ? Colors.tealAccent.withValues(alpha: 0.25) : Colors.white10,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: active ? Colors.tealAccent : Colors.white24),
+        ),
+        child: Text('${z.toInt()}x', style: TextStyle(fontSize: 10, color: active ? Colors.tealAccent : Colors.white70)),
+      ),
+    );
+  }
+
   Widget _lensChip(String label, String key) {
     final selected = _lensKey == key;
     return InkWell(
       onTap: _isRecording ? null : () => _bridge.configureCamera(lensKey: key),
       borderRadius: BorderRadius.circular(12),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
         decoration: BoxDecoration(
           color: selected ? Colors.tealAccent.withValues(alpha: 0.25) : Colors.white10,
           borderRadius: BorderRadius.circular(12),
