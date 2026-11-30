@@ -93,6 +93,10 @@ class HubBridge {
     await _methods.invokeMethod('cameraRefreshState');
   }
 
+  Future<void> bindUiCamera() async {
+    await _methods.invokeMethod('cameraBindUi');
+  }
+
   // Voice recorder
   Future<Map<String, dynamic>> startVoice() async {
     final res = await _methods.invokeMethod<Map>('voiceStart');
@@ -159,6 +163,14 @@ class HubBridge {
     return await _methods.invokeMethod<String>('setMediaVolume', {'value': value}) ?? '';
   }
 
+  Future<String> setRingVolume(double value) async {
+    return await _methods.invokeMethod<String>('setRingVolume', {'value': value}) ?? '';
+  }
+
+  Future<void> openWriteSettings() async {
+    await _methods.invokeMethod('openWriteSettings');
+  }
+
   Future<String> requestShizuku() async {
     return await _methods.invokeMethod<String>('requestShizuku') ?? '';
   }
@@ -200,6 +212,28 @@ class HubBridge {
 
   Future<bool> dialNumber(String number, {int? slot}) async {
     return await _methods.invokeMethod<bool>('dialNumber', {'number': number, 'slot': slot}) ?? false;
+  }
+
+  Future<bool> acceptCall() async {
+    return await _methods.invokeMethod<bool>('acceptCall') ?? false;
+  }
+
+  Future<bool> endCall() async {
+    return await _methods.invokeMethod<bool>('endCall') ?? false;
+  }
+
+  Future<bool> setSpeakerphone(bool enable) async {
+    return await _methods.invokeMethod<bool>('setSpeakerphone', {'enable': enable}) ?? false;
+  }
+
+  Future<List<Map<String, String>>> getContacts([String query = '']) async {
+    final res = await _methods.invokeMethod<List>('getContacts', {'query': query}) ?? [];
+    return res.map((e) => Map<String, String>.from(e as Map)).toList();
+  }
+
+  Future<List<Map<String, dynamic>>> getRecentCalls() async {
+    final res = await _methods.invokeMethod<List>('getRecentCalls') ?? [];
+    return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
   }
 
   // Media Gallery

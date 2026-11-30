@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/hub_bridge.dart';
+import 'cover_browser_screen.dart';
 
 class CameraTab extends StatefulWidget {
   final VoidCallback? onOpenGallery;
@@ -128,6 +129,8 @@ class _CameraTabState extends State<CameraTab> {
         Future.delayed(const Duration(seconds: 2), () {
           if (mounted) setState(() => _focusPoint = null);
         });
+      } else if (type == 'camera_busy_cctv') {
+        _showToast('المراقبة الخلفية قيد التشغيل — أوقفها من تبويب مراقبة');
       } else if (type == 'error') {
         _showToast(event['message']?.toString() ?? 'خطأ بالكاميرا');
       }
@@ -573,9 +576,14 @@ class _CameraTabState extends State<CameraTab> {
                           ),
                           if (_scannedValue!.startsWith('http://') || _scannedValue!.startsWith('https://'))
                             ActionChip(
-                              label: const Text('فتح الرابط', style: TextStyle(fontSize: 10)),
+                              label: const Text('فتح داخل الغلاف', style: TextStyle(fontSize: 10)),
                               visualDensity: VisualDensity.compact,
-                              onPressed: () => _bridge.openUrl(_scannedValue!),
+                              onPressed: () {
+                                final u = _scannedValue!;
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(builder: (_) => CoverBrowserScreen(initialUrl: u)),
+                                );
+                              },
                             ),
                           if (_scannedValue!.startsWith('tel:') || RegExp(r'^\+?[0-9]{6,}$').hasMatch(_scannedValue!.trim()))
                             ActionChip(

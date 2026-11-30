@@ -8,10 +8,12 @@ import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.View
 import androidx.camera.view.PreviewView
+import androidx.lifecycle.LifecycleOwner
 import io.flutter.plugin.platform.PlatformView
 
 class CoverCameraPlatformView(
     private val context: Context,
+    private val lifecycleOwner: LifecycleOwner,
     private val onEvent: (Map<String, Any?>) -> Unit
 ) : PlatformView {
 
@@ -55,7 +57,7 @@ class CoverCameraPlatformView(
         }
         previewView.post {
             val dispRot = previewView.display?.rotation ?: Surface.ROTATION_0
-            CameraEngine.attachPreview(context, previewView.surfaceProvider, dispRot)
+            CameraEngine.attachUiCamera(context, lifecycleOwner, previewView.surfaceProvider, dispRot)
         }
     }
 
@@ -63,7 +65,6 @@ class CoverCameraPlatformView(
 
     override fun dispose() {
         orientationListener.disable()
-        // Never stops recording; detaches only the preview surface!
         CameraEngine.detachPreview()
     }
 

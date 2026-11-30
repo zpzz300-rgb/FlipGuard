@@ -52,7 +52,7 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> {
   bool _blackoutActive = false;
 
   // GitHub Self-Updater state
-  String _currentVersion = '1.2.0';
+  String _currentVersion = '1.3.0';
   String? _latestVersion;
   String? _latestApkUrl;
   bool _updateAvailable = false;
@@ -325,11 +325,12 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            FilledButton(
-                              onPressed: _downloadingUpdate ? null : _startInAppUpdate,
-                              child: Text(_downloadingUpdate ? 'جاري التحميل...' : 'حدّث البرنامج الآن'),
-                            ),
-                            const SizedBox(width: 8),
+                            if (_updateAvailable)
+                              FilledButton(
+                                onPressed: _downloadingUpdate ? null : _startInAppUpdate,
+                                child: Text(_downloadingUpdate ? 'جاري التحميل...' : 'حدّث البرنامج الآن'),
+                              ),
+                            if (_updateAvailable) const SizedBox(width: 8),
                             if (!_downloadingUpdate)
                               TextButton(
                                 onPressed: () => setState(() => _showUpdateDialog = false),
@@ -366,7 +367,12 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> {
   Widget _navItem(int index, IconData icon, String label) {
     final selected = _tabIndex == index;
     return InkWell(
-      onTap: () => setState(() => _tabIndex = index),
+      onTap: () {
+        setState(() => _tabIndex = index);
+        if (index == 0) {
+          _bridge.bindUiCamera();
+        }
+      },
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
         child: Row(

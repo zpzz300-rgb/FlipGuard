@@ -32,6 +32,7 @@ class MainActivity : FlutterActivity() {
         private const val EVENT_CHANNEL = "flip_cover_hub/events"
         private const val CAMERA_VIEW_TYPE = "flip_cover_hub/camera_preview"
         private const val VIDEO_VIEW_TYPE = "flip_cover_hub/video_player"
+        private const val WEB_VIEW_TYPE = "flip_cover_hub/webview"
         private const val PERMISSION_REQUEST_CODE = 5050
     }
 
@@ -54,7 +55,7 @@ class MainActivity : FlutterActivity() {
         override fun onSensorChanged(event: SensorEvent?) {
             if (event == null) return
             val now = System.currentTimeMillis()
-            if (now - lastTiltEmitMs < 200L) return
+            if (now - lastTiltEmitMs < 250L) return
             lastTiltEmitMs = now
             val x = event.values[0].toDouble()
             val y = event.values[1].toDouble()
@@ -91,7 +92,7 @@ class MainActivity : FlutterActivity() {
             CAMERA_VIEW_TYPE,
             object : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
                 override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
-                    return CoverCameraPlatformView(this@MainActivity) { event ->
+                    return CoverCameraPlatformView(this@MainActivity, this@MainActivity) { event ->
                         emitEvent(event)
                     }
                 }
@@ -115,6 +116,23 @@ class MainActivity : FlutterActivity() {
             }
         )
 
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            WEB_VIEW_TYPE,
+            object : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+                override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
+                    val map = (args as? Map<*, *>)?.entries
+                        ?.associate { it.key.toString() to it.value }
+                        ?: emptyMap()
+                    return CoverWebView(
+                        this@MainActivity,
+                        flutterEngine.dartExecutor.binaryMessenger,
+                        viewId,
+                        map
+                    )
+                }
+            }
+        )
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -122,7 +140,7 @@ class MainActivity : FlutterActivity() {
                     "checkPermissions" -> result.success(hasCorePermissions())
                     "getAppVersion" -> {
                         val pInfo = packageManager.getPackageInfo(packageName, 0)
-                        result.success(pInfo.versionName ?: "1.2.0")
+                        result.success(pInfo.versionName ?: "1.3.0")
                     }
 
                     // Camera Engine Controls
@@ -132,13 +150,11 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "cameraZoom" -> {
-                        val ratio = (call.argument<Double>("ratio")) ?: 1.0
-                        CameraEngine.setZoomRatio(ratio)
+                        CameraEngine.setZoomRatio((call.argument<Double>("ratio")) ?: 1.0)
                         result.success(true)
                     }
                     "cameraExposure" -> {
-                        val index = (call.argument<Int>("index")) ?: 0
-                        CameraEngine.setExposureIndex(index)
+                        CameraEngine.setExposureIndex((call.argument<Int>("index")) ?: 0)
                         result.success(true)
                     }
                     "cameraTakePhoto" -> {
@@ -159,18 +175,28 @@ class MainActivity : FlutterActivity() {
                         CameraEngine.emitState()
                         result.success(true)
                     }
+                    "cameraBindUi" -> {
+                        CameraEngine.bindUseCases()
+                        result.success(true)
+                    }
 
                     // Voice recorder controls
                     "voiceStart" -> result.success(voiceRecorder.startRecording())
                     "voiceStop" -> result.success(voiceRecorder.stopRecording())
-                    "voiceList" -> result.success(voiceRecorder.getRecordings())
+                    "voiceList" -> bgExecutor.execute {
+                        val list = voiceRecorder.getRecordings()
+                        mainHandler.post { result.success(list) }
+                    }
                     "voicePlayOrStop" -> {
                         val uri = call.argument<String>("uri") ?: ""
                         result.success(voiceRecorder.playOrStop(uri))
                     }
 
-                    // System controls
-                    "systemStatus" -> result.success(systemControls.getStatus())
+                    // System controls (async on bgExecutor where needed)
+                    "systemStatus" -> bgExecutor.execute {
+                        val st = systemControls.getStatus()
+                        mainHandler.post { result.success(st) }
+                    }
                     "setWifi" -> result.success(systemControls.setWifiEnabled(call.argument<Boolean>("enable") ?: true))
                     "setBluetooth" -> result.success(systemControls.setBluetoothEnabled(call.argument<Boolean>("enable") ?: true))
                     "setMobileData" -> result.success(systemControls.setMobileDataEnabled(call.argument<Boolean>("enable") ?: true))
@@ -179,23 +205,51 @@ class MainActivity : FlutterActivity() {
                     "setRingerMode" -> result.success(systemControls.setRingerMode(call.argument<String>("mode") ?: "normal"))
                     "setDnd" -> result.success(systemControls.setDndEnabled(call.argument<Boolean>("enable") ?: false))
                     "setTorch" -> result.success(systemControls.setTorchEnabled(call.argument<Boolean>("enable") ?: false))
-                    "setBrightness" -> result.success(systemControls.setBrightness(call.argument<Double>("value") ?: 0.5))
+                    "setBrightness" -> result.success(systemControls.setBrightness(call.argument<Double>("value") ?: 0.5, this))
+                    "openWriteSettings" -> {
+                        systemControls.openWriteSettingsScreen()
+                        result.success(true)
+                    }
                     "setMediaVolume" -> result.success(systemControls.setMediaVolume(call.argument<Double>("value") ?: 0.5))
+                    "setRingVolume" -> result.success(systemControls.setRingVolume(call.argument<Double>("value") ?: 0.5))
                     "requestShizuku" -> result.success(systemControls.requestShizukuPermission())
                     "launchApp" -> result.success(systemControls.launchApp(call.argument<String>("package") ?: ""))
-                    "getLaunchableApps" -> result.success(systemControls.getLaunchableApps())
+                    "getLaunchableApps" -> bgExecutor.execute {
+                        val list = systemControls.getLaunchableApps()
+                        mainHandler.post { result.success(list) }
+                    }
                     "openUrl" -> result.success(systemControls.openUrl(call.argument<String>("url") ?: ""))
                     "openSettings" -> result.success(systemControls.openSystemSettings(call.argument<String>("action") ?: android.provider.Settings.ACTION_SETTINGS))
 
-                    // Dual SIM & Dialer
-                    "simStatus" -> result.success(systemControls.getSimStatus())
+                    // Dual SIM, In-App Calls & Contacts
+                    "simStatus" -> bgExecutor.execute {
+                        val st = systemControls.getSimStatus()
+                        mainHandler.post { result.success(st) }
+                    }
                     "switchSimData" -> result.success(systemControls.switchSimData(call.argument<Int>("subId") ?: -1))
                     "switchSimVoice" -> result.success(systemControls.switchSimVoice(call.argument<Int>("subId") ?: -1))
                     "openSimManager" -> result.success(systemControls.openSimManager())
                     "dialNumber" -> result.success(systemControls.dialNumber(call.argument<String>("number") ?: "", call.argument<Int>("slot")))
+                    "acceptCall" -> result.success(systemControls.acceptIncomingCall())
+                    "endCall" -> result.success(systemControls.endActiveCall())
+                    "setSpeakerphone" -> result.success(systemControls.setSpeakerphone(call.argument<Boolean>("enable") ?: true))
+                    "getContacts" -> {
+                        val q = call.argument<String>("query") ?: ""
+                        bgExecutor.execute {
+                            val list = systemControls.getContacts(q)
+                            mainHandler.post { result.success(list) }
+                        }
+                    }
+                    "getRecentCalls" -> bgExecutor.execute {
+                        val list = systemControls.getRecentCalls()
+                        mainHandler.post { result.success(list) }
+                    }
 
                     // Media Gallery & Thumbnails
-                    "recentMedia" -> result.success(systemControls.getRecentMedia())
+                    "recentMedia" -> bgExecutor.execute {
+                        val list = systemControls.getRecentMedia()
+                        mainHandler.post { result.success(list) }
+                    }
                     "mediaThumb" -> {
                         val uri = call.argument<String>("uri") ?: ""
                         bgExecutor.execute {
@@ -249,11 +303,17 @@ class MainActivity : FlutterActivity() {
                         systemControls.requestIgnoreBatteryOptimizations()
                         result.success(true)
                     }
-                    "storageStats" -> result.success(systemControls.getStorageStats())
+                    "storageStats" -> bgExecutor.execute {
+                        val st = systemControls.getStorageStats()
+                        mainHandler.post { result.success(st) }
+                    }
                     "enforceQuota" -> {
                         val maxGb = (call.argument<Number>("maxSurvGb")?.toDouble()) ?: 350.0
                         val minFreeGb = (call.argument<Number>("minFreeGb")?.toDouble()) ?: 25.0
-                        result.success(systemControls.enforceSurveillanceQuota(maxGb, minFreeGb))
+                        bgExecutor.execute {
+                            val deleted = systemControls.enforceSurveillanceQuota(maxGb, minFreeGb)
+                            mainHandler.post { result.success(deleted) }
+                        }
                     }
                     "setWindowBlackout" -> {
                         val enable = call.argument<Boolean>("enable") ?: false
@@ -356,6 +416,16 @@ class MainActivity : FlutterActivity() {
         handleAutoRecordIntent(intent)
     }
 
+    override fun onPause() {
+        CameraEngine.onActivityBackgrounded(this)
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        CameraEngine.onActivityResumed(this)
+    }
+
     private fun handleAutoRecordIntent(intent: Intent?) {
         if (intent?.getBooleanExtra("auto_record", false) == true) {
             val durationMin = intent.getIntExtra("durationMin", 30)
@@ -386,7 +456,10 @@ class MainActivity : FlutterActivity() {
             Manifest.permission.CAMERA,
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.READ_PHONE_STATE,
-            Manifest.permission.CALL_PHONE
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.ANSWER_PHONE_CALLS,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.READ_CALL_LOG
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             list.add(Manifest.permission.POST_NOTIFICATIONS)

@@ -59,7 +59,7 @@ import java.util.concurrent.TimeUnit
 
 object CameraEngine {
     private var appContext: Context? = null
-    private var serviceLifecycleOwner: LifecycleOwner? = null
+    private var uiLifecycleOwner: LifecycleOwner? = null
     private var cameraProvider: ProcessCameraProvider? = null
     private var extensionsManager: ExtensionsManager? = null
     private var camera: Camera? = null
@@ -68,6 +68,8 @@ object CameraEngine {
     private var videoCapture: VideoCapture<Recorder>? = null
     private var activeRecording: Recording? = null
     private var currentSurfaceProvider: Preview.SurfaceProvider? = null
+    var handoffToBackgroundOnPause: Boolean = true
+    private var pausedByBackgroundHandoff: Boolean = false
 
     private var isVideoMode: Boolean = false
     private var aspectMode: String = "4:3" // "4:3", "16:9"
@@ -130,38 +132,72 @@ object CameraEngine {
         }
     }
 
-    fun attachServiceLifecycle(ctx: Context, owner: LifecycleOwner) {
+    fun attachUiCamera(
+        ctx: Context,
+        owner: LifecycleOwner,
+        provider: Preview.SurfaceProvider,
+        dispRotation: Int
+    ) {
         appContext = ctx.applicationContext
-        serviceLifecycleOwner = owner
-        if (cameraProvider == null) {
-            initProvider(ctx.applicationContext)
-        } else if (camera == null) {
-            bindUseCases()
-        }
-    }
-
-    fun attachPreview(ctx: Context, provider: Preview.SurfaceProvider, dispRotation: Int) {
-        appContext = ctx.applicationContext
+        uiLifecycleOwner = owner
         currentSurfaceProvider = provider
         displayRotation = dispRotation
-        if (serviceLifecycleOwner == null) {
-            SurveillanceForegroundService.startCameraStandby(ctx)
+        if (SurveillanceForegroundService.isServiceRunning) {
+            // Headless CCTV is actively running; don't steal camera unless user stops CCTV
+            emit(mapOf("type" to "camera_busy_cctv"))
+            return
+        }
+        if (cameraProvider == null) {
+            initProvider(ctx.applicationContext)
         } else {
-            val prev = preview
-            if (prev != null) {
-                prev.targetRotation = dispRotation
-                prev.surfaceProvider = provider
-                emitState()
-            } else {
-                bindUseCases()
-            }
+            bindUseCases()
         }
     }
 
     fun detachPreview() {
         currentSurfaceProvider = null
-        // Detaching surfaceProvider keeps VideoCapture recording uninterrupted in LifecycleService!
         preview?.surfaceProvider = null
+    }
+
+    fun onActivityBackgrounded(ctx: Context) {
+        if (isRecording && handoffToBackgroundOnPause) {
+            pausedByBackgroundHandoff = true
+            try {
+                activeRecording?.stop()
+            } catch (_: Exception) {
+            }
+            activeRecording = null
+            isRecording = false
+            try {
+                cameraProvider?.unbindAll()
+            } catch (_: Exception) {
+            }
+            camera = null
+            SurveillanceForegroundService.start(ctx)
+        }
+    }
+
+    fun onActivityResumed(ctx: Context) {
+        if (pausedByBackgroundHandoff && SurveillanceForegroundService.isServiceRunning) {
+            pausedByBackgroundHandoff = false
+        }
+        if (!SurveillanceForegroundService.isServiceRunning && uiLifecycleOwner != null && currentSurfaceProvider != null && camera == null) {
+            bindUseCases()
+        }
+    }
+
+    fun releaseForBackgroundService() {
+        try {
+            activeRecording?.stop()
+        } catch (_: Exception) {
+        }
+        activeRecording = null
+        isRecording = false
+        try {
+            cameraProvider?.unbindAll()
+        } catch (_: Exception) {
+        }
+        camera = null
     }
 
     fun updateSensorOrientation(orientation: Int) {
@@ -280,7 +316,8 @@ object CameraEngine {
     @OptIn(ExperimentalCamera2Interop::class)
     fun bindUseCases() {
         val provider = cameraProvider ?: return
-        val owner = serviceLifecycleOwner ?: return
+        val owner = uiLifecycleOwner ?: return
+        if (SurveillanceForegroundService.isServiceRunning) return
         if (isRecording) return // Never rebind while actively recording!
         try {
             provider.unbindAll()
@@ -577,7 +614,6 @@ object CameraEngine {
         if (withAudio) pending = pending.withAudioEnabled()
 
         isMuted = false
-        SurveillanceForegroundService.setEngineRecordingActive(ctx, true)
         activeRecording = pending.start(ContextCompat.getMainExecutor(ctx)) { event ->
             when (event) {
                 is VideoRecordEvent.Start -> {
@@ -610,7 +646,6 @@ object CameraEngine {
                     isPaused = false
                     isMuted = false
                     activeRecording = null
-                    SurveillanceForegroundService.setEngineRecordingActive(ctx, false)
                     emit(
                         mapOf(
                             "type" to "record_saved",
@@ -757,6 +792,6 @@ object CameraEngine {
         } catch (_: Exception) {
         }
         camera = null
-        serviceLifecycleOwner = null
+        uiLifecycleOwner = null
     }
 }

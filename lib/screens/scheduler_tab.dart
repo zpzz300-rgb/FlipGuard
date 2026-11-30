@@ -49,7 +49,7 @@ class _SchedulerTabState extends State<SchedulerTab> {
   void initState() {
     super.initState();
     _loadAll();
-    _pollTimer = Timer.periodic(const Duration(seconds: 4), (_) => _loadAll());
+    _pollTimer = Timer.periodic(const Duration(seconds: 8), (_) => _loadAll());
   }
 
   @override
@@ -119,10 +119,11 @@ class _SchedulerTabState extends State<SchedulerTab> {
       await _bridge.stopCctvService();
       widget.onBlackoutChanged(false);
     } else {
+      setState(() => _statusText = 'جاري تشغيل خدمة المراقبة الخلفية...');
       await _bridge.startCctvService();
       if (_blackoutOnStart) widget.onBlackoutChanged(true);
     }
-    await Future.delayed(const Duration(milliseconds: 500));
+    await Future.delayed(const Duration(milliseconds: 900));
     await _loadAll();
   }
 

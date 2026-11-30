@@ -1,5 +1,6 @@
 package com.flipcover.flip_cover_hub
 
+import android.app.Activity
 import android.app.AlarmManager
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -20,10 +21,14 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
+import android.provider.CallLog
+import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
+import android.telecom.TelecomManager
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import android.util.Size
@@ -135,6 +140,19 @@ class SystemControlsHelper(private val context: Context) {
 
         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val maxRing = audioManager.getStreamMaxVolume(AudioManager.STREAM_RING).coerceAtLeast(1)
+        val curRing = audioManager.getStreamVolume(AudioManager.STREAM_RING)
+        val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+        val callState = try {
+            @Suppress("DEPRECATION")
+            when (tm.callState) {
+                TelephonyManager.CALL_STATE_RINGING -> "RINGING"
+                TelephonyManager.CALL_STATE_OFFHOOK -> "OFFHOOK"
+                else -> "IDLE"
+            }
+        } catch (_: Exception) {
+            "IDLE"
+        }
 
         val shizukuRunning = try { Shizuku.pingBinder() } catch (_: Throwable) { false }
         val shizukuGranted = if (shizukuRunning) {
@@ -174,6 +192,9 @@ class SystemControlsHelper(private val context: Context) {
             "writeSettingsAccess" to writeSettingsAccess,
             "brightness" to (currentBrightness / 255.0),
             "mediaVolume" to (curVol.toDouble() / maxVol.toDouble()),
+            "ringVolume" to (curRing.toDouble() / maxRing.toDouble()),
+            "callState" to callState,
+            "speakerOn" to audioManager.isSpeakerphoneOn,
             "torchEnabled" to torchEnabled,
             "batteryLevel" to batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
             "isCharging" to batteryManager.isCharging,
@@ -282,30 +303,53 @@ class SystemControlsHelper(private val context: Context) {
         context.startActivity(intent)
     }
 
-    fun setBrightness(value: Double): String {
-        if (!Settings.System.canWrite(context)) {
-            val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
-                data = Uri.parse("package:${context.packageName}")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    fun setBrightness(value: Double, activity: Activity? = null): String {
+        val clampedFloat = value.coerceIn(0.05, 1.0).toFloat()
+        activity?.runOnUiThread {
+            try {
+                val lp = activity.window.attributes
+                lp.screenBrightness = clampedFloat
+                activity.window.attributes = lp
+            } catch (_: Exception) {
             }
-            context.startActivity(intent)
-            return "NEED_WRITE_SETTINGS"
         }
-        val clamped = (value.coerceIn(0.05, 1.0) * 255).toInt()
-        Settings.System.putInt(
-            context.contentResolver,
-            Settings.System.SCREEN_BRIGHTNESS_MODE,
-            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
-        )
-        Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, clamped)
-        return "OK"
+        if (Settings.System.canWrite(context)) {
+            val clamped = (clampedFloat * 255).toInt()
+            try {
+                Settings.System.putInt(
+                    context.contentResolver,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                )
+                Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, clamped)
+            } catch (_: Exception) {
+            }
+            return "OK"
+        }
+        return "OK_WINDOW_ONLY"
+    }
+
+    fun openWriteSettingsScreen() {
+        val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
+            data = Uri.parse("package:${context.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
     }
 
     fun setMediaVolume(value: Double): String {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         val target = (value.coerceIn(0.0, 1.0) * maxVol).toInt()
-        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, AudioManager.FLAG_SHOW_UI)
+        return "OK"
+    }
+
+    fun setRingVolume(value: Double): String {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_RING)
+        val target = (value.coerceIn(0.0, 1.0) * maxVol).toInt()
+        audioManager.setStreamVolume(AudioManager.STREAM_RING, target, AudioManager.FLAG_SHOW_UI)
         return "OK"
     }
 
@@ -558,23 +602,137 @@ class SystemControlsHelper(private val context: Context) {
         val clean = number.trim()
         if (clean.isEmpty()) return false
         return try {
+            val tm = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
             val hasCallPerm = ContextCompat.checkSelfPermission(context, android.Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
-            val action = if (hasCallPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL
-            val intent = Intent(action, Uri.parse("tel:${Uri.encode(clean)}")).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (hasCallPerm) {
+                val uri = Uri.fromParts("tel", clean, null)
+                val extras = Bundle()
                 if (slotIndex != null) {
-                    putExtra("com.android.phone.force.slot", true)
-                    putExtra("Cdma_Supp", true)
-                    putExtra("slot", slotIndex)
-                    putExtra("simSlot", slotIndex)
-                    putExtra("com.samsung.android.extra.SIM_ID", slotIndex)
+                    try {
+                        val accounts = tm.callCapablePhoneAccounts
+                        if (slotIndex in accounts.indices) {
+                            extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, accounts[slotIndex])
+                        }
+                    } catch (_: SecurityException) {
+                    }
                 }
+                tm.placeCall(uri, extras)
+                return true
+            }
+            val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(clean)}")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
             true
         } catch (_: Exception) {
             false
         }
+    }
+
+    fun acceptIncomingCall(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        return try {
+            val tm = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+            if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) {
+                @Suppress("DEPRECATION")
+                tm.acceptRingingCall()
+                true
+            } else false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun endActiveCall(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+        return try {
+            val tm = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+            if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) {
+                @Suppress("DEPRECATION")
+                tm.endCall()
+                true
+            } else false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun setSpeakerphone(enable: Boolean): Boolean {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.isSpeakerphoneOn = enable
+            am.isSpeakerphoneOn
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun getContacts(query: String = "", limit: Int = 35): List<Map<String, String>> {
+        val list = mutableListOf<Map<String, String>>()
+        if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return list
+        }
+        try {
+            val projection = arrayOf(
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER
+            )
+            val sel = if (query.isNotBlank()) "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ? OR ${ContactsContract.CommonDataKinds.Phone.NUMBER} LIKE ?" else null
+            val args = if (query.isNotBlank()) arrayOf("%$query%", "%$query%") else null
+            val sort = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
+            val seen = HashSet<String>()
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                projection,
+                sel,
+                args,
+                sort
+            )?.use { c ->
+                val nameCol = c.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                val numCol = c.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                while (c.moveToNext() && list.size < limit) {
+                    val name = c.getString(nameCol) ?: ""
+                    val num = c.getString(numCol) ?: ""
+                    if (num.isNotEmpty() && seen.add("$name:$num")) {
+                        list.add(mapOf("name" to name, "number" to num))
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return list
+    }
+
+    fun getRecentCalls(limit: Int = 20): List<Map<String, Any>> {
+        val list = mutableListOf<Map<String, Any>>()
+        if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
+            return list
+        }
+        try {
+            val projection = arrayOf(
+                CallLog.Calls.CACHED_NAME,
+                CallLog.Calls.NUMBER,
+                CallLog.Calls.TYPE,
+                CallLog.Calls.DATE
+            )
+            val sort = "${CallLog.Calls.DATE} DESC"
+            context.contentResolver.query(CallLog.Calls.CONTENT_URI, projection, null, null, sort)?.use { c ->
+                val nameCol = c.getColumnIndexOrThrow(CallLog.Calls.CACHED_NAME)
+                val numCol = c.getColumnIndexOrThrow(CallLog.Calls.NUMBER)
+                val typeCol = c.getColumnIndexOrThrow(CallLog.Calls.TYPE)
+                while (c.moveToNext() && list.size < limit) {
+                    list.add(
+                        mapOf(
+                            "name" to (c.getString(nameCol) ?: ""),
+                            "number" to (c.getString(numCol) ?: ""),
+                            "type" to c.getInt(typeCol)
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return list
     }
 
     fun openUrl(url: String): Boolean {

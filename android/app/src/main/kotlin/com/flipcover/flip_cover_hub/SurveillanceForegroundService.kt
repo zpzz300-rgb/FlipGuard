@@ -182,53 +182,24 @@ class SurveillanceForegroundService : LifecycleService() {
         val act = intent?.action
         if (act == ACTION_STOP) {
             isKeepAliveOnly = false
-            if (isEngineRecording) {
-                CameraEngine.stopRecording()
-            }
             shutdownService()
             return START_NOT_STICKY
         }
 
-        if (act == ACTION_CAMERA_STANDBY) {
-            if (!isServiceRunning) {
-                isStopping = false
-                CameraEngine.attachServiceLifecycle(this, this)
-            }
-            return START_STICKY
-        }
-
-        if (act == ACTION_ENGINE_REC_STOP) {
-            isEngineRecording = false
-            isKeepAliveOnly = false
-            releaseWakeLock()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            return START_STICKY
-        }
-
-        if (act == ACTION_KEEPALIVE_ONLY) {
-            isStopping = false
-            isKeepAliveOnly = true
-            createChannel()
-            startForeground(NOTIF_ID, buildNotification("يسجل فيديو متواصل (إيقاف يدوي فقط)"))
-            acquireWakeLock()
-            registerCallStateWatcher()
-            return START_STICKY
-        }
-
-        if (!isServiceRunning || isKeepAliveOnly) {
+        if (!isServiceRunning) {
             isStopping = false
             isKeepAliveOnly = false
             isServiceRunning = true
             chunksRecorded = 0
-            CameraEngine.shutdown()
+            CameraEngine.releaseForBackgroundService()
             createChannel()
-            startForeground(NOTIF_ID, buildNotification("جاري تهيئة كاميرا المراقبة..."))
+            startForeground(NOTIF_ID, buildNotification("جاري تشغيل كاميرا المراقبة الخلفية..."))
             acquireWakeLock()
             registerCallStateWatcher()
-            startHeadlessCamera()
+            handler.postDelayed({ startHeadlessCamera() }, 350L)
             handler.removeCallbacks(thermalMonitorRunnable)
             handler.postDelayed(thermalMonitorRunnable, 15_000L)
-            sendTelegramAlert("🎥 بدأت خدمة المراقبة الخلفية على Galaxy Z Flip 5")
+            sendTelegramAlert("🎥 بدأت خدمة المراقبة الخلفية على FlipGuard")
         }
         return START_STICKY
     }
@@ -250,6 +221,7 @@ class SurveillanceForegroundService : LifecycleService() {
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+        handler.postDelayed({ CameraEngine.bindUseCases() }, 400L)
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
@@ -289,16 +261,10 @@ class SurveillanceForegroundService : LifecycleService() {
                     .setQualitySelector(qualitySelector)
                     .setAspectRatio(AspectRatio.RATIO_16_9)
                 if (qualityStr == "SD" || fps <= 15) {
-                    recorderBuilder.setTargetVideoEncodingBitRate(1_200_000)
+                    recorderBuilder.setTargetVideoEncodingBitRate(1_500_000)
                 }
 
-                val videoBuilder = VideoCapture.Builder(recorderBuilder.build())
-                val ext = Camera2Interop.Extender(videoBuilder)
-                ext.setCaptureRequestOption(
-                    CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                    Range(fps, fps)
-                )
-                val vidCap = videoBuilder.build()
+                val vidCap = VideoCapture.Builder(recorderBuilder.build()).build()
                 videoCapture = vidCap
 
                 if (motionOnly) {
