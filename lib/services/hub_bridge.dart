@@ -303,6 +303,10 @@ class HubBridge {
     return Map<String, dynamic>.from(res);
   }
 
+  Future<double> clearAppCache() async {
+    return await _methods.invokeMethod<double>('clearAppCache') ?? 0.0;
+  }
+
   Future<int> enforceQuota({double maxSurvGb = 350.0, double minFreeGb = 25.0}) async {
     return await _methods.invokeMethod<int>('enforceQuota', {
           'maxSurvGb': maxSurvGb,

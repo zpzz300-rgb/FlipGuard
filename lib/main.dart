@@ -53,7 +53,7 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> {
   bool _touchLocked = false;
 
   // GitHub Self-Updater state
-  String _currentVersion = '1.4.0';
+  String _currentVersion = '1.5.0';
   String? _latestVersion;
   String? _latestApkUrl;
   bool _updateAvailable = false;
@@ -170,10 +170,13 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> {
     if (!mounted) return;
     setState(() {
       _downloadingUpdate = false;
-      if (res == 'NEED_INSTALL_PERMISSION') {
+      if (res == 'OK_SILENT') {
+        _updateAvailable = false;
+        _updateMessage = 'تم التحديث صامتاً بنجاح دون فتح الهاتف! أعد فتح التطبيق.';
+      } else if (res == 'NEED_INSTALL_PERMISSION') {
         _updateMessage = 'اسمح بتثبيت التطبيقات لـ FlipGuard ثم اضغط تحديث مرة أخرى';
       } else if (res == 'INSTALLING') {
-        _updateMessage = 'تم التحميل — جاري التثبيت...';
+        _updateMessage = 'تم التحميل — جاري التثبيت (مع Shizuku يتم صامتاً بدون فتح الهاتف)';
       } else {
         _updateMessage = 'خطأ: $res';
       }

@@ -619,6 +619,16 @@ class _ControlsTabState extends State<ControlsTab> {
                 },
               ),
               ActionChip(
+                avatar: const Icon(Icons.cleaning_services_outlined, size: 15, color: Colors.tealAccent),
+                label: const Text('تنظيف الكاش والمساحة', style: TextStyle(fontSize: 11)),
+                onPressed: () async {
+                  final freed = await _bridge.clearAppCache();
+                  final st = await _bridge.getStorageStats();
+                  final freeGb = ((st['freeGb'] as num?) ?? 0).toStringAsFixed(1);
+                  _notify('تم تحرير ${freed.toStringAsFixed(1)} MB • المتاح الآن $freeGb GB');
+                },
+              ),
+              ActionChip(
                 avatar: const Icon(Icons.cleaning_services, size: 15, color: Colors.redAccent),
                 label: Text(_showRunningApps ? 'إخفاء الشغالة' : 'البرامج الشغالة (قفل إجباري)', style: const TextStyle(fontSize: 11)),
                 onPressed: _toggleRunningApps,

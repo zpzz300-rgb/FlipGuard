@@ -30,6 +30,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.provider.CallLog
 import android.provider.ContactsContract
@@ -787,17 +788,47 @@ class SystemControlsHelper(private val context: Context) {
         return list
     }
 
+    fun cleanupTempFiles(): Double {
+        var freedBytes = 0L
+        try {
+            val files = listOf(
+                File(context.cacheDir, "FlipGuard_update.apk"),
+                File(context.cacheDir, "clip_tmp.mp4")
+            )
+            for (f in files) {
+                if (f.exists()) {
+                    freedBytes += f.length()
+                    f.delete()
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return freedBytes / (1024.0 * 1024.0)
+    }
+
+    fun clearAllAppCache(): Double {
+        var freedBytes = 0L
+        fun delDir(dir: File?) {
+            if (dir == null || !dir.exists()) return
+            dir.listFiles()?.forEach { f ->
+                if (f.isDirectory) {
+                    delDir(f)
+                } else {
+                    freedBytes += f.length()
+                    f.delete()
+                }
+            }
+        }
+        try {
+            delDir(context.cacheDir)
+            delDir(context.externalCacheDir)
+        } catch (_: Exception) {
+        }
+        return freedBytes / (1024.0 * 1024.0)
+    }
+
     fun downloadAndInstallApk(apkUrl: String, onProgress: (Int) -> Unit): String {
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-                val permIntent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${context.packageName}")
-                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                context.startActivity(permIntent)
-                return "NEED_INSTALL_PERMISSION"
-            }
-
             var currentUrl = apkUrl
             var conn: HttpURLConnection
             var redirects = 0
@@ -839,6 +870,29 @@ class SystemControlsHelper(private val context: Context) {
                 }
             }
             conn.disconnect()
+
+            // Try silent install via Shizuku first (zero "Open phone" prompt!)
+            if (tryBindShizuku() && shellService != null) {
+                try {
+                    val pfd = ParcelFileDescriptor.open(outFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                    val res = shellService?.installApk(pfd, outFile.length()) ?: ""
+                    pfd.close()
+                    if (res.startsWith("OK_SILENT")) {
+                        outFile.delete()
+                        return "OK_SILENT"
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                context.startActivity(permIntent)
+                return "NEED_INSTALL_PERMISSION"
+            }
 
             val apkUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
             val installIntent = Intent(Intent.ACTION_VIEW).apply {

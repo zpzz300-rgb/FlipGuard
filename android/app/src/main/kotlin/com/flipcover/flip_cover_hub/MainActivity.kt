@@ -71,6 +71,7 @@ class MainActivity : FlutterActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         systemControls = SystemControlsHelper(this)
+        bgExecutor.execute { systemControls.cleanupTempFiles() }
         voiceRecorder = VoiceRecorderHelper(this) { event -> emitEvent(event) }
         fileServer = LocalFileServer(this)
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -369,6 +370,10 @@ class MainActivity : FlutterActivity() {
                     "storageStats" -> bgExecutor.execute {
                         val st = systemControls.getStorageStats()
                         mainHandler.post { result.success(st) }
+                    }
+                    "clearAppCache" -> bgExecutor.execute {
+                        val freedMb = systemControls.clearAllAppCache()
+                        mainHandler.post { result.success(freedMb) }
                     }
                     "enforceQuota" -> {
                         val maxGb = (call.argument<Number>("maxSurvGb")?.toDouble()) ?: 350.0

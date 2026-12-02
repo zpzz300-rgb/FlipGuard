@@ -73,6 +73,8 @@ object CameraEngine {
     private var pendingRecordSurveillance: Boolean = false
     private var pendingRecordStart: Boolean = false
     private var aiAutoZoomEnabled: Boolean = false
+    private var aiTargetsConfig: String = "person, ball"
+    private var aiGeminiKeyConfig: String = ""
     private var aiTracker: AiCameraTracker? = null
 
     private var isVideoMode: Boolean = false
@@ -526,11 +528,13 @@ object CameraEngine {
             }
         }
         (params["aiTargets"] as? String)?.let {
-            ensureAiTracker().targetPrompt = it
+            aiTargetsConfig = it
+            aiTracker?.targetPrompt = it
             emitState()
         }
         (params["geminiApiKey"] as? String)?.let {
-            ensureAiTracker().geminiApiKey = it
+            aiGeminiKeyConfig = it
+            aiTracker?.geminiApiKey = it
             emitState()
         }
         (params["flashMode"] as? String)?.let { modeStr ->
@@ -635,6 +639,8 @@ object CameraEngine {
                     emit(mapOf("type" to "ai_status", "text" to msg, "zoom" to zoom))
                 }
             }
+            t.targetPrompt = aiTargetsConfig
+            t.geminiApiKey = aiGeminiKeyConfig
             aiTracker = t
         }
         return t
