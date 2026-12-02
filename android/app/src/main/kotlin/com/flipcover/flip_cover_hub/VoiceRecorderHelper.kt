@@ -218,6 +218,8 @@ class VoiceRecorderHelper(
         playingUri = null
     }
 
+    fun isActive(): Boolean = isRecording
+
     fun destroy() {
         if (isRecording) stopRecording()
         stopPlayback()

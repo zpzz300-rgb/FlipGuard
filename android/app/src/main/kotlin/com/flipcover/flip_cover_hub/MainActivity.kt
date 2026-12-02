@@ -75,6 +75,13 @@ class MainActivity : FlutterActivity() {
         fileServer = LocalFileServer(this)
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         CameraEngine.addListener(engineListener)
+        val aiPrefs = getSharedPreferences("flip_ai_prefs", Context.MODE_PRIVATE)
+        CameraEngine.configure(
+            mapOf(
+                "geminiApiKey" to (aiPrefs.getString("gemini_key", "") ?: ""),
+                "aiTargets" to (aiPrefs.getString("ai_targets", "person, ball") ?: "person, ball")
+            )
+        )
 
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, EVENT_CHANNEL)
             .setStreamHandler(object : EventChannel.StreamHandler {
@@ -140,7 +147,63 @@ class MainActivity : FlutterActivity() {
                     "checkPermissions" -> result.success(hasCorePermissions())
                     "getAppVersion" -> {
                         val pInfo = packageManager.getPackageInfo(packageName, 0)
-                        result.success(pInfo.versionName ?: "1.3.0")
+                        result.success(pInfo.versionName ?: "1.4.0")
+                    }
+                    "getActiveTasks" -> {
+                        val st = systemControls.getStatus()
+                        result.success(
+                            mapOf(
+                                "cameraRecording" to SurveillanceForegroundService.isEngineRecording,
+                                "cctvRunning" to SurveillanceForegroundService.isServiceRunning,
+                                "voiceRecording" to voiceRecorder.isActive(),
+                                "callState" to (st["callState"] ?: "IDLE"),
+                                "fileServer" to fileServer.isRunning()
+                            )
+                        )
+                    }
+                    "getRunningApps" -> bgExecutor.execute {
+                        val list = systemControls.getRunningApps()
+                        mainHandler.post { result.success(list) }
+                    }
+                    "forceStopApp" -> {
+                        val pkg = call.argument<String>("package") ?: ""
+                        result.success(systemControls.forceStopApp(pkg))
+                    }
+                    "saveVideoSnapshot" -> {
+                        val uri = call.argument<String>("uri") ?: ""
+                        val pos = (call.argument<Number>("positionMs")?.toLong()) ?: 0L
+                        bgExecutor.execute {
+                            val res = systemControls.saveVideoSnapshot(uri, pos)
+                            mainHandler.post { result.success(res) }
+                        }
+                    }
+                    "clipVideoSegment" -> {
+                        val uri = call.argument<String>("uri") ?: ""
+                        val startMs = (call.argument<Number>("startMs")?.toLong()) ?: 0L
+                        val endMs = (call.argument<Number>("endMs")?.toLong()) ?: 0L
+                        bgExecutor.execute {
+                            val res = systemControls.clipVideoSegment(uri, startMs, endMs)
+                            mainHandler.post { result.success(res) }
+                        }
+                    }
+                    "saveAiSettings" -> {
+                        val key = call.argument<String>("geminiApiKey") ?: ""
+                        val targets = call.argument<String>("aiTargets") ?: "person, ball"
+                        getSharedPreferences("flip_ai_prefs", Context.MODE_PRIVATE).edit()
+                            .putString("gemini_key", key)
+                            .putString("ai_targets", targets)
+                            .apply()
+                        CameraEngine.configure(mapOf("geminiApiKey" to key, "aiTargets" to targets))
+                        result.success(true)
+                    }
+                    "getAiSettings" -> {
+                        val p = getSharedPreferences("flip_ai_prefs", Context.MODE_PRIVATE)
+                        result.success(
+                            mapOf(
+                                "geminiApiKey" to (p.getString("gemini_key", "") ?: ""),
+                                "aiTargets" to (p.getString("ai_targets", "person, ball") ?: "person, ball")
+                            )
+                        )
                     }
 
                     // Camera Engine Controls

@@ -7,8 +7,9 @@ import 'cover_browser_screen.dart';
 
 class CameraTab extends StatefulWidget {
   final VoidCallback? onOpenGallery;
+  final void Function(bool locked)? onLockChanged;
 
-  const CameraTab({super.key, this.onOpenGallery});
+  const CameraTab({super.key, this.onOpenGallery, this.onLockChanged});
 
   @override
   State<CameraTab> createState() => _CameraTabState();
@@ -39,10 +40,20 @@ class _CameraTabState extends State<CameraTab> {
   int _countdown = 0;
   Timer? _countdownTimer;
 
+  // Pocket Touch Lock
+  bool _touchLocked = false;
+
+  // AI Smart Target Zoom
+  bool _aiAutoZoom = false;
+  bool _showAiPanel = false;
+  String _aiTargets = 'person, ball';
+  String? _aiStatusText;
+  final _aiTargetsCtrl = TextEditingController();
+  final _geminiKeyCtrl = TextEditingController();
+
   bool _scannerEnabled = false;
   String? _scannedValue;
   String? _scannedFormat;
-  final List<String> _scanHistory = [];
 
   bool _showGrid = true;
   double _horizonDeg = 0.0;
@@ -65,6 +76,7 @@ class _CameraTabState extends State<CameraTab> {
     super.initState();
     _bridge.setHorizonEnabled(_showGrid);
     _bridge.refreshCameraState();
+    _loadAiPrefs();
     _sub = _bridge.events.listen((event) {
       if (!mounted) return;
       final type = event['type'];
@@ -77,9 +89,7 @@ class _CameraTabState extends State<CameraTab> {
           _eisEnabled = event['eisEnabled'] != false;
           _extensionMode = (event['extensionMode'] as String?) ?? _extensionMode;
           final exts = event['availableExtensions'];
-          if (exts is List) {
-            _availableExt = exts.map((e) => e.toString()).toList();
-          }
+          if (exts is List) _availableExt = exts.map((e) => e.toString()).toList();
           _lensKey = (event['lensKey'] as String?) ?? _lensKey;
           _orientationPolicy = (event['orientationPolicy'] as String?) ?? _orientationPolicy;
           _effectiveRotDeg = (event['effectiveRotationDeg'] as int?) ?? 0;
@@ -87,6 +97,7 @@ class _CameraTabState extends State<CameraTab> {
           _isPaused = event['isPaused'] == true;
           _isMuted = event['isMuted'] == true;
           _scannerEnabled = event['scannerEnabled'] == true;
+          _aiAutoZoom = event['aiAutoZoomEnabled'] == true;
           _recordSec = (event['recordingSeconds'] as int?) ?? _recordSec;
           _minZoom = ((event['minZoom'] as num?) ?? 1.0).toDouble();
           _maxZoom = ((event['maxZoom'] as num?) ?? 8.0).toDouble();
@@ -103,6 +114,8 @@ class _CameraTabState extends State<CameraTab> {
       } else if (type == 'record_saved') {
         final hasErr = event['hasError'] == true;
         _showToast(hasErr ? 'تعذر حفظ الفيديو' : 'تم حفظ الفيديو في الاستوديو');
+      } else if (type == 'ai_status') {
+        setState(() => _aiStatusText = event['text']?.toString());
       } else if (type == 'barcode') {
         final val = (event['value'] as String?) ?? '';
         final fmt = (event['format'] as String?) ?? 'QR';
@@ -111,13 +124,10 @@ class _CameraTabState extends State<CameraTab> {
           setState(() {
             _scannedValue = val;
             _scannedFormat = fmt;
-            _scanHistory.remove(val);
-            _scanHistory.insert(0, val);
-            if (_scanHistory.length > 20) _scanHistory.removeLast();
           });
         }
       } else if (type == 'volume_shutter') {
-        _onShutterPressed();
+        if (!_touchLocked) _onShutterPressed();
       } else if (type == 'horizon_tilt') {
         if (_showGrid) {
           setState(() => _horizonDeg = ((event['angle'] as num?) ?? 0.0).toDouble());
@@ -137,12 +147,24 @@ class _CameraTabState extends State<CameraTab> {
     });
   }
 
+  Future<void> _loadAiPrefs() async {
+    final p = await _bridge.getAiSettings();
+    if (!mounted) return;
+    setState(() {
+      _aiTargets = p['aiTargets'] ?? 'person, ball';
+      _aiTargetsCtrl.text = _aiTargets;
+      _geminiKeyCtrl.text = p['geminiApiKey'] ?? '';
+    });
+  }
+
   @override
   void dispose() {
     _bridge.setHorizonEnabled(false);
     _sub?.cancel();
     _countdownTimer?.cancel();
     _timeLapseTimer?.cancel();
+    _aiTargetsCtrl.dispose();
+    _geminiKeyCtrl.dispose();
     super.dispose();
   }
 
@@ -152,6 +174,17 @@ class _CameraTabState extends State<CameraTab> {
     Future.delayed(const Duration(seconds: 2), () {
       if (mounted && _statusBanner == msg) setState(() => _statusBanner = null);
     });
+  }
+
+  void _setLocked(bool locked) {
+    setState(() {
+      _touchLocked = locked;
+      if (locked) {
+        _showSettingsPanel = false;
+        _showAiPanel = false;
+      }
+    });
+    widget.onLockChanged?.call(locked);
   }
 
   String _formatDuration(int sec) {
@@ -290,8 +323,8 @@ class _CameraTabState extends State<CameraTab> {
     final rotTag = (_effectiveRotDeg == 90 || _effectiveRotDeg == 270) ? 'عرضي' : 'طولي';
     return switch (_orientationPolicy) {
       'AUTO' => 'تلقائي ($rotTag)',
-      'PORTRAIT' => 'طولي ثابت',
-      'LANDSCAPE' => 'عرضي 90°',
+      'PORTRAIT' => 'مقفول طولي',
+      'LANDSCAPE' => 'مقفول عرضي',
       'FLIP180' => 'عكس 180°',
       _ => 'تلقائي',
     };
@@ -304,7 +337,7 @@ class _CameraTabState extends State<CameraTab> {
       builder: (ctx, constraints) {
         return Stack(
           children: [
-            // Full uncropped CameraX PreviewView
+            // Full CameraX Preview
             Positioned.fill(
               child: Container(
                 color: Colors.black,
@@ -317,15 +350,11 @@ class _CameraTabState extends State<CameraTab> {
               ),
             ),
 
-            // 3x3 Grid Overlay
             if (_showGrid)
               Positioned.fill(
-                child: IgnorePointer(
-                  child: CustomPaint(painter: _GridPainter()),
-                ),
+                child: IgnorePointer(child: CustomPaint(painter: _GridPainter())),
               ),
 
-            // Horizon Leveler
             if (_showGrid)
               Positioned(
                 top: 38,
@@ -345,7 +374,6 @@ class _CameraTabState extends State<CameraTab> {
                 ),
               ),
 
-            // Barcode viewfinder frame when QR/Barcode scanner is ON
             if (_scannerEnabled)
               Center(
                 child: IgnorePointer(
@@ -366,7 +394,6 @@ class _CameraTabState extends State<CameraTab> {
                 ),
               ),
 
-            // Tap-to-focus ring
             if (_focusPoint != null)
               Positioned(
                 left: (_focusPoint!.dx * constraints.maxWidth) - 22,
@@ -383,12 +410,15 @@ class _CameraTabState extends State<CameraTab> {
                 ),
               ),
 
-            // Transparent backdrop to close settings panel when tapping outside!
-            if (_showSettingsPanel)
+            // Tap outside any popup panel to close it!
+            if (_showSettingsPanel || _showAiPanel)
               Positioned.fill(
                 child: GestureDetector(
                   behavior: HitTestBehavior.translucent,
-                  onTap: () => setState(() => _showSettingsPanel = false),
+                  onTap: () => setState(() {
+                    _showSettingsPanel = false;
+                    _showAiPanel = false;
+                  }),
                 ),
               ),
 
@@ -401,6 +431,23 @@ class _CameraTabState extends State<CameraTab> {
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
+                    _pillButton(
+                      Icons.lock_outline,
+                      'قفل',
+                      _touchLocked,
+                      () => _setLocked(true),
+                    ),
+                    const SizedBox(width: 4),
+                    _pillButton(
+                      Icons.psychology,
+                      'AI زوم',
+                      _aiAutoZoom || _showAiPanel,
+                      () => setState(() {
+                        _showAiPanel = !_showAiPanel;
+                        _showSettingsPanel = false;
+                      }),
+                    ),
+                    const SizedBox(width: 4),
                     _pillButton(
                       Icons.qr_code_scanner,
                       _scannerEnabled ? 'إغلاق باركود' : 'باركود',
@@ -439,45 +486,65 @@ class _CameraTabState extends State<CameraTab> {
                     if (!_isVideoMode)
                       _pillButton(Icons.timer, _timerSec == 0 ? '0s' : '${_timerSec}s', _timerSec > 0, _cycleTimer),
                     const SizedBox(width: 4),
-                    _pillButton(Icons.tune, 'إعدادات', _showSettingsPanel, () => setState(() => _showSettingsPanel = !_showSettingsPanel)),
+                    _pillButton(Icons.tune, 'إعدادات', _showSettingsPanel, () {
+                      setState(() {
+                        _showSettingsPanel = !_showSettingsPanel;
+                        _showAiPanel = false;
+                      });
+                    }),
                   ],
                 ),
               ),
             ),
 
-            // Recording badge + Live Audio VU Meter
-            if (_isRecording)
+            // Recording + AI live badge
+            if (_isRecording || (_aiAutoZoom && _aiStatusText != null))
               Positioned(
                 top: 42,
                 left: 0,
                 right: 0,
-                child: Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.red.withValues(alpha: 0.88),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          '${_isPaused ? "موقوف" : "REC"} ${_formatDuration(_recordSec)}',
-                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_isRecording)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.red.withValues(alpha: 0.88),
+                          borderRadius: BorderRadius.circular(14),
                         ),
-                        const SizedBox(width: 6),
-                        SizedBox(
-                          width: 36,
-                          height: 6,
-                          child: LinearProgressIndicator(
-                            value: _isMuted ? 0.0 : _audioAmp.clamp(0.08, 1.0),
-                            color: Colors.tealAccent,
-                            backgroundColor: Colors.black38,
-                          ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '${_isPaused ? "موقوف" : "REC"} ${_formatDuration(_recordSec)}',
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white),
+                            ),
+                            const SizedBox(width: 6),
+                            SizedBox(
+                              width: 36,
+                              height: 6,
+                              child: LinearProgressIndicator(
+                                value: _isMuted ? 0.0 : _audioAmp.clamp(0.08, 1.0),
+                                color: Colors.tealAccent,
+                                backgroundColor: Colors.black38,
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                  ),
+                      ),
+                    if (_aiAutoZoom && _aiStatusText != null)
+                      Container(
+                        margin: const EdgeInsets.only(top: 4),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.black87,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.tealAccent.withValues(alpha: 0.6)),
+                        ),
+                        child: Text(_aiStatusText!, style: const TextStyle(fontSize: 10, color: Colors.tealAccent)),
+                      ),
+                  ],
                 ),
               ),
 
@@ -521,7 +588,7 @@ class _CameraTabState extends State<CameraTab> {
                 ),
               ),
 
-            // Scanned QR / Barcode popup card (works 100% on Cover Screen!)
+            // Scanned QR / Barcode card
             if (_scannedValue != null)
               Positioned(
                 top: 44,
@@ -543,10 +610,8 @@ class _CameraTabState extends State<CameraTab> {
                           const Icon(Icons.qr_code_2, size: 16, color: Colors.tealAccent),
                           const SizedBox(width: 6),
                           Expanded(
-                            child: Text(
-                              'تم المسح ($_scannedFormat)',
-                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.tealAccent),
-                            ),
+                            child: Text('تم المسح ($_scannedFormat)',
+                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.tealAccent)),
                           ),
                           IconButton(
                             icon: const Icon(Icons.close, size: 16),
@@ -556,15 +621,10 @@ class _CameraTabState extends State<CameraTab> {
                           ),
                         ],
                       ),
-                      SelectableText(
-                        _scannedValue!,
-                        style: const TextStyle(fontSize: 11, color: Colors.white),
-                        maxLines: 3,
-                      ),
+                      SelectableText(_scannedValue!, style: const TextStyle(fontSize: 11, color: Colors.white), maxLines: 3),
                       const SizedBox(height: 6),
                       Wrap(
                         spacing: 6,
-                        runSpacing: 4,
                         children: [
                           ActionChip(
                             label: const Text('نسخ', style: TextStyle(fontSize: 10)),
@@ -580,9 +640,7 @@ class _CameraTabState extends State<CameraTab> {
                               visualDensity: VisualDensity.compact,
                               onPressed: () {
                                 final u = _scannedValue!;
-                                Navigator.of(context).push(
-                                  MaterialPageRoute(builder: (_) => CoverBrowserScreen(initialUrl: u)),
-                                );
+                                Navigator.of(context).push(MaterialPageRoute(builder: (_) => CoverBrowserScreen(initialUrl: u)));
                               },
                             ),
                           if (_scannedValue!.startsWith('tel:') || RegExp(r'^\+?[0-9]{6,}$').hasMatch(_scannedValue!.trim()))
@@ -598,7 +656,103 @@ class _CameraTabState extends State<CameraTab> {
                 ),
               ),
 
-            // Simplified Arabic Settings Menu (tapping outside closes it!)
+            // AI Target Tracking & Gemini API Panel
+            if (_showAiPanel)
+              Positioned(
+                top: 44,
+                left: 8,
+                right: 8,
+                child: Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF12181E).withValues(alpha: 0.96),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: Colors.tealAccent),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('تفعيل الزوم التلقائي بالذكاء الاصطناعي', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                        subtitle: const Text('يقرب تلقائياً على الهدف البعيد ويرجع 1x لما يقرب', style: TextStyle(fontSize: 9)),
+                        value: _aiAutoZoom,
+                        onChanged: _isRecording
+                            ? null
+                            : (v) async {
+                                if (v && !_isVideoMode) {
+                                  await _bridge.configureCamera(isVideoMode: true, aspectMode: '16:9');
+                                }
+                                await _bridge.configureCamera(aiAutoZoomEnabled: v);
+                              },
+                      ),
+                      Wrap(
+                        spacing: 4,
+                        children: [
+                          for (final t in [
+                            ('كورة', 'ball'),
+                            ('شخص / لاعب', 'person'),
+                            ('كورة + لاعب', 'person, ball'),
+                          ])
+                            ChoiceChip(
+                              label: Text(t.$1, style: const TextStyle(fontSize: 9)),
+                              selected: _aiTargets == t.$2,
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (_) {
+                                setState(() {
+                                  _aiTargets = t.$2;
+                                  _aiTargetsCtrl.text = t.$2;
+                                });
+                                _bridge.saveAiSettings(_geminiKeyCtrl.text.trim(), t.$2);
+                              },
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: _aiTargetsCtrl,
+                        style: const TextStyle(fontSize: 10),
+                        decoration: const InputDecoration(
+                          labelText: 'أو اكتب الهدف (مثال: اللاعب رقم 10 والكورة)',
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _geminiKeyCtrl,
+                              obscureText: true,
+                              style: const TextStyle(fontSize: 10),
+                              decoration: const InputDecoration(
+                                labelText: 'Gemini API Key (اختياري لذكاء أعمق)',
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          FilledButton.tonal(
+                            onPressed: () async {
+                              await _bridge.saveAiSettings(_geminiKeyCtrl.text.trim(), _aiTargetsCtrl.text.trim());
+                              setState(() {
+                                _aiTargets = _aiTargetsCtrl.text.trim();
+                                _showAiPanel = false;
+                              });
+                              _showToast('تم حفظ إعدادات الذكاء الاصطناعي');
+                            },
+                            child: const Text('حفظ', style: TextStyle(fontSize: 10)),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+            // Settings Menu (tapping outside closes it)
             if (_showSettingsPanel)
               Positioned(
                 bottom: 122,
@@ -670,7 +824,6 @@ class _CameraTabState extends State<CameraTab> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    // Always-visible Zoom bar (- / 0.5x / 1x / 2x / 3x / 5x / + & Slider)
                     Row(
                       children: [
                         _zoomStepBtn(Icons.remove, () => _stepZoom(-0.5)),
@@ -700,7 +853,6 @@ class _CameraTabState extends State<CameraTab> {
                         ),
                       ],
                     ),
-                    // Quick Zoom & Lens presets
                     SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: Row(
@@ -793,6 +945,45 @@ class _CameraTabState extends State<CameraTab> {
                 ),
               ),
             ),
+
+            // Pocket / Touch Lock Shield (prevents accidental stops/edits in pocket)
+            if (_touchLocked)
+              Positioned.fill(
+                child: AbsorbPointer(
+                  absorbing: false,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _showToast('الشاشة مقفولة — اضغط مطولاً على القفل لفتحه'),
+                    child: Container(
+                      color: Colors.black.withValues(alpha: 0.25),
+                      alignment: Alignment.center,
+                      child: GestureDetector(
+                        onLongPress: () => _setLocked(false),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: Colors.black87,
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(color: Colors.amberAccent, width: 1.5),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.lock, color: Colors.amberAccent, size: 26),
+                              const SizedBox(height: 4),
+                              Text(
+                                _isRecording ? 'يسجل محمي (${_formatDuration(_recordSec)})' : 'الشاشة مقفولة للحماية',
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                              ),
+                              const Text('اضغط مطولاً هنا لفك القفل', style: TextStyle(fontSize: 10, color: Colors.white70)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
           ],
         );
       },

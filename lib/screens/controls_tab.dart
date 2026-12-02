@@ -14,10 +14,13 @@ class _ControlsTabState extends State<ControlsTab> {
   final _bridge = HubBridge.instance;
   Map<String, dynamic> _status = {};
   Map<String, dynamic> _simInfo = {};
+  Map<String, dynamic> _activeTasks = {};
   List<Map<String, String>> _apps = [];
+  List<Map<String, String>> _runningApps = [];
   List<Map<String, String>> _contacts = [];
   List<Map<String, dynamic>> _recentCalls = [];
   bool _showApps = false;
+  bool _showRunningApps = false;
   bool _showContacts = false;
   final _phoneCtrl = TextEditingController();
   Timer? _pollTimer;
@@ -40,10 +43,12 @@ class _ControlsTabState extends State<ControlsTab> {
   Future<void> _refresh() async {
     final st = await _bridge.getSystemStatus();
     final sim = await _bridge.getSimStatus();
+    final tasks = await _bridge.getActiveTasks();
     if (mounted) {
       setState(() {
         _status = st;
         _simInfo = sim;
+        _activeTasks = tasks;
       });
     }
   }
@@ -125,6 +130,20 @@ class _ControlsTabState extends State<ControlsTab> {
     setState(() => _showApps = !_showApps);
   }
 
+  Future<void> _toggleRunningApps() async {
+    if (!_showRunningApps) {
+      final list = await _bridge.getRunningApps();
+      if (mounted) {
+        setState(() {
+          _runningApps = list;
+          _showRunningApps = true;
+        });
+      }
+    } else {
+      setState(() => _showRunningApps = false);
+    }
+  }
+
   Future<void> _toggleContacts() async {
     if (!_showContacts) {
       final c = await _bridge.getContacts(_phoneCtrl.text.trim());
@@ -182,6 +201,70 @@ class _ControlsTabState extends State<ControlsTab> {
       child: ListView(
         padding: const EdgeInsets.all(8),
         children: [
+          // Active Background Tasks Monitor (See & Stop anything running!)
+          if (_activeTasks['cameraRecording'] == true ||
+              _activeTasks['cctvRunning'] == true ||
+              _activeTasks['voiceRecording'] == true ||
+              _activeTasks['fileServer'] == true)
+            Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.red.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.redAccent),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('مهام شغالة بالخلفية الآن:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.amberAccent)),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      if (_activeTasks['cameraRecording'] == true)
+                        ActionChip(
+                          avatar: const Icon(Icons.videocam_off, size: 14, color: Colors.redAccent),
+                          label: const Text('إيقاف تصوير الفيديو', style: TextStyle(fontSize: 10)),
+                          onPressed: () async {
+                            await _bridge.stopRecording();
+                            await _refresh();
+                          },
+                        ),
+                      if (_activeTasks['cctvRunning'] == true)
+                        ActionChip(
+                          avatar: const Icon(Icons.security, size: 14, color: Colors.redAccent),
+                          label: const Text('إيقاف المراقبة', style: TextStyle(fontSize: 10)),
+                          onPressed: () async {
+                            await _bridge.stopCctvService();
+                            await _refresh();
+                          },
+                        ),
+                      if (_activeTasks['voiceRecording'] == true)
+                        ActionChip(
+                          avatar: const Icon(Icons.mic_off, size: 14, color: Colors.redAccent),
+                          label: const Text('إيقاف الصوت', style: TextStyle(fontSize: 10)),
+                          onPressed: () async {
+                            await _bridge.stopVoice();
+                            await _refresh();
+                          },
+                        ),
+                      if (_activeTasks['fileServer'] == true)
+                        ActionChip(
+                          avatar: const Icon(Icons.wifi_off, size: 14, color: Colors.redAccent),
+                          label: const Text('إيقاف السيرفر', style: TextStyle(fontSize: 10)),
+                          onPressed: () async {
+                            await _bridge.toggleFileServer(false);
+                            await _refresh();
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
           // Active/Incoming Call Control Bar (Answer / End / Speaker right on Cover Screen!)
           if (callState != 'IDLE')
             Container(
@@ -536,6 +619,11 @@ class _ControlsTabState extends State<ControlsTab> {
                 },
               ),
               ActionChip(
+                avatar: const Icon(Icons.cleaning_services, size: 15, color: Colors.redAccent),
+                label: Text(_showRunningApps ? 'إخفاء الشغالة' : 'البرامج الشغالة (قفل إجباري)', style: const TextStyle(fontSize: 11)),
+                onPressed: _toggleRunningApps,
+              ),
+              ActionChip(
                 avatar: const Icon(Icons.apps, size: 15),
                 label: Text(_showApps ? 'إخفاء التطبيقات' : 'التطبيقات المفعّلة للغلاف', style: const TextStyle(fontSize: 11)),
                 onPressed: _toggleAppsDrawer,
@@ -552,6 +640,45 @@ class _ControlsTabState extends State<ControlsTab> {
               ),
             ],
           ),
+
+          if (_showRunningApps) ...[
+            const SizedBox(height: 8),
+            Card(
+              margin: EdgeInsets.zero,
+              child: Column(
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: Text(
+                      'البرامج الشغالة / المثبتة — اضغط "قفل إجباري" لإغلاقها فوراً (بقوة كاملة مع Shizuku)',
+                      style: TextStyle(fontSize: 10, color: Colors.amberAccent),
+                    ),
+                  ),
+                  for (final app in _runningApps)
+                    ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.memory, size: 18, color: Colors.redAccent),
+                      title: Text(app['label'] ?? '', style: const TextStyle(fontSize: 11)),
+                      subtitle: Text(app['package'] ?? '', style: const TextStyle(fontSize: 9, color: Colors.white54)),
+                      trailing: FilledButton.tonal(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.red.withValues(alpha: 0.25),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () async {
+                          final res = await _bridge.forceStopApp(app['package'] ?? '');
+                          _notify('${app['label']}: $res');
+                          if (res == 'OK_FORCE_STOPPED' || res == 'KILLED_BG') {
+                            setState(() => _runningApps.remove(app));
+                          }
+                        },
+                        child: const Text('قفل إجباري', style: TextStyle(fontSize: 9, color: Colors.redAccent)),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
 
           if (_showApps) ...[
             const SizedBox(height: 8),

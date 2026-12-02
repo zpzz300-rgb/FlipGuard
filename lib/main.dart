@@ -50,9 +50,10 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> {
   bool _hasPermissions = false;
   bool _checked = false;
   bool _blackoutActive = false;
+  bool _touchLocked = false;
 
   // GitHub Self-Updater state
-  String _currentVersion = '1.3.0';
+  String _currentVersion = '1.4.0';
   String? _latestVersion;
   String? _latestApkUrl;
   bool _updateAvailable = false;
@@ -222,7 +223,10 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> {
                   child: IndexedStack(
                     index: _tabIndex,
                     children: [
-                      CameraTab(onOpenGallery: () => setState(() => _tabIndex = 4)),
+                      CameraTab(
+                        onOpenGallery: () => setState(() => _tabIndex = 4),
+                        onLockChanged: (locked) => setState(() => _touchLocked = locked),
+                      ),
                       const ControlsTab(),
                       const VoiceTab(),
                       SchedulerTab(
@@ -233,38 +237,39 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> {
                     ],
                   ),
                 ),
-                Container(
-                  height: 44,
-                  color: const Color(0xFF101316),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                    children: [
-                      _navItem(0, Icons.camera_alt, 'كاميرا'),
-                      _navItem(1, Icons.tune, 'خدمات'),
-                      _navItem(2, Icons.mic, 'صوت'),
-                      _navItem(3, Icons.schedule, 'مراقبة'),
-                      _navItem(4, Icons.photo_library, 'استوديو'),
-                      InkWell(
-                        onTap: () => _checkGitHubUpdate(silent: false),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 4),
-                          child: Stack(
-                            clipBehavior: Clip.none,
-                            children: [
-                              Icon(Icons.system_update, size: 18, color: _updateAvailable ? Colors.amberAccent : Colors.white60),
-                              if (_updateAvailable)
-                                const Positioned(
-                                  top: -2,
-                                  right: -2,
-                                  child: CircleAvatar(radius: 4, backgroundColor: Colors.redAccent),
-                                ),
-                            ],
+                if (!_touchLocked)
+                  Container(
+                    height: 44,
+                    color: const Color(0xFF101316),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: [
+                        _navItem(0, Icons.camera_alt, 'كاميرا'),
+                        _navItem(1, Icons.tune, 'خدمات'),
+                        _navItem(2, Icons.mic, 'صوت'),
+                        _navItem(3, Icons.schedule, 'مراقبة'),
+                        _navItem(4, Icons.photo_library, 'استوديو'),
+                        InkWell(
+                          onTap: () => _checkGitHubUpdate(silent: false),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                Icon(Icons.system_update, size: 18, color: _updateAvailable ? Colors.amberAccent : Colors.white60),
+                                if (_updateAvailable)
+                                  const Positioned(
+                                    top: -2,
+                                    right: -2,
+                                    child: CircleAvatar(radius: 4, backgroundColor: Colors.redAccent),
+                                  ),
+                              ],
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
               ],
             ),
           ),

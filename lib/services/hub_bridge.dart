@@ -41,6 +41,9 @@ class HubBridge {
     String? orientationPolicy,
     String? flashMode,
     bool? scannerEnabled,
+    bool? aiAutoZoomEnabled,
+    String? aiTargets,
+    String? geminiApiKey,
   }) async {
     final payload = <String, dynamic>{};
     if (isVideoMode != null) payload['isVideoMode'] = isVideoMode;
@@ -53,6 +56,9 @@ class HubBridge {
     if (orientationPolicy != null) payload['orientationPolicy'] = orientationPolicy;
     if (flashMode != null) payload['flashMode'] = flashMode;
     if (scannerEnabled != null) payload['scannerEnabled'] = scannerEnabled;
+    if (aiAutoZoomEnabled != null) payload['aiAutoZoomEnabled'] = aiAutoZoomEnabled;
+    if (aiTargets != null) payload['aiTargets'] = aiTargets;
+    if (geminiApiKey != null) payload['geminiApiKey'] = geminiApiKey;
     await _methods.invokeMethod('cameraConfigure', payload);
   }
 
@@ -348,5 +354,45 @@ class HubBridge {
 
   Future<String?> toggleFileServer(bool enable) async {
     return await _methods.invokeMethod<String>('toggleFileServer', {'enable': enable});
+  }
+
+  // Active tasks, Force Stop, Media Clipping & AI
+  Future<Map<String, dynamic>> getActiveTasks() async {
+    final res = await _methods.invokeMethod<Map>('getActiveTasks') ?? {};
+    return Map<String, dynamic>.from(res);
+  }
+
+  Future<List<Map<String, String>>> getRunningApps() async {
+    final res = await _methods.invokeMethod<List>('getRunningApps') ?? [];
+    return res.map((e) => Map<String, String>.from(e as Map)).toList();
+  }
+
+  Future<String> forceStopApp(String packageName) async {
+    return await _methods.invokeMethod<String>('forceStopApp', {'package': packageName}) ?? '';
+  }
+
+  Future<String> saveVideoSnapshot(String uri, int positionMs) async {
+    return await _methods.invokeMethod<String>('saveVideoSnapshot', {'uri': uri, 'positionMs': positionMs}) ?? '';
+  }
+
+  Future<String> clipVideoSegment(String uri, int startMs, int endMs) async {
+    return await _methods.invokeMethod<String>('clipVideoSegment', {
+          'uri': uri,
+          'startMs': startMs,
+          'endMs': endMs,
+        }) ??
+        '';
+  }
+
+  Future<void> saveAiSettings(String geminiApiKey, String aiTargets) async {
+    await _methods.invokeMethod('saveAiSettings', {
+      'geminiApiKey': geminiApiKey,
+      'aiTargets': aiTargets,
+    });
+  }
+
+  Future<Map<String, String>> getAiSettings() async {
+    final res = await _methods.invokeMethod<Map>('getAiSettings') ?? {};
+    return res.map((k, v) => MapEntry(k.toString(), v.toString()));
   }
 }

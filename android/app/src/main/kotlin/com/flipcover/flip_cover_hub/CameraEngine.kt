@@ -60,6 +60,7 @@ import java.util.concurrent.TimeUnit
 object CameraEngine {
     private var appContext: Context? = null
     private var uiLifecycleOwner: LifecycleOwner? = null
+    private var serviceLifecycleOwner: LifecycleOwner? = null
     private var cameraProvider: ProcessCameraProvider? = null
     private var extensionsManager: ExtensionsManager? = null
     private var camera: Camera? = null
@@ -68,8 +69,11 @@ object CameraEngine {
     private var videoCapture: VideoCapture<Recorder>? = null
     private var activeRecording: Recording? = null
     private var currentSurfaceProvider: Preview.SurfaceProvider? = null
-    var handoffToBackgroundOnPause: Boolean = true
-    private var pausedByBackgroundHandoff: Boolean = false
+    private var pendingRecordWithAudio: Boolean = true
+    private var pendingRecordSurveillance: Boolean = false
+    private var pendingRecordStart: Boolean = false
+    private var aiAutoZoomEnabled: Boolean = false
+    private var aiTracker: AiCameraTracker? = null
 
     private var isVideoMode: Boolean = false
     private var aspectMode: String = "4:3" // "4:3", "16:9"
@@ -143,8 +147,14 @@ object CameraEngine {
         currentSurfaceProvider = provider
         displayRotation = dispRotation
         if (SurveillanceForegroundService.isServiceRunning) {
-            // Headless CCTV is actively running; don't steal camera unless user stops CCTV
             emit(mapOf("type" to "camera_busy_cctv"))
+            return
+        }
+        // If recording is already running inside SurveillanceForegroundService, simply reattach Preview!
+        if (isRecording && preview != null) {
+            preview?.targetRotation = dispRotation
+            preview?.surfaceProvider = provider
+            emitState()
             return
         }
         if (cameraProvider == null) {
@@ -160,29 +170,30 @@ object CameraEngine {
     }
 
     fun onActivityBackgrounded(ctx: Context) {
-        if (isRecording && handoffToBackgroundOnPause) {
-            pausedByBackgroundHandoff = true
-            try {
-                activeRecording?.stop()
-            } catch (_: Exception) {
-            }
-            activeRecording = null
-            isRecording = false
-            try {
-                cameraProvider?.unbindAll()
-            } catch (_: Exception) {
-            }
-            camera = null
-            SurveillanceForegroundService.start(ctx)
+        // When recording is bound to SurveillanceForegroundService, simply detaching preview keeps it alive!
+        if (isRecording) {
+            detachPreview()
         }
     }
 
     fun onActivityResumed(ctx: Context) {
-        if (pausedByBackgroundHandoff && SurveillanceForegroundService.isServiceRunning) {
-            pausedByBackgroundHandoff = false
+        if (!SurveillanceForegroundService.isServiceRunning && uiLifecycleOwner != null && currentSurfaceProvider != null) {
+            if (isRecording && preview != null) {
+                preview?.surfaceProvider = currentSurfaceProvider
+                emitState()
+            } else if (camera == null) {
+                bindUseCases()
+            }
         }
-        if (!SurveillanceForegroundService.isServiceRunning && uiLifecycleOwner != null && currentSurfaceProvider != null && camera == null) {
-            bindUseCases()
+    }
+
+    fun onForegroundServiceReady(owner: LifecycleOwner) {
+        serviceLifecycleOwner = owner
+        if (pendingRecordStart) {
+            pendingRecordStart = false
+            // Rebind Preview + VideoCapture onto the Foreground Service LifecycleOwner!
+            bindUseCases(useServiceOwner = true)
+            startRecordingInternal(pendingRecordWithAudio, pendingRecordSurveillance)
         }
     }
 
@@ -314,9 +325,10 @@ object CameraEngine {
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
-    fun bindUseCases() {
+    fun bindUseCases(useServiceOwner: Boolean = false) {
         val provider = cameraProvider ?: return
-        val owner = uiLifecycleOwner ?: return
+        val owner = if (useServiceOwner) (serviceLifecycleOwner ?: uiLifecycleOwner) else (uiLifecycleOwner ?: serviceLifecycleOwner)
+        if (owner == null) return
         if (SurveillanceForegroundService.isServiceRunning) return
         if (isRecording) return // Never rebind while actively recording!
         try {
@@ -373,7 +385,18 @@ object CameraEngine {
                 val vid = vidBuilder.build()
                 videoCapture = vid
                 imageCapture = null
-                camera = provider.bindToLifecycle(owner, finalSelector, prev, vid)
+                if (aiAutoZoomEnabled) {
+                    val tracker = ensureAiTracker()
+                    val analysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                    analysis.setAnalyzer(barcodeExecutor) { proxy ->
+                        tracker.processFrame(proxy)
+                    }
+                    camera = provider.bindToLifecycle(owner, finalSelector, prev, vid, analysis)
+                } else {
+                    camera = provider.bindToLifecycle(owner, finalSelector, prev, vid)
+                }
             } else {
                 val img = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
@@ -496,6 +519,20 @@ object CameraEngine {
                 needsRebind = true
             }
         }
+        (params["aiAutoZoomEnabled"] as? Boolean)?.let {
+            if (it != aiAutoZoomEnabled && !isRecording) {
+                aiAutoZoomEnabled = it
+                needsRebind = true
+            }
+        }
+        (params["aiTargets"] as? String)?.let {
+            ensureAiTracker().targetPrompt = it
+            emitState()
+        }
+        (params["geminiApiKey"] as? String)?.let {
+            ensureAiTracker().geminiApiKey = it
+            emitState()
+        }
         (params["flashMode"] as? String)?.let { modeStr ->
             when (modeStr) {
                 "OFF" -> {
@@ -589,8 +626,33 @@ object CameraEngine {
         )
     }
 
+    private fun ensureAiTracker(): AiCameraTracker {
+        var t = aiTracker
+        if (t == null) {
+            t = AiCameraTracker { zoom, msg ->
+                mainHandler.post {
+                    setZoomRatio(zoom)
+                    emit(mapOf("type" to "ai_status", "text" to msg, "zoom" to zoom))
+                }
+            }
+            aiTracker = t
+        }
+        return t
+    }
+
     @SuppressLint("MissingPermission")
     fun startRecording(withAudio: Boolean = true, surveillance: Boolean = false): Boolean {
+        val ctx = appContext ?: return false
+        if (isRecording || pendingRecordStart) return false
+        pendingRecordWithAudio = withAudio
+        pendingRecordSurveillance = surveillance
+        pendingRecordStart = true
+        SurveillanceForegroundService.startCameraRecordPrepare(ctx)
+        return true
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startRecordingInternal(withAudio: Boolean, surveillance: Boolean): Boolean {
         val ctx = appContext ?: return false
         val vid = videoCapture ?: return false
         if (isRecording) return false
@@ -646,6 +708,7 @@ object CameraEngine {
                     isPaused = false
                     isMuted = false
                     activeRecording = null
+                    SurveillanceForegroundService.stopCameraKeepAliveOnly(ctx)
                     emit(
                         mapOf(
                             "type" to "record_saved",
@@ -654,6 +717,10 @@ object CameraEngine {
                             "errorCode" to event.error
                         )
                     )
+                    // Smoothly return camera lifecycle to UI if visible
+                    if (uiLifecycleOwner != null && currentSurfaceProvider != null) {
+                        bindUseCases(useServiceOwner = false)
+                    }
                     emitState()
                 }
             }
@@ -730,6 +797,9 @@ object CameraEngine {
                 "isPaused" to isPaused,
                 "isMuted" to isMuted,
                 "scannerEnabled" to scannerEnabled,
+                "aiAutoZoomEnabled" to aiAutoZoomEnabled,
+                "aiTargets" to (aiTracker?.targetPrompt ?: "person, ball"),
+                "hasGeminiKey" to ((aiTracker?.geminiApiKey ?: "").isNotBlank()),
                 "recordingSeconds" to recordingSeconds,
                 "torchOn" to torchOn,
                 "minZoom" to (zs?.minZoomRatio ?: 1.0f),
@@ -793,5 +863,8 @@ object CameraEngine {
         }
         camera = null
         uiLifecycleOwner = null
+        serviceLifecycleOwner = null
+        aiTracker?.close()
+        aiTracker = null
     }
 }

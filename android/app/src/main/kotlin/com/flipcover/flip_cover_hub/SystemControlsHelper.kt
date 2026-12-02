@@ -1,12 +1,14 @@
 package com.flipcover.flip_cover_hub
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlarmManager
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.bluetooth.BluetoothManager
 import android.content.ComponentName
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -17,6 +19,11 @@ import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
@@ -40,6 +47,10 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class SystemControlsHelper(private val context: Context) {
 
@@ -985,6 +996,186 @@ class SystemControlsHelper(private val context: Context) {
 
     fun enforceSurveillanceQuota(maxSurvGb: Double, minFreeGb: Double): Int {
         return LoopStorageManager.enforceQuota(context, maxSurvGb, minFreeGb)
+    }
+
+    fun saveVideoSnapshot(uriString: String, positionMs: Long): String {
+        return try {
+            val retriever = MediaMetadataRetriever()
+            retriever.setDataSource(context, Uri.parse(uriString))
+            val bmp = retriever.getFrameAtTime(positionMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(positionMs * 1000L)
+            retriever.release()
+            if (bmp == null) return "ERR:No frame"
+            val name = "FLIP_SNAP_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val cv = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/Camera")
+                }
+            }
+            val outUri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
+                ?: return "ERR:Insert failed"
+            context.contentResolver.openOutputStream(outUri)?.use { out ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
+            }
+            bmp.recycle()
+            "OK:$name.jpg"
+        } catch (e: Exception) {
+            "ERR:${e.message}"
+        }
+    }
+
+    fun clipVideoSegment(uriString: String, startMs: Long, endMs: Long): String {
+        if (endMs <= startMs + 300) return "ERR:Short clip"
+        val tempFile = File(context.cacheDir, "clip_tmp.mp4")
+        try {
+            val pfd = context.contentResolver.openFileDescriptor(Uri.parse(uriString), "r")
+                ?: return "ERR:Open failed"
+            val extractor = MediaExtractor()
+            extractor.setDataSource(pfd.fileDescriptor)
+            val muxer = MediaMuxer(tempFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val indexMap = HashMap<Int, Int>()
+            var bufferSize = 1024 * 1024
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+                    extractor.selectTrack(i)
+                    indexMap[i] = muxer.addTrack(format)
+                    if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                        bufferSize = maxOf(bufferSize, format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
+                    }
+                }
+            }
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, Uri.parse(uriString))
+                val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                muxer.setOrientationHint(rot)
+            } catch (_: Exception) {
+            } finally {
+                retriever.release()
+            }
+
+            muxer.start()
+            val buf = ByteBuffer.allocate(bufferSize)
+            val info = MediaCodec.BufferInfo()
+            extractor.seekTo(startMs * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val startUs = startMs * 1000L
+            val endUs = endMs * 1000L
+            while (true) {
+                val trackIdx = extractor.sampleTrackIndex
+                if (trackIdx < 0) break
+                val sampleTime = extractor.sampleTime
+                if (sampleTime > endUs) break
+                if (sampleTime >= startUs - 500_000L) {
+                    val sampleSize = extractor.readSampleData(buf, 0)
+                    if (sampleSize < 0) break
+                    info.offset = 0
+                    info.size = sampleSize
+                    info.presentationTimeUs = (sampleTime - startUs).coerceAtLeast(0L)
+                    @Suppress("DEPRECATION")
+                    info.flags = extractor.sampleFlags
+                    indexMap[trackIdx]?.let { muxIdx ->
+                        muxer.writeSampleData(muxIdx, buf, info)
+                    }
+                }
+                extractor.advance()
+            }
+            muxer.stop()
+            muxer.release()
+            extractor.release()
+            pfd.close()
+
+            val name = "FLIP_CLIP_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val cv = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/Camera")
+                }
+            }
+            val outUri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv)
+                ?: return "ERR:Save failed"
+            context.contentResolver.openOutputStream(outUri)?.use { out ->
+                tempFile.inputStream().use { inp -> inp.copyTo(out) }
+            }
+            tempFile.delete()
+            return "OK:$name.mp4"
+        } catch (e: Exception) {
+            tempFile.delete()
+            return "ERR:${e.message}"
+        }
+    }
+
+    fun getRunningApps(): List<Map<String, String>> {
+        val pm = context.packageManager
+        val list = mutableListOf<Map<String, String>>()
+        val seen = HashSet<String>()
+
+        // 1. If Shizuku is active, get real active processes via ps
+        if (tryBindShizuku() && shellService != null) {
+            val out = execShell("ps -A -o NAME")
+            if (out.startsWith("OK:")) {
+                val lines = out.removePrefix("OK:").lines()
+                for (line in lines) {
+                    val pkg = line.trim().substringBefore(":")
+                    if (pkg.contains(".") && pkg != context.packageName && seen.add(pkg)) {
+                        try {
+                            val appInfo = pm.getApplicationInfo(pkg, 0)
+                            val isCoreSys = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                                !pkg.contains("whatsapp") && !pkg.contains("chrome") && !pkg.contains("youtube") &&
+                                !pkg.contains("facebook") && !pkg.contains("instagram") && !pkg.contains("tiktok") &&
+                                !pkg.contains("camera") && !pkg.contains("gallery") && !pkg.contains("dialer")
+                            if (!isCoreSys) {
+                                list.add(
+                                    mapOf(
+                                        "label" to pm.getApplicationLabel(appInfo).toString(),
+                                        "package" to pkg,
+                                        "mode" to "shizuku"
+                                    )
+                                )
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Supplement with launchable user apps so user can force-stop anything
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        for (ri in pm.queryIntentActivities(intent, 0)) {
+            val pkg = ri.activityInfo.packageName
+            if (pkg == context.packageName || !seen.add(pkg)) continue
+            val isSys = (ri.activityInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            if (!isSys || pkg.contains("whatsapp") || pkg.contains("chrome") || pkg.contains("camera")) {
+                list.add(
+                    mapOf(
+                        "label" to ri.loadLabel(pm).toString(),
+                        "package" to pkg,
+                        "mode" to if (tryBindShizuku()) "shizuku" else "standard"
+                    )
+                )
+            }
+        }
+        return list.sortedBy { it["label"] }
+    }
+
+    fun forceStopApp(packageName: String): String {
+        if (packageName.isBlank() || packageName == context.packageName) return "INVALID"
+        if (tryBindShizuku() && shellService != null) {
+            val res = execShell("am force-stop $packageName")
+            if (res.startsWith("OK:")) return "OK_FORCE_STOPPED"
+        }
+        return try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            am.killBackgroundProcesses(packageName)
+            "KILLED_BG"
+        } catch (_: Exception) {
+            "OPENED_INFO"
+        }
     }
 
     fun destroy() {

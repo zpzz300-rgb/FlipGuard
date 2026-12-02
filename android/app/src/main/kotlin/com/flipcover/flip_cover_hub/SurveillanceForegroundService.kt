@@ -59,6 +59,7 @@ class SurveillanceForegroundService : LifecycleService() {
         const val ACTION_STOP = "com.flipcover.flip_cover_hub.STOP_SURV"
         const val ACTION_KEEPALIVE_ONLY = "com.flipcover.flip_cover_hub.KEEPALIVE_ONLY"
         const val ACTION_CAMERA_STANDBY = "com.flipcover.flip_cover_hub.CAMERA_STANDBY"
+        const val ACTION_CAMERA_RECORD_PREPARE = "com.flipcover.flip_cover_hub.CAMERA_RECORD_PREPARE"
         const val ACTION_ENGINE_REC_STOP = "com.flipcover.flip_cover_hub.ENGINE_REC_STOP"
 
         @Volatile
@@ -117,6 +118,32 @@ class SurveillanceForegroundService : LifecycleService() {
                 } else {
                     context.startService(intent)
                 }
+            } catch (_: Exception) {
+            }
+        }
+
+        fun startCameraRecordPrepare(context: Context) {
+            val intent = Intent(context, SurveillanceForegroundService::class.java).apply {
+                action = ACTION_CAMERA_RECORD_PREPARE
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        fun stopCameraKeepAliveOnly(context: Context) {
+            isEngineRecording = false
+            isKeepAliveOnly = false
+            val intent = Intent(context, SurveillanceForegroundService::class.java).apply {
+                action = ACTION_ENGINE_REC_STOP
+            }
+            try {
+                context.startService(intent)
             } catch (_: Exception) {
             }
         }
@@ -182,8 +209,33 @@ class SurveillanceForegroundService : LifecycleService() {
         val act = intent?.action
         if (act == ACTION_STOP) {
             isKeepAliveOnly = false
+            isEngineRecording = false
+            CameraEngine.stopRecording()
             shutdownService()
             return START_NOT_STICKY
+        }
+
+        if (act == ACTION_CAMERA_RECORD_PREPARE) {
+            isStopping = false
+            isKeepAliveOnly = true
+            isEngineRecording = true
+            createChannel()
+            startForeground(NOTIF_ID, buildNotification("يسجل فيديو متواصل (إيقاف يدوي فقط)"))
+            acquireWakeLock()
+            registerCallStateWatcher()
+            CameraEngine.onForegroundServiceReady(this)
+            return START_STICKY
+        }
+
+        if (act == ACTION_ENGINE_REC_STOP) {
+            isEngineRecording = false
+            isKeepAliveOnly = false
+            if (!isServiceRunning) {
+                releaseWakeLock()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+            return START_STICKY
         }
 
         if (!isServiceRunning) {
@@ -571,6 +623,18 @@ class SurveillanceForegroundService : LifecycleService() {
             }
         }
         telephonyCallbackRef = null
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Force-swiping FlipGuard from Recent Apps stops normal Camera recording cleanly;
+        // 24/7 CCTV Monitor continues running independently.
+        if (isKeepAliveOnly && !isServiceRunning) {
+            CameraEngine.stopRecording()
+            releaseWakeLock()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
