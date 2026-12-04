@@ -146,10 +146,31 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "requestPermissions" -> requestRequiredPermissions(result)
                     "checkPermissions" -> result.success(hasCorePermissions())
-                    "getAppVersion" -> {
-                        val pInfo = packageManager.getPackageInfo(packageName, 0)
-                        result.success(pInfo.versionName ?: "1.4.0")
+                    "getAppVersion" -> result.success(UpdateManager.currentVersion(this))
+
+                    // Updates (GitHub releases)
+                    "updateState" -> result.success(UpdateManager.cachedState(this))
+                    "checkUpdate" -> bgExecutor.execute {
+                        val st = UpdateManager.checkNow(this)
+                        if (st["available"] == true) {
+                            UpdateManager.notifyAvailable(this, st["latest"].toString(), downloaded = st["downloaded"] == true)
+                        } else {
+                            UpdateManager.cancelNotification(this)
+                        }
+                        mainHandler.post { result.success(st) }
                     }
+                    "setAutoUpdate" -> {
+                        UpdateManager.setAutoUpdate(this, call.argument<Boolean>("enable") ?: true)
+                        result.success(true)
+                    }
+                    "qrPng" -> {
+                        val text = call.argument<String>("text") ?: UpdateManager.LATEST_APK_URL
+                        bgExecutor.execute {
+                            val png = systemControls.generateQrPng(text)
+                            mainHandler.post { result.success(png) }
+                        }
+                    }
+                    "shareText" -> result.success(systemControls.shareText(call.argument<String>("text") ?: ""))
                     "getActiveTasks" -> {
                         val st = systemControls.getStatus()
                         result.success(
@@ -337,9 +358,8 @@ class MainActivity : FlutterActivity() {
 
                     // Updater
                     "downloadAndInstallApk" -> {
-                        val apkUrl = call.argument<String>("url") ?: ""
                         bgExecutor.execute {
-                            val res = systemControls.downloadAndInstallApk(apkUrl) { pct ->
+                            val res = systemControls.downloadAndInstallApk { pct ->
                                 emitEvent(mapOf("type" to "update_progress", "progress" to pct))
                             }
                             mainHandler.post { result.success(res) }
@@ -431,8 +451,17 @@ class MainActivity : FlutterActivity() {
                     }
                     "cctvSaveConfig" -> {
                         val args = call.arguments as? Map<String, Any?> ?: emptyMap()
+                        val wasScheduled = CctvPrefs.isSchedulerEnabled(this)
                         CctvPrefs.saveConfig(this, args)
                         CctvPrefs.rescheduleAllAlarms(this)
+                        // Turning the schedule on in the middle of a window used to wait for
+                        // the next window start; start right away instead.
+                        if (!wasScheduled && CctvPrefs.isSchedulerEnabled(this) &&
+                            CctvPrefs.isNowInsideActiveWindow(this) &&
+                            !SurveillanceForegroundService.isServiceRunning
+                        ) {
+                            SurveillanceForegroundService.start(this)
+                        }
                         result.success(true)
                     }
                     "cctvSaveWindows" -> {
@@ -476,12 +505,23 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        UpdateManager.scheduleBackgroundChecks(this)
         handleAutoRecordIntent(intent)
+        handleShowUpdateIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleAutoRecordIntent(intent)
+        handleShowUpdateIntent(intent)
+    }
+
+    /** Tapping the "update available" notification opens the update dialog. */
+    private fun handleShowUpdateIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(UpdateManager.EXTRA_SHOW_UPDATE, false) == true) {
+            intent.removeExtra(UpdateManager.EXTRA_SHOW_UPDATE)
+            mainHandler.postDelayed({ emitEvent(mapOf("type" to "show_update")) }, 900L)
+        }
     }
 
     override fun onPause() {

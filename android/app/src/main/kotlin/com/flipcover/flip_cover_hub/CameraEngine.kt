@@ -195,7 +195,18 @@ object CameraEngine {
             pendingRecordStart = false
             // Rebind Preview + VideoCapture onto the Foreground Service LifecycleOwner!
             bindUseCases(useServiceOwner = true)
-            startRecordingInternal(pendingRecordWithAudio, pendingRecordSurveillance)
+            val ok = try {
+                startRecordingInternal(pendingRecordWithAudio, pendingRecordSurveillance)
+            } catch (e: Exception) {
+                emit(mapOf("type" to "error", "message" to "تعذر بدء التسجيل: ${e.message}"))
+                false
+            }
+            if (!ok) {
+                // Don't leave a "recording" notification/wake lock behind with nothing recording.
+                appContext?.let { SurveillanceForegroundService.stopCameraKeepAliveOnly(it) }
+                if (uiLifecycleOwner != null) bindUseCases(useServiceOwner = false)
+                emitState()
+            }
         }
     }
 
@@ -679,7 +690,9 @@ object CameraEngine {
         ).setContentValues(cv).build()
 
         var pending = vid.output.prepareRecording(ctx, outOpts)
-        if (withAudio) pending = pending.withAudioEnabled()
+        val hasMic = ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (withAudio && hasMic) pending = pending.withAudioEnabled()
 
         isMuted = false
         activeRecording = pending.start(ContextCompat.getMainExecutor(ctx)) { event ->
@@ -754,8 +767,16 @@ object CameraEngine {
         return true
     }
 
+    private var extCache: Pair<String, List<String>>? = null
+
+    /** Cached per lens: emitState() runs on every zoom step and this used to re-query every camera. */
     fun getAvailableExtensions(): List<String> {
         val extMgr = extensionsManager ?: return listOf("NONE")
+        extCache?.let { if (it.first == lensKey) return it.second }
+        return computeAvailableExtensions(extMgr).also { extCache = lensKey to it }
+    }
+
+    private fun computeAvailableExtensions(extMgr: ExtensionsManager): List<String> {
         val sel = buildCameraSelector()
         val list = mutableListOf("NONE")
         val checks = mapOf(

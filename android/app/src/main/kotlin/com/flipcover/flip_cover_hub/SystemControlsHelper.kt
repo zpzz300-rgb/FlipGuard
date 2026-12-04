@@ -55,7 +55,9 @@ import java.util.Locale
 
 class SystemControlsHelper(private val context: Context) {
 
+    @Volatile
     private var shellService: IShellService? = null
+    @Volatile
     private var isBound = false
     private var torchEnabled = false
 
@@ -95,6 +97,24 @@ class SystemControlsHelper(private val context: Context) {
         } catch (_: Throwable) {
             false
         }
+    }
+
+    /**
+     * Binding the Shizuku shell is asynchronous, so the first call after app start used to
+     * find no shell and fall back to the manual installer. Waits up to [timeoutMs].
+     * Call from a background thread only (the bind callback arrives on the main thread).
+     */
+    fun awaitShell(timeoutMs: Long): IShellService? {
+        if (!tryBindShizuku()) return null
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (shellService == null && System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(150L)
+            } catch (_: InterruptedException) {
+                return null
+            }
+        }
+        return shellService
     }
 
     fun requestShizukuPermission(requestCode: Int = 1001): String {
@@ -791,8 +811,10 @@ class SystemControlsHelper(private val context: Context) {
     fun cleanupTempFiles(): Double {
         var freedBytes = 0L
         try {
+            // FlipGuard_update.apk is kept on purpose: it may be an update downloaded in the
+            // background and waiting to be installed. UpdateManager removes it after updating.
             val files = listOf(
-                File(context.cacheDir, "FlipGuard_update.apk"),
+                File(context.cacheDir, "FlipGuard_update.part"),
                 File(context.cacheDir, "clip_tmp.mp4")
             )
             for (f in files) {
@@ -827,62 +849,20 @@ class SystemControlsHelper(private val context: Context) {
         return freedBytes / (1024.0 * 1024.0)
     }
 
-    fun downloadAndInstallApk(apkUrl: String, onProgress: (Int) -> Unit): String {
+    /**
+     * Downloads the latest GitHub release (SHA-256 verified, reused if already downloaded
+     * in the background) and installs it: silently through Shizuku when available,
+     * otherwise with the system installer. Must run on a background thread.
+     */
+    fun downloadAndInstallApk(onProgress: (Int) -> Unit): String {
         return try {
-            var currentUrl = apkUrl
-            var conn: HttpURLConnection
-            var redirects = 0
-            while (true) {
-                conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = false
-                    connectTimeout = 15000
-                    readTimeout = 30000
-                    setRequestProperty("User-Agent", "FlipGuard-Updater")
-                }
-                val code = conn.responseCode
-                if (code in 300..399) {
-                    val loc = conn.getHeaderField("Location") ?: break
-                    conn.disconnect()
-                    currentUrl = loc
-                    redirects++
-                    if (redirects > 6) break
-                } else break
-            }
+            UpdateManager.checkNow(context)
+            val outFile = UpdateManager.downloadLatest(context, onProgress)
+                ?: return "ERR:فشل التحميل أو فشل التحقق من سلامة الملف"
 
-            val total = conn.contentLengthLong.coerceAtLeast(1L)
-            val outFile = File(context.cacheDir, "FlipGuard_update.apk")
-            conn.inputStream.use { input ->
-                FileOutputStream(outFile).use { output ->
-                    val buf = ByteArray(16384)
-                    var downloaded = 0L
-                    var lastPct = -1
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        output.write(buf, 0, n)
-                        downloaded += n
-                        val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
-                        if (pct != lastPct) {
-                            lastPct = pct
-                            onProgress(pct)
-                        }
-                    }
-                }
-            }
-            conn.disconnect()
-
-            // Try silent install via Shizuku first (zero "Open phone" prompt!)
-            if (tryBindShizuku() && shellService != null) {
-                try {
-                    val pfd = ParcelFileDescriptor.open(outFile, ParcelFileDescriptor.MODE_READ_ONLY)
-                    val res = shellService?.installApk(pfd, outFile.length()) ?: ""
-                    pfd.close()
-                    if (res.startsWith("OK_SILENT")) {
-                        outFile.delete()
-                        return "OK_SILENT"
-                    }
-                } catch (_: Throwable) {
-                }
+            // Silent install would kill any running recording, so only do it when idle.
+            if (!UpdateManager.isBusyRecording() && UpdateManager.trySilentInstall(this, outFile)) {
+                return "OK_SILENT"
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
@@ -1116,19 +1096,22 @@ class SystemControlsHelper(private val context: Context) {
             val buf = ByteBuffer.allocate(bufferSize)
             val info = MediaCodec.BufferInfo()
             extractor.seekTo(startMs * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            val startUs = startMs * 1000L
+            // Start exactly at the key frame we seeked to. The old code dropped samples more
+            // than 0.5s before the requested start, which could drop that key frame and make
+            // the first seconds of the clip green/corrupted.
+            val baseUs = extractor.sampleTime.coerceAtLeast(0L)
             val endUs = endMs * 1000L
             while (true) {
                 val trackIdx = extractor.sampleTrackIndex
                 if (trackIdx < 0) break
                 val sampleTime = extractor.sampleTime
                 if (sampleTime > endUs) break
-                if (sampleTime >= startUs - 500_000L) {
+                if (sampleTime >= baseUs) {
                     val sampleSize = extractor.readSampleData(buf, 0)
                     if (sampleSize < 0) break
                     info.offset = 0
                     info.size = sampleSize
-                    info.presentationTimeUs = (sampleTime - startUs).coerceAtLeast(0L)
+                    info.presentationTimeUs = sampleTime - baseUs
                     @Suppress("DEPRECATION")
                     info.flags = extractor.sampleFlags
                     indexMap[trackIdx]?.let { muxIdx ->
@@ -1219,6 +1202,8 @@ class SystemControlsHelper(private val context: Context) {
 
     fun forceStopApp(packageName: String): String {
         if (packageName.isBlank() || packageName == context.packageName) return "INVALID"
+        // The name is passed to a privileged shell: only allow real package-name characters.
+        if (!Regex("^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+$").matches(packageName)) return "INVALID"
         if (tryBindShizuku() && shellService != null) {
             val res = execShell("am force-stop $packageName")
             if (res.startsWith("OK:")) return "OK_FORCE_STOPPED"
@@ -1229,6 +1214,46 @@ class SystemControlsHelper(private val context: Context) {
             "KILLED_BG"
         } catch (_: Exception) {
             "OPENED_INFO"
+        }
+    }
+
+    /** Renders [text] as a QR code PNG (used for the "share the app" screen). */
+    fun generateQrPng(text: String, size: Int = 512): ByteArray? {
+        return try {
+            val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(
+                text,
+                com.google.zxing.BarcodeFormat.QR_CODE,
+                size,
+                size,
+                mapOf(com.google.zxing.EncodeHintType.MARGIN to 2)
+            )
+            val pixels = IntArray(size * size)
+            for (y in 0 until size) {
+                for (x in 0 until size) {
+                    pixels[y * size + x] = if (matrix[x, y]) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+                }
+            }
+            val bmp = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            bmp.recycle()
+            out.toByteArray()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Opens the Android share sheet with the download link. */
+    fun shareText(text: String): Boolean {
+        return try {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            context.startActivity(Intent.createChooser(send, "مشاركة FlipGuard").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 

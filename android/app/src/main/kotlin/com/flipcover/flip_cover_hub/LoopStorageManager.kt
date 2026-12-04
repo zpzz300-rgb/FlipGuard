@@ -89,10 +89,15 @@ object LoopStorageManager {
             for ((id, sz) in items) {
                 if (totalBytes <= maxBytes && freeBytes >= minFreeBytes) break
                 val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
-                if (context.contentResolver.delete(uri, null, null) > 0) {
-                    totalBytes -= sz
-                    freeBytes += sz
-                    deleted++
+                // Per-file try: after a reinstall old clips belong to the "previous" app and
+                // delete() throws. That used to abort the whole cleanup, so the disk filled up.
+                try {
+                    if (context.contentResolver.delete(uri, null, null) > 0) {
+                        totalBytes -= sz
+                        freeBytes += sz
+                        deleted++
+                    }
+                } catch (_: Exception) {
                 }
             }
         } catch (_: Exception) {

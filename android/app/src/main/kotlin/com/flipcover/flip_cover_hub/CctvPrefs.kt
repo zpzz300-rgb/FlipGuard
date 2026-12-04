@@ -61,6 +61,8 @@ object CctvPrefs {
     private const val KEY_TG_TOKEN = "cctv_tg_token"
     private const val KEY_TG_CHAT = "cctv_tg_chat"
     private const val KEY_SCHEDULER_ENABLED = "cctv_scheduler_enabled"
+    private const val KEY_CCTV_SHOULD_RUN = "cctv_should_run"
+    const val REQ_DEFERRED_START = 9001
 
     private fun prefs(ctx: Context) =
         ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -122,6 +124,13 @@ object CctvPrefs {
     }
 
     fun isSchedulerEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_SCHEDULER_ENABLED, false)
+
+    /** True while the user (or the schedule) wants background CCTV running. */
+    fun shouldCctvRun(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_CCTV_SHOULD_RUN, false)
+
+    fun setCctvShouldRun(ctx: Context, run: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_CCTV_SHOULD_RUN, run).apply()
+    }
 
     fun isNowInsideActiveWindow(ctx: Context): Boolean {
         val now = Calendar.getInstance()
@@ -187,6 +196,33 @@ object CctvPrefs {
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
         } else {
             am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+        }
+    }
+
+    /**
+     * Starts CCTV a few seconds later through an exact alarm instead of directly.
+     * Android 15 forbids starting a camera foreground service straight from
+     * BOOT_COMPLETED, while an exact alarm is an allowed trigger.
+     */
+    fun scheduleDeferredStart(ctx: Context, delayMs: Long) {
+        val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(ctx, ScheduleAlarmReceiver::class.java).apply {
+            action = ScheduleAlarmReceiver.ACTION_START
+        }
+        val pi = PendingIntent.getBroadcast(
+            ctx,
+            REQ_DEFERRED_START,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val at = System.currentTimeMillis() + delayMs
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+            } else {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+            }
+        } catch (_: Exception) {
         }
     }
 

@@ -26,7 +26,7 @@ class HubBridge {
   }
 
   Future<String> getAppVersion() async {
-    return await _methods.invokeMethod<String>('getAppVersion') ?? '1.2.0';
+    return await _methods.invokeMethod<String>('getAppVersion') ?? '';
   }
 
   // Camera
@@ -260,9 +260,33 @@ class HubBridge {
     return await _methods.invokeMethod<bool>('deleteMedia', {'uri': uri}) ?? false;
   }
 
-  // Updater
-  Future<String> downloadAndInstallApk(String url) async {
-    return await _methods.invokeMethod<String>('downloadAndInstallApk', {'url': url}) ?? '';
+  // Updater (GitHub releases — logic lives natively in UpdateManager.kt)
+  Future<String> downloadAndInstallApk() async {
+    return await _methods.invokeMethod<String>('downloadAndInstallApk') ?? '';
+  }
+
+  /// Last known update state, no network. Used to light the red dot instantly.
+  Future<Map<String, dynamic>> getUpdateState() async {
+    final res = await _methods.invokeMethod<Map>('updateState');
+    return Map<String, dynamic>.from(res ?? {});
+  }
+
+  /// Asks GitHub for the latest release.
+  Future<Map<String, dynamic>> checkUpdate() async {
+    final res = await _methods.invokeMethod<Map>('checkUpdate');
+    return Map<String, dynamic>.from(res ?? {});
+  }
+
+  Future<void> setAutoUpdate(bool enable) async {
+    await _methods.invokeMethod('setAutoUpdate', {'enable': enable});
+  }
+
+  Future<Uint8List?> qrPng(String text) async {
+    return await _methods.invokeMethod<Uint8List>('qrPng', {'text': text});
+  }
+
+  Future<bool> shareText(String text) async {
+    return await _methods.invokeMethod<bool>('shareText', {'text': text}) ?? false;
   }
 
   // Scheduler & CCTV

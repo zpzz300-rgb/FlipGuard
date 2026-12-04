@@ -1,6 +1,5 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'screens/camera_tab.dart';
 import 'screens/controls_tab.dart';
@@ -53,14 +52,20 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> {
   bool _touchLocked = false;
 
   // GitHub Self-Updater state
-  String _currentVersion = '1.5.0';
+  static const _downloadLink = 'https://github.com/zpzz300-rgb/FlipGuard/releases/latest/download/FlipGuard.apk';
+  String _currentVersion = '';
   String? _latestVersion;
-  String? _latestApkUrl;
+  String _releaseNotes = '';
   bool _updateAvailable = false;
+  bool _updateDownloaded = false;
+  bool _autoUpdate = true;
   bool _showUpdateDialog = false;
+  bool _showShareDialog = false;
   bool _downloadingUpdate = false;
+  bool _checkingUpdate = false;
   int _downloadProgress = 0;
   String? _updateMessage;
+  Uint8List? _qrPng;
   StreamSubscription<Map<String, dynamic>>? _updateSub;
 
   @override
@@ -68,11 +73,36 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> {
     super.initState();
     _initPermissions();
     _updateSub = _bridge.events.listen((event) {
-      if (event['type'] == 'update_progress' && mounted) {
+      if (!mounted) return;
+      if (event['type'] == 'update_progress') {
         setState(() => _downloadProgress = (event['progress'] as int?) ?? 0);
+      } else if (event['type'] == 'show_update') {
+        setState(() => _showUpdateDialog = true);
+        _checkGitHubUpdate(silent: true);
       }
     });
+    _loadCachedUpdateState();
+  }
+
+  /// Lights the red dot immediately from what the background job already found,
+  /// then refreshes from GitHub.
+  Future<void> _loadCachedUpdateState() async {
+    try {
+      _applyUpdateState(await _bridge.getUpdateState());
+    } catch (_) {}
     _checkGitHubUpdate(silent: true);
+  }
+
+  void _applyUpdateState(Map<String, dynamic> st) {
+    if (!mounted) return;
+    setState(() {
+      _currentVersion = (st['current'] as String?) ?? _currentVersion;
+      _latestVersion = st['latest'] as String?;
+      _releaseNotes = (st['notes'] as String?) ?? '';
+      _updateAvailable = st['available'] == true;
+      _updateDownloaded = st['downloaded'] == true;
+      _autoUpdate = st['autoUpdate'] != false;
+    });
   }
 
   @override
@@ -99,88 +129,64 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> {
     if (mounted) setState(() => _blackoutActive = active);
   }
 
-  int _compareSemver(String a, String b) {
-    final pa = a.replaceFirst(RegExp(r'^v'), '').split('.').map((e) => int.tryParse(e) ?? 0).toList();
-    final pb = b.replaceFirst(RegExp(r'^v'), '').split('.').map((e) => int.tryParse(e) ?? 0).toList();
-    for (var i = 0; i < 3; i++) {
-      final va = i < pa.length ? pa[i] : 0;
-      final vb = i < pb.length ? pb[i] : 0;
-      if (va != vb) return va.compareTo(vb);
-    }
-    return 0;
-  }
-
   Future<void> _checkGitHubUpdate({bool silent = false}) async {
-    try {
-      _currentVersion = await _bridge.getAppVersion();
-      final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
-      final req = await client.getUrl(Uri.parse('https://api.github.com/repos/zpzz300-rgb/FlipGuard/releases/latest'));
-      req.headers.set('User-Agent', 'FlipGuard-App');
-      final res = await req.close();
-      if (res.statusCode == 200) {
-        final body = await res.transform(utf8.decoder).join();
-        final json = jsonDecode(body) as Map<String, dynamic>;
-        final tag = (json['tag_name'] as String?) ?? '';
-        final assets = (json['assets'] as List?) ?? [];
-        String? apkUrl;
-        for (final a in assets) {
-          final m = a as Map<String, dynamic>;
-          if ((m['name'] as String? ?? '').endsWith('.apk')) {
-            apkUrl = m['browser_download_url'] as String?;
-            break;
-          }
-        }
-        apkUrl ??= 'https://github.com/zpzz300-rgb/FlipGuard/releases/latest/download/FlipGuard.apk';
-        final newer = tag.isNotEmpty && _compareSemver(tag, _currentVersion) > 0;
-        if (mounted) {
-          setState(() {
-            _latestVersion = tag;
-            _latestApkUrl = apkUrl;
-            _updateAvailable = newer;
-            if (newer || !silent) {
-              _showUpdateDialog = true;
-              _updateMessage = newer ? null : 'أنت على أحدث إصدار ($_currentVersion)';
-            }
-          });
-        }
-      } else if (!silent && mounted) {
-        setState(() {
-          _showUpdateDialog = true;
-          _updateMessage = 'تعذر الاتصال بـ GitHub (${res.statusCode})';
-        });
+    if (_checkingUpdate) return;
+    setState(() {
+      _checkingUpdate = true;
+      if (!silent) {
+        _showUpdateDialog = true;
+        _updateMessage = 'جاري الفحص على GitHub...';
       }
+    });
+    try {
+      final st = await _bridge.checkUpdate();
+      _applyUpdateState(st);
+      if (!mounted) return;
+      setState(() {
+        if (st['ok'] != true) {
+          if (!silent) _updateMessage = 'تعذر الاتصال بـ GitHub — تأكد من الإنترنت';
+        } else if (_updateAvailable) {
+          _updateMessage = null;
+        } else if (!silent) {
+          _updateMessage = 'أنت على أحدث إصدار (v$_currentVersion)';
+        }
+      });
     } catch (_) {
       if (!silent && mounted) {
-        setState(() {
-          _showUpdateDialog = true;
-          _updateMessage = 'لا يوجد اتصال بالإنترنت لفحص التحديث';
-        });
+        setState(() => _updateMessage = 'لا يوجد اتصال بالإنترنت لفحص التحديث');
       }
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
     }
   }
 
   Future<void> _startInAppUpdate() async {
-    final url = _latestApkUrl ?? 'https://github.com/zpzz300-rgb/FlipGuard/releases/latest/download/FlipGuard.apk';
     setState(() {
       _downloadingUpdate = true;
       _downloadProgress = 0;
-      _updateMessage = 'جاري التحميل من GitHub...';
+      _updateMessage = _updateDownloaded ? 'التحديث محمّل مسبقاً — جاري التثبيت...' : 'جاري التحميل من GitHub...';
     });
-    final res = await _bridge.downloadAndInstallApk(url);
+    final res = await _bridge.downloadAndInstallApk();
     if (!mounted) return;
     setState(() {
       _downloadingUpdate = false;
       if (res == 'OK_SILENT') {
         _updateAvailable = false;
-        _updateMessage = 'تم التحديث صامتاً بنجاح دون فتح الهاتف! أعد فتح التطبيق.';
+        _updateMessage = 'تم التحديث بنجاح في الخلفية — أعد فتح التطبيق.';
       } else if (res == 'NEED_INSTALL_PERMISSION') {
         _updateMessage = 'اسمح بتثبيت التطبيقات لـ FlipGuard ثم اضغط تحديث مرة أخرى';
       } else if (res == 'INSTALLING') {
-        _updateMessage = 'تم التحميل — جاري التثبيت (مع Shizuku يتم صامتاً بدون فتح الهاتف)';
+        _updateMessage = 'تم التحميل — اضغط "تثبيت" في الشاشة اللي ظهرت';
       } else {
         _updateMessage = 'خطأ: $res';
       }
     });
+  }
+
+  Future<void> _openShareDialog() async {
+    setState(() => _showShareDialog = true);
+    _qrPng ??= await _bridge.qrPng(_downloadLink);
+    if (mounted) setState(() {});
   }
 
   @override
@@ -233,6 +239,7 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> {
                       const ControlsTab(),
                       const VoiceTab(),
                       SchedulerTab(
+                        active: _tabIndex == 3,
                         onOpenCamera: () => setState(() => _tabIndex = 0),
                         onBlackoutChanged: _setBlackout,
                       ),
@@ -253,18 +260,30 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> {
                         _navItem(3, Icons.schedule, 'مراقبة'),
                         _navItem(4, Icons.photo_library, 'استوديو'),
                         InkWell(
-                          onTap: () => _checkGitHubUpdate(silent: false),
+                          onTap: () {
+                            setState(() => _showUpdateDialog = true);
+                            _checkGitHubUpdate(silent: false);
+                          },
                           child: Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 4),
                             child: Stack(
                               clipBehavior: Clip.none,
                               children: [
                                 Icon(Icons.system_update, size: 18, color: _updateAvailable ? Colors.amberAccent : Colors.white60),
+                                // Red dot = a newer version is on GitHub (found here or by the background job).
                                 if (_updateAvailable)
-                                  const Positioned(
-                                    top: -2,
-                                    right: -2,
-                                    child: CircleAvatar(radius: 4, backgroundColor: Colors.redAccent),
+                                  Positioned(
+                                    top: -3,
+                                    right: -3,
+                                    child: Container(
+                                      width: 9,
+                                      height: 9,
+                                      decoration: BoxDecoration(
+                                        color: Colors.red,
+                                        shape: BoxShape.circle,
+                                        border: Border.all(color: const Color(0xFF101316), width: 1.5),
+                                      ),
+                                    ),
                                   ),
                               ],
                             ),
@@ -313,32 +332,72 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> {
                               ),
                             ),
                             Text(
-                              _downloadingUpdate ? '$_downloadProgress%' : (_latestVersion ?? _currentVersion),
+                              _downloadingUpdate ? '$_downloadProgress%' : 'v${_latestVersion ?? _currentVersion}',
                               style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
                             ),
                           ],
                         ),
                         const SizedBox(height: 10),
                         Text(
-                          _updateAvailable ? 'تحديث جديد متاح ($_latestVersion)' : 'تحديث FlipGuard من GitHub',
+                          _updateAvailable ? 'تحديث جديد متاح: v$_latestVersion' : 'تحديثات FlipGuard',
                           style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'نسختك الحالية: v$_currentVersion${_latestVersion != null ? '  •  آخر نسخة على GitHub: v$_latestVersion' : ''}',
+                          style: const TextStyle(fontSize: 10, color: Colors.white54),
+                          textAlign: TextAlign.center,
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          _updateMessage ?? 'الإصدار الحالي: $_currentVersion — اضغط لتنزيل وتثبيت التحديث فوراً.',
+                          _updateMessage ??
+                              (_updateAvailable
+                                  ? (_updateDownloaded ? 'التحديث محمّل وجاهز — اضغط للتثبيت.' : 'اضغط لتنزيل وتثبيت التحديث.')
+                                  : 'اضغط "فحص" للبحث عن تحديث.'),
                           style: const TextStyle(fontSize: 11, color: Colors.white70),
                           textAlign: TextAlign.center,
                         ),
-                        const SizedBox(height: 10),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
+                        if (_updateAvailable && _releaseNotes.trim().isNotEmpty)
+                          Container(
+                            margin: const EdgeInsets.only(top: 6),
+                            constraints: const BoxConstraints(maxHeight: 90),
+                            padding: const EdgeInsets.all(6),
+                            decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(8)),
+                            child: SingleChildScrollView(
+                              child: Text(_releaseNotes, style: const TextStyle(fontSize: 10, color: Colors.white70)),
+                            ),
+                          ),
+                        SwitchListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('تحديث تلقائي في الخلفية (على الواي فاي)', style: TextStyle(fontSize: 11)),
+                          subtitle: const Text('مع Shizuku يتثبت لوحده، وما بيحدّثش أثناء التسجيل', style: TextStyle(fontSize: 9)),
+                          value: _autoUpdate,
+                          onChanged: (v) {
+                            setState(() => _autoUpdate = v);
+                            _bridge.setAutoUpdate(v);
+                          },
+                        ),
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          spacing: 8,
                           children: [
                             if (_updateAvailable)
                               FilledButton(
                                 onPressed: _downloadingUpdate ? null : _startInAppUpdate,
-                                child: Text(_downloadingUpdate ? 'جاري التحميل...' : 'حدّث البرنامج الآن'),
+                                child: Text(_downloadingUpdate ? 'جاري التحميل...' : 'حدّث الآن'),
                               ),
-                            if (_updateAvailable) const SizedBox(width: 8),
+                            if (!_updateAvailable && !_downloadingUpdate)
+                              OutlinedButton(
+                                onPressed: _checkingUpdate ? null : () => _checkGitHubUpdate(silent: false),
+                                child: Text(_checkingUpdate ? 'جاري الفحص...' : 'فحص'),
+                              ),
+                            if (!_downloadingUpdate)
+                              OutlinedButton.icon(
+                                onPressed: _openShareDialog,
+                                icon: const Icon(Icons.qr_code, size: 16),
+                                label: const Text('مشاركة التطبيق'),
+                              ),
                             if (!_downloadingUpdate)
                               TextButton(
                                 onPressed: () => setState(() => _showUpdateDialog = false),
@@ -347,6 +406,74 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> {
                           ],
                         ),
                       ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+
+        // Share the app: QR code + link (for merchants / customers)
+        if (_showShareDialog)
+          Positioned.fill(
+            child: GestureDetector(
+              onTap: () => setState(() => _showShareDialog = false),
+              child: Container(
+                color: Colors.black87,
+                alignment: Alignment.center,
+                padding: const EdgeInsets.all(16),
+                child: GestureDetector(
+                  onTap: () {},
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF141B22),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: Colors.tealAccent),
+                    ),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('امسح الكود لتنزيل FlipGuard', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                          const SizedBox(height: 8),
+                          Container(
+                            width: 180,
+                            height: 180,
+                            color: Colors.white,
+                            alignment: Alignment.center,
+                            child: _qrPng == null
+                                ? const CircularProgressIndicator()
+                                : Image.memory(_qrPng!, filterQuality: FilterQuality.none),
+                          ),
+                          const SizedBox(height: 8),
+                          const SelectableText(
+                            _downloadLink,
+                            style: TextStyle(fontSize: 9, color: Colors.tealAccent),
+                            textAlign: TextAlign.center,
+                            textDirection: TextDirection.ltr,
+                          ),
+                          const SizedBox(height: 4),
+                          Text('الرابط بينزّل دايماً آخر نسخة (حالياً v${_latestVersion ?? _currentVersion})',
+                              style: const TextStyle(fontSize: 10, color: Colors.white54)),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            alignment: WrapAlignment.center,
+                            children: [
+                              FilledButton.icon(
+                                onPressed: () => _bridge.shareText('حمّل تطبيق FlipGuard (كاميرا مراقبة وDVR):\n$_downloadLink'),
+                                icon: const Icon(Icons.share, size: 16),
+                                label: const Text('مشاركة الرابط'),
+                              ),
+                              TextButton(
+                                onPressed: () => setState(() => _showShareDialog = false),
+                                child: const Text('إغلاق'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),

@@ -6,10 +6,15 @@ class SchedulerTab extends StatefulWidget {
   final VoidCallback onOpenCamera;
   final void Function(bool active) onBlackoutChanged;
 
+  /// Whether this tab is on screen. The tab lives in an IndexedStack, so without this it
+  /// kept polling (and querying storage) every 8 seconds even while hidden.
+  final bool active;
+
   const SchedulerTab({
     super.key,
     required this.onOpenCamera,
     required this.onBlackoutChanged,
+    this.active = true,
   });
 
   @override
@@ -49,7 +54,15 @@ class _SchedulerTabState extends State<SchedulerTab> {
   void initState() {
     super.initState();
     _loadAll();
-    _pollTimer = Timer.periodic(const Duration(seconds: 8), (_) => _loadAll());
+    _pollTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+      if (widget.active) _loadAll();
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant SchedulerTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) _loadAll();
   }
 
   @override

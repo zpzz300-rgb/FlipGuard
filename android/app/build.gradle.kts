@@ -26,6 +26,14 @@ android {
         versionName = flutter.versionName
     }
 
+    // Real phones only (32/64-bit ARM). ML Kit also ships an x86_64 (emulator) library
+    // that added ~12 MB to every download.
+    packaging {
+        jniLibs {
+            excludes += listOf("lib/x86_64/**", "lib/x86/**")
+        }
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.

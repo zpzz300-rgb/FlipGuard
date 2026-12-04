@@ -1,5 +1,6 @@
 package com.flipcover.flip_cover_hub
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
@@ -9,6 +10,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.camera2.CaptureRequest
 import android.os.BatteryManager
 import android.os.Build
@@ -20,6 +22,7 @@ import android.provider.MediaStore
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import android.util.Range
+import android.util.Size
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
@@ -27,6 +30,8 @@ import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.MediaStoreOutputOptions
@@ -57,8 +62,6 @@ class SurveillanceForegroundService : LifecycleService() {
         private const val NOTIF_ID = 7788
         const val ACTION_START = "com.flipcover.flip_cover_hub.START_SURV"
         const val ACTION_STOP = "com.flipcover.flip_cover_hub.STOP_SURV"
-        const val ACTION_KEEPALIVE_ONLY = "com.flipcover.flip_cover_hub.KEEPALIVE_ONLY"
-        const val ACTION_CAMERA_STANDBY = "com.flipcover.flip_cover_hub.CAMERA_STANDBY"
         const val ACTION_CAMERA_RECORD_PREPARE = "com.flipcover.flip_cover_hub.CAMERA_RECORD_PREPARE"
         const val ACTION_ENGINE_REC_STOP = "com.flipcover.flip_cover_hub.ENGINE_REC_STOP"
 
@@ -87,33 +90,14 @@ class SurveillanceForegroundService : LifecycleService() {
             private set
 
         fun start(context: Context) {
+            // Remember that CCTV should be running so a system restart (null intent)
+            // or an app update can bring it back, but a plain camera recording never does.
+            CctvPrefs.setCctvShouldRun(context, true)
             val intent = Intent(context, SurveillanceForegroundService::class.java).apply {
                 action = ACTION_START
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
-        }
-
-        fun startCameraStandby(context: Context) {
-            val intent = Intent(context, SurveillanceForegroundService::class.java).apply {
-                action = ACTION_CAMERA_STANDBY
-            }
             try {
-                context.startService(intent)
-            } catch (_: Exception) {
-            }
-        }
-
-        fun setEngineRecordingActive(context: Context, active: Boolean) {
-            isEngineRecording = active
-            val intent = Intent(context, SurveillanceForegroundService::class.java).apply {
-                action = if (active) ACTION_KEEPALIVE_ONLY else ACTION_ENGINE_REC_STOP
-            }
-            try {
-                if (active && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(intent)
                 } else {
                     context.startService(intent)
@@ -148,21 +132,8 @@ class SurveillanceForegroundService : LifecycleService() {
             }
         }
 
-        fun startKeepAliveOnly(context: Context) {
-            val intent = Intent(context, SurveillanceForegroundService::class.java).apply {
-                action = ACTION_KEEPALIVE_ONLY
-            }
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
-            } catch (_: Exception) {
-            }
-        }
-
         fun stop(context: Context) {
+            CctvPrefs.setCctvShouldRun(context, false)
             val intent = Intent(context, SurveillanceForegroundService::class.java).apply {
                 action = ACTION_STOP
             }
@@ -181,7 +152,9 @@ class SurveillanceForegroundService : LifecycleService() {
     private var isCoolingPause = false
     private var pausedByPhoneCall = false
     private var lastMotionMs = 0L
-    private var prevLumaAvg: Double? = null
+    private var prevMotionGrid: IntArray? = null
+    private var lastMotionAnalysisMs = 0L
+    private var recoveryAttempts = 0
     private var telephonyCallbackRef: Any? = null
 
     private val handler = Handler(Looper.getMainLooper())
@@ -236,6 +209,14 @@ class SurveillanceForegroundService : LifecycleService() {
                 stopSelf()
             }
             return START_STICKY
+        }
+
+        // A null intent means Android restarted us after killing the process (START_STICKY).
+        // Only resume when CCTV was actually running; a normal camera recording must not
+        // silently turn into a background CCTV session.
+        if (act == null && !CctvPrefs.shouldCctvRun(this)) {
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         if (!isServiceRunning) {
@@ -320,8 +301,19 @@ class SurveillanceForegroundService : LifecycleService() {
                 videoCapture = vidCap
 
                 if (motionOnly) {
+                    // Small frames are enough for motion detection and keep the CPU (and heat) low.
                     val analysis = ImageAnalysis.Builder()
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .setResolutionSelector(
+                            ResolutionSelector.Builder()
+                                .setResolutionStrategy(
+                                    ResolutionStrategy(
+                                        Size(320, 240),
+                                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                                    )
+                                )
+                                .build()
+                        )
                         .build()
                     analysis.setAnalyzer(analysisExecutor) { img ->
                         analyzeMotion(img)
@@ -335,7 +327,7 @@ class SurveillanceForegroundService : LifecycleService() {
 
                 startNewChunk()
             } catch (e: Exception) {
-                scheduleAutoRecovery("تعذر تشغيل الكاميرا (${e.message}) — إعادة المحاولة بعد 5 ثوانٍ")
+                scheduleAutoRecovery("تعذر تشغيل الكاميرا (${e.message})")
             }
         }, serviceExecutor)
     }
@@ -374,13 +366,18 @@ class SurveillanceForegroundService : LifecycleService() {
         ).setContentValues(values).build()
 
         try {
-            activeRecording = vid.output
-                .prepareRecording(this, output)
-                .withAudioEnabled()
+            var pending = vid.output.prepareRecording(this, output)
+            // Without the mic permission withAudioEnabled() throws, which used to trap the
+            // service in an endless recovery loop. Record video-only instead.
+            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (hasMic) pending = pending.withAudioEnabled()
+            activeRecording = pending
                 .start(serviceExecutor) { event ->
                     when (event) {
                         is VideoRecordEvent.Start -> {
                             chunksRecorded++
+                            recoveryAttempts = 0
                             updateNotification("يسجل في الخلفية ($qualityStr • ${fps}fps) | مقطع #$chunksRecorded | ${"%.1f".format(currentTempC)}°C")
                             handler.removeCallbacks(chunkRollRunnable)
                             handler.postDelayed(chunkRollRunnable, TimeUnit.MINUTES.toMillis(chunkMin.toLong()))
@@ -418,7 +415,11 @@ class SurveillanceForegroundService : LifecycleService() {
 
     private fun scheduleAutoRecovery(reason: String) {
         if (isStopping) return
-        updateNotification(reason)
+        // Exponential backoff (5s, 10s, 20s ... max 5 min) so a permanently blocked camera
+        // does not keep the CPU awake retrying every 5 seconds all night.
+        val delayMs = (5_000L shl recoveryAttempts.coerceAtMost(6)).coerceAtMost(300_000L)
+        recoveryAttempts++
+        updateNotification("$reason — إعادة المحاولة بعد ${delayMs / 1000} ث")
         try {
             activeRecording?.stop()
         } catch (_: Exception) {
@@ -429,20 +430,38 @@ class SurveillanceForegroundService : LifecycleService() {
         } catch (_: Exception) {
         }
         handler.removeCallbacks(recoveryRunnable)
-        handler.postDelayed(recoveryRunnable, 5_000L)
+        handler.postDelayed(recoveryRunnable, delayMs)
+    }
+
+    /** Android's own thermal verdict (API 29+): 0 = none ... 3 = severe, 4+ = critical. */
+    private fun systemThermalStatus(): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
+        return try {
+            (getSystemService(Context.POWER_SERVICE) as PowerManager).currentThermalStatus
+        } catch (_: Exception) {
+            0
+        }
     }
 
     private fun checkThermalAndMotion() {
+        // Renew the wake lock: a single 24h acquire used to expire silently on long sessions.
+        acquireWakeLock()
+
         val battIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val tenths = battIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
         currentTempC = tenths / 10.0
+        val thermalStatus = systemThermalStatus()
 
         val cfg = CctvPrefs.getConfig(this)
         val thermalGuard = cfg["thermalGuard"] as? Boolean ?: true
         val motionOnly = cfg["motionOnly"] as? Boolean ?: false
 
         if (thermalGuard) {
-            if (!isCoolingPause && currentTempC >= 43.0) {
+            val tooHot = currentTempC >= 43.0 ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE)
+            val cooledDown = currentTempC <= 39.5 &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || thermalStatus < PowerManager.THERMAL_STATUS_MODERATE)
+            if (!isCoolingPause && tooHot) {
                 isCoolingPause = true
                 updateNotification("تبريد تلقائي (حرارة ${"%.1f".format(currentTempC)}°C) — سيستأنف تلقائياً")
                 sendTelegramAlert("🌡️ توقف مؤقت للتبريد: حرارة الهاتف وصلت ${"%.1f".format(currentTempC)}°C")
@@ -450,7 +469,7 @@ class SurveillanceForegroundService : LifecycleService() {
                     activeRecording?.stop()
                 } catch (_: Exception) {
                 }
-            } else if (isCoolingPause && currentTempC <= 39.5) {
+            } else if (isCoolingPause && cooledDown) {
                 isCoolingPause = false
                 updateNotification("استئناف التسجيل بعد التبريد (${"%.1f".format(currentTempC)}°C)")
                 startNewChunk()
@@ -468,23 +487,64 @@ class SurveillanceForegroundService : LifecycleService() {
         }
     }
 
+    /**
+     * Block-based motion detection: the frame is split into a 12x9 grid and each cell's
+     * average brightness is compared with the previous frame. A person walking through a
+     * corner changes a few cells strongly, which the old whole-frame average missed.
+     * Runs at most ~3 times per second to keep CPU use (and heat) low.
+     */
     private fun analyzeMotion(image: ImageProxy) {
         try {
-            val buffer = image.planes[0].buffer
-            val step = 32
-            var sum = 0L
-            var count = 0
+            val now = System.currentTimeMillis()
+            if (now - lastMotionAnalysisMs < 350L) return
+            lastMotionAnalysisMs = now
+
+            val plane = image.planes[0]
+            val buffer = plane.buffer
+            val rowStride = plane.rowStride
+            val w = image.width
+            val h = image.height
+            val cols = 12
+            val rows = 9
+            val cellW = (w / cols).coerceAtLeast(1)
+            val cellH = (h / rows).coerceAtLeast(1)
+            val grid = IntArray(cols * rows)
             val limit = buffer.remaining()
-            var idx = 0
-            while (idx < limit) {
-                sum += (buffer.get(idx).toInt() and 0xFF)
-                count++
-                idx += step
+            for (cy in 0 until rows) {
+                for (cx in 0 until cols) {
+                    var sum = 0
+                    var n = 0
+                    var y = cy * cellH
+                    while (y < (cy + 1) * cellH) {
+                        var x = cx * cellW
+                        while (x < (cx + 1) * cellW) {
+                            val idx = y * rowStride + x
+                            if (idx < limit) {
+                                sum += buffer.get(idx).toInt() and 0xFF
+                                n++
+                            }
+                            x += 4
+                        }
+                        y += 4
+                    }
+                    grid[cy * cols + cx] = if (n > 0) sum / n else 0
+                }
             }
-            val avg = if (count > 0) sum.toDouble() / count else 0.0
-            val prev = prevLumaAvg
-            prevLumaAvg = avg
-            if (prev != null && abs(avg - prev) > 7.5) {
+            val prev = prevMotionGrid
+            prevMotionGrid = grid
+            if (prev == null) return
+
+            var changedCells = 0
+            var globalShift = 0
+            for (i in grid.indices) {
+                val d = grid[i] - prev[i]
+                globalShift += d
+                if (abs(d) > 18) changedCells++
+            }
+            // Ignore lights switching on/off: if (almost) every cell moved the same way,
+            // it is an exposure change, not motion.
+            val uniformChange = abs(globalShift / grid.size) > 14 && changedCells > grid.size * 0.85
+            if (changedCells >= 2 && !uniformChange) {
                 lastMotionMs = System.currentTimeMillis()
                 if (activeRecording == null && !isCoolingPause && !isStopping) {
                     handler.post { startNewChunk() }
@@ -519,11 +579,13 @@ class SurveillanceForegroundService : LifecycleService() {
     }
 
     private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FlipCoverHub::CctvWakeLock").apply {
-            acquire(24 * 60 * 60 * 1000L)
-        }
+        // Non reference-counted: calling acquire(timeout) again simply re-arms the timeout,
+        // so the 15s monitor keeps it alive while a crash/leak still expires within 30 min.
+        val wl = wakeLock ?: (getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FlipCoverHub::CctvWakeLock")
+            .apply { setReferenceCounted(false) }
+            .also { wakeLock = it }
+        wl.acquire(30 * 60 * 1000L)
     }
 
     private fun releaseWakeLock() {
@@ -638,6 +700,9 @@ class SurveillanceForegroundService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        // Must be set before stopping the recording: the Finalize callback would otherwise
+        // schedule a new chunk on a destroyed service and start a retry loop.
+        isStopping = true
         unregisterCallStateWatcher()
         isServiceRunning = false
         handler.removeCallbacksAndMessages(null)
