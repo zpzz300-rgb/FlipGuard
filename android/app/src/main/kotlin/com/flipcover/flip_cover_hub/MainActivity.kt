@@ -488,7 +488,7 @@ class MainActivity : FlutterActivity() {
                         val oldStamp = CctvPrefs.isStampEnabled(this) to CctvPrefs.camLabel(this)
                         fun remoteSig(): String {
                             val c = CctvPrefs.getConfig(this)
-                            return listOf("tgToken", "tgChatId", "remoteEnabled", "motionAlert", "motionOnly")
+                            return listOf("tgToken", "tgChatId", "remoteEnabled", "motionAlert", "motionOnly", "liveEnabled")
                                 .joinToString("|") { c[it].toString() }
                         }
                         val oldRemote = remoteSig()
@@ -541,6 +541,21 @@ class MainActivity : FlutterActivity() {
                             else -> ShopSpeaker.ringBell(this, 2)
                         }
                         result.success(true)
+                    }
+                    "liveInfo" -> {
+                        result.success(
+                            mapOf(
+                                "enabled" to CctvPrefs.liveEnabled(this),
+                                "url" to CctvPrefs.liveUrl(this),
+                                "running" to SurveillanceForegroundService.isServiceRunning
+                            )
+                        )
+                    }
+                    "liveReset" -> {
+                        CctvPrefs.resetLiveSecrets(this)
+                        // The running stream must listen on the new topic with the new key.
+                        SurveillanceForegroundService.refreshRemote(this)
+                        result.success(CctvPrefs.liveUrl(this))
                     }
                     "cctvSaveWindows" -> {
                         val rawList = call.argument<List<*>>("windows") ?: emptyList<Any>()

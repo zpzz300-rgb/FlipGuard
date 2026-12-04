@@ -11,9 +11,7 @@ class HubBridge {
   Stream<Map<String, dynamic>>? _eventStream;
 
   Stream<Map<String, dynamic>> get events {
-    _eventStream ??= _events
-        .receiveBroadcastStream()
-        .map((e) => Map<String, dynamic>.from(e as Map));
+    _eventStream ??= _events.receiveBroadcastStream().map((e) => Map<String, dynamic>.from(e as Map));
     return _eventStream!;
   }
 
@@ -76,10 +74,10 @@ class HubBridge {
   }
 
   Future<bool> startRecording({bool withAudio = true, bool surveillance = false}) async {
-    return await _methods.invokeMethod<bool>(
-          'cameraStartRecording',
-          {'withAudio': withAudio, 'surveillance': surveillance},
-        ) ??
+    return await _methods.invokeMethod<bool>('cameraStartRecording', {
+          'withAudio': withAudio,
+          'surveillance': surveillance,
+        }) ??
         false;
   }
 
@@ -332,11 +330,7 @@ class HubBridge {
   }
 
   Future<int> enforceQuota({double maxSurvGb = 350.0, double minFreeGb = 25.0}) async {
-    return await _methods.invokeMethod<int>('enforceQuota', {
-          'maxSurvGb': maxSurvGb,
-          'minFreeGb': minFreeGb,
-        }) ??
-        0;
+    return await _methods.invokeMethod<int>('enforceQuota', {'maxSurvGb': maxSurvGb, 'minFreeGb': minFreeGb}) ?? 0;
   }
 
   Future<void> setKeepScreenOn(bool enable) async {
@@ -386,6 +380,17 @@ class HubBridge {
   /// Plays the shop bell ('bell') or reads text aloud ('say') on this phone, to test the speaker.
   Future<void> speakerTest(String kind, {String? text}) async {
     await _methods.invokeMethod('speakerTest', {'kind': kind, 'text': text});
+  }
+
+  /// Live view link (WebRTC viewer page): {enabled, url, running}.
+  Future<Map<String, dynamic>> liveInfo() async {
+    final res = await _methods.invokeMethod<Map>('liveInfo');
+    return Map<String, dynamic>.from(res ?? {});
+  }
+
+  /// Makes a new live link; the old one stops working. Returns the new link.
+  Future<String?> liveReset() async {
+    return await _methods.invokeMethod<String>('liveReset');
   }
 
   Future<void> saveCctvWindows(List<Map<String, dynamic>> windows) async {
@@ -449,19 +454,12 @@ class HubBridge {
   }
 
   Future<String> clipVideoSegment(String uri, int startMs, int endMs) async {
-    return await _methods.invokeMethod<String>('clipVideoSegment', {
-          'uri': uri,
-          'startMs': startMs,
-          'endMs': endMs,
-        }) ??
+    return await _methods.invokeMethod<String>('clipVideoSegment', {'uri': uri, 'startMs': startMs, 'endMs': endMs}) ??
         '';
   }
 
   Future<void> saveAiSettings(String geminiApiKey, String aiTargets) async {
-    await _methods.invokeMethod('saveAiSettings', {
-      'geminiApiKey': geminiApiKey,
-      'aiTargets': aiTargets,
-    });
+    await _methods.invokeMethod('saveAiSettings', {'geminiApiKey': geminiApiKey, 'aiTargets': aiTargets});
   }
 
   Future<Map<String, String>> getAiSettings() async {

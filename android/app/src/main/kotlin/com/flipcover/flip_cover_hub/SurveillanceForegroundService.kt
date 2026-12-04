@@ -43,6 +43,7 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
+import org.json.JSONObject
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -192,6 +193,14 @@ class SurveillanceForegroundService : LifecycleService() {
     private var lastCharging: Boolean? = null
     private var torchOn = false
 
+    // Live view from a web link (WebRTC)
+    @Volatile
+    private var live: LiveStreamer? = null
+    private var analysisForLive = false
+
+    @Volatile
+    private var viewerWatching = false
+
     private val handler = Handler(Looper.getMainLooper())
     private val serviceExecutor by lazy { ContextCompat.getMainExecutor(this) }
     private val analysisExecutor = Executors.newSingleThreadExecutor()
@@ -238,8 +247,11 @@ class SurveillanceForegroundService : LifecycleService() {
         if (act == ACTION_REFRESH_REMOTE) {
             if (isServiceRunning) {
                 restartBot()
-                // Motion alerts need the analysis stream: rebind if that changed.
-                if (wantsAnalysis() != (analysisBound)) startHeadlessCameraAfterStop()
+                restartLive()
+                // Motion alerts and the live view need the analysis stream: rebind if that changed.
+                if (wantsAnalysis() != analysisBound || CctvPrefs.liveEnabled(this) != analysisForLive) {
+                    startHeadlessCameraAfterStop()
+                }
             }
             return START_STICKY
         }
@@ -277,6 +289,7 @@ class SurveillanceForegroundService : LifecycleService() {
             handler.removeCallbacks(thermalMonitorRunnable)
             handler.postDelayed(thermalMonitorRunnable, 15_000L)
             restartBot()
+            restartLive()
             bot?.send("🎥 المراقبة اشتغلت على ${CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }}", keyboard = true)
                 ?: sendTelegramAlert("🎥 بدأت خدمة المراقبة الخلفية على FlipGuard")
         }
@@ -286,9 +299,48 @@ class SurveillanceForegroundService : LifecycleService() {
     private var analysisBound = false
     private var isRebinding = false
 
-    private fun wantsAnalysis(): Boolean {
+    private fun wantsMotion(): Boolean {
         val motionOnly = CctvPrefs.getConfig(this)["motionOnly"] as? Boolean ?: false
         return motionOnly || (CctvPrefs.motionAlert(this) && CctvPrefs.telegramReady(this))
+    }
+
+    private fun wantsAnalysis(): Boolean = wantsMotion() || CctvPrefs.liveEnabled(this)
+
+    private fun restartLive() {
+        live?.stop()
+        live = null
+        if (viewerWatching) {
+            viewerWatching = false
+            updateNotification(currentStatusText)
+        }
+        if (!CctvPrefs.liveEnabled(this)) return
+        live = LiveStreamer(applicationContext, liveHost).also { it.start() }
+    }
+
+    private val liveHost = object : LiveStreamer.Host {
+        override fun setTorch(on: Boolean): Boolean = remoteHandler.setTorch(on)
+
+        override fun temperatureC(): Float = currentTempC.toFloat()
+
+        override fun status(): JSONObject {
+            val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+            return JSONObject()
+                .put("label", CctvPrefs.camLabel(this@SurveillanceForegroundService).ifBlank { "FlipGuard" })
+                .put("battery", bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
+                .put("charging", bm.isCharging)
+                .put("temp", Math.round(currentTempC * 10) / 10.0)
+                .put("rec", activeRecording != null && !isRemotePause)
+                .put("torch", torchOn)
+        }
+
+        override fun onViewerChanged(watching: Boolean) {
+            handler.post {
+                viewerWatching = watching
+                if (isServiceRunning) updateNotification(currentStatusText)
+            }
+            // The owner should know whenever someone opens the live view.
+            if (watching) bot?.send("👁️ حد فتح البث المباشر دلوقتي. لو مش إنت، غيّر اللينك من الإعدادات.")
+        }
     }
 
     /** Stops the current clip cleanly, then rebinds the camera with the new use cases. */
@@ -359,6 +411,9 @@ class SurveillanceForegroundService : LifecycleService() {
         override fun onArmedChanged(armed: Boolean) {
             lastAlertMs = 0L
         }
+
+        override fun liveLink(): String? =
+            if (CctvPrefs.liveEnabled(this@SurveillanceForegroundService)) CctvPrefs.liveUrl(this@SurveillanceForegroundService) else null
     }
 
     /**
@@ -490,6 +545,9 @@ class SurveillanceForegroundService : LifecycleService() {
         bot?.send("⏹️ المراقبة اتقفلت من الموبايل نفسه")
         bot?.stop()
         bot = null
+        live?.stop()
+        live = null
+        viewerWatching = false
         try {
             activeRecording?.stop()
         } catch (_: Exception) {
@@ -571,22 +629,34 @@ class SurveillanceForegroundService : LifecycleService() {
                     .build()
 
                 var analysis: ImageAnalysis? = null
-                if (motionOnly || wantsAnalysis()) {
-                    // Small frames are enough for motion detection and keep the CPU (and heat) low.
+                val liveOn = CctvPrefs.liveEnabled(this)
+                val motionOn = wantsMotion()
+                if (motionOn || liveOn) {
+                    // Small frames are enough for motion detection and keep the CPU (and heat) low;
+                    // the live view needs a watchable 640x480.
+                    val analysisSize = if (liveOn) Size(640, 480) else Size(320, 240)
                     analysis = ImageAnalysis.Builder()
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .setResolutionSelector(
                             ResolutionSelector.Builder()
                                 .setResolutionStrategy(
                                     ResolutionStrategy(
-                                        Size(320, 240),
+                                        analysisSize,
                                         ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
                                     )
                                 )
                                 .build()
                         )
                         .build()
-                        .also { it.setAnalyzer(analysisExecutor) { img -> analyzeMotion(img) } }
+                        .also {
+                            it.setAnalyzer(analysisExecutor) { img ->
+                                try {
+                                    live?.onFrame(img)
+                                } catch (_: Throwable) {
+                                }
+                                if (motionOn) analyzeMotion(img) else img.close()
+                            }
+                        }
                     lastMotionMs = System.currentTimeMillis()
                 }
 
@@ -615,10 +685,27 @@ class SurveillanceForegroundService : LifecycleService() {
                         lastError = e
                     }
                 }
+                // Last resort: give up the analysis stream (live view / motion alerts) rather
+                // than the recording. Not in motion-only mode, which can't record without it.
+                if (cam == null && analysis != null && !motionOnly) {
+                    analysis = null
+                    for ((withStamp, withStill) in attempts.filter { !it.second }) {
+                        try {
+                            provider.unbindAll()
+                            cam = provider.bindToLifecycle(this, selector, group(withStamp, false))
+                            stillBound = false
+                            if (!withStamp) closeStamp()
+                            break
+                        } catch (e: Exception) {
+                            lastError = e
+                        }
+                    }
+                }
                 if (cam == null) throw lastError ?: IllegalStateException("bind failed")
                 boundCamera = cam
                 imageCapture = if (stillBound) still else null
                 analysisBound = analysis != null
+                analysisForLive = analysis != null && liveOn
                 cameraReadyMs = System.currentTimeMillis()
                 if (torchOn) try { cam.cameraControl.enableTorch(true) } catch (_: Exception) {}
                 if (motionOnly) updateNotification("وضع كشف الحركة نشط ($qualityStr • ${fps}fps)")
@@ -989,7 +1076,7 @@ class SurveillanceForegroundService : LifecycleService() {
         )
         val quiet = channelForMode() == QUIET_CHANNEL_ID
         return NotificationCompat.Builder(this, channelForMode())
-            .setContentTitle("FlipGuard — مراقبة")
+            .setContentTitle(if (viewerWatching) "FlipGuard — 👁️ حد بيتفرج دلوقتي" else "FlipGuard — مراقبة")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setColor(0xFFE53935.toInt())
@@ -1066,6 +1153,8 @@ class SurveillanceForegroundService : LifecycleService() {
         unregisterCallStateWatcher()
         bot?.stop()
         bot = null
+        live?.stop()
+        live = null
         isServiceRunning = false
         handler.removeCallbacksAndMessages(null)
         try {

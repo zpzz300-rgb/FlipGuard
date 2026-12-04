@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0b0f14">
+<title>FlipGuard — بث مباشر</title>
+<style>
+  :root {
+    --bg: #0b0f14; --panel: #141b22; --line: #243041; --text: #eef3f8; --muted: #93a1b3;
+    --accent: #2dd4bf; --live: #ef4444; --warn: #f59e0b;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Tahoma, "Noto Sans Arabic", sans-serif;
+    min-height: 100dvh; display: flex; flex-direction: column;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px 10px; }
+  .title { display: flex; align-items: center; gap: 10px; font-size: 20px; font-weight: 700; min-width: 0; }
+  .title span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.live { background: var(--live); box-shadow: 0 0 0 0 rgba(239,68,68,.7); animation: pulse 1.6s infinite; }
+  @keyframes pulse { 70% { box-shadow: 0 0 0 10px rgba(239,68,68,0); } 100% { box-shadow: 0 0 0 0 rgba(239,68,68,0); } }
+  .pill { font-size: 14px; padding: 6px 12px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .pill.live { background: rgba(239,68,68,.15); border-color: rgba(239,68,68,.5); color: #fecaca; font-weight: 700; }
+  .pill.error { background: rgba(245,158,11,.12); border-color: rgba(245,158,11,.45); color: #fde68a; }
+  main { flex: 1; display: flex; flex-direction: column; gap: 12px; padding: 0 12px 16px; max-width: 760px; width: 100%; margin: 0 auto; }
+  .stage { position: relative; background: #000; border-radius: 18px; overflow: hidden; min-height: 240px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--line); }
+  .stage video { width: 100%; max-height: 64dvh; display: block; object-fit: contain; background: #000; }
+  .stage:fullscreen video { max-height: 100dvh; height: 100dvh; }
+  .overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; text-align: center; background: rgba(11,15,20,.88); font-size: 18px; line-height: 1.7; }
+  .overlay.hidden { display: none; }
+  #ovText { white-space: pre-line; }
+  .spinner { width: 46px; height: 46px; border-radius: 50%; border: 4px solid rgba(255,255,255,.15); border-top-color: var(--accent); animation: spin 0.9s linear infinite; }
+  .spinner.hidden { display: none; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .clock { position: absolute; top: 10px; left: 10px; font: 600 13px ui-monospace, monospace; background: rgba(0,0,0,.55); padding: 4px 8px; border-radius: 8px; direction: ltr; }
+  .icon-btn { position: absolute; bottom: 10px; left: 10px; width: 44px; height: 44px; border-radius: 12px; border: 0; background: rgba(0,0,0,.55); color: #fff; font-size: 22px; cursor: pointer; }
+  .stats { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; font-size: 15px; color: var(--muted); min-height: 24px; }
+  .stats span { background: var(--panel); border: 1px solid var(--line); padding: 5px 10px; border-radius: 10px; }
+  .ptt {
+    width: 100%; min-height: 92px; border-radius: 22px; border: 2px solid #3b4a5e; cursor: pointer;
+    background: linear-gradient(180deg, #1c2632, #151d27); color: var(--text);
+    display: flex; align-items: center; justify-content: center; gap: 14px;
+    font-size: 22px; font-weight: 700; user-select: none; -webkit-user-select: none; touch-action: none;
+    transition: transform .08s, background .15s, border-color .15s;
+  }
+  .ptt .mic { font-size: 34px; }
+  .ptt.on { background: linear-gradient(180deg, #dc2626, #b91c1c); border-color: #fca5a5; transform: scale(.98); }
+  .ptt:disabled { opacity: .45; cursor: default; }
+  .row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .btn { min-height: 64px; border-radius: 16px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 16px; font-weight: 600; cursor: pointer; padding: 6px; line-height: 1.3; }
+  .btn:disabled { opacity: .4; cursor: default; }
+  .btn.active { border-color: var(--accent); color: var(--accent); }
+  .btn.big { min-height: 56px; padding: 0 28px; font-size: 18px; background: var(--accent); color: #062a26; border: 0; }
+  .hidden { display: none !important; }
+  .toast { position: fixed; bottom: calc(24px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%) translateY(20px); opacity: 0; background: #1f2937; border: 1px solid var(--line); padding: 12px 18px; border-radius: 14px; font-size: 16px; transition: .25s; pointer-events: none; max-width: 92vw; text-align: center; }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .foot { text-align: center; color: var(--muted); font-size: 13px; line-height: 1.7; margin: 4px 0 0; }
+  @media (max-width: 420px) { .row { grid-template-columns: repeat(2, 1fr); } .btn { min-height: 58px; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="title"><span id="dot" class="dot"></span><span id="name">FlipGuard</span></div>
+  <div id="pill" class="pill">بيتصل...</div>
+</header>
+<main>
+  <div id="stage" class="stage">
+    <video id="v" autoplay playsinline muted></video>
+    <div id="overlay" class="overlay">
+      <div id="spin" class="spinner"></div>
+      <div id="ovText">بيتصل بالكاميرا...</div>
+      <button id="retry" class="btn big hidden">اتصل تاني</button>
+    </div>
+    <div id="clock" class="clock"></div>
+    <button id="fs" class="icon-btn" aria-label="ملء الشاشة">⛶</button>
+  </div>
+  <div id="stats" class="stats"></div>
+  <button id="ptt" class="ptt" disabled><span class="mic">🎤</span><span id="pttText">اضغط باستمرار واتكلم</span></button>
+  <div class="row">
+    <button id="sound" class="btn" disabled>🔇 شغّل الصوت</button>
+    <button id="bell" class="btn" disabled>🔔 جرس</button>
+    <button id="torch" class="btn" disabled>💡 نوّر</button>
+    <button id="snap" class="btn" disabled>📸 صورة</button>
+  </div>
+  <p class="foot">الفيديو بيوصل من موبايل الكاميرا لموبايلك على طول ومتشفّر.<br>متبعتش اللينك ده لحد: اللي معاه اللينك يقدر يتفرج.</p>
+</main>
+<div id="toast" class="toast"></div>
+
+<script>
+'use strict';
+// Signalling: two public ntfy.sh topics carry offer/answer, sealed with AES-256-GCM.
+// Wire format (same as LiveCrypto.kt): base64url( iv[12] || AES-GCM( deflate-raw( JSON ) ) ).
+// The key lives only in the #hash, which the browser never sends to any server.
+const NTFY = 'https://ntfy.sh';
+const ICE = [
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
+const $ = (id) => document.getElementById(id);
+const v = $('v');
+const hash = new URLSearchParams(location.hash.slice(1));
+const topic = hash.get('t') || '';
+const keyB64 = hash.get('k') || '';
+const camName = hash.get('n') || 'FlipGuard';
+$('name').textContent = camName;
+document.title = camName + ' — بث مباشر';
+
+let key = null, pc = null, dc = null, es = null, sid = '', audioTx = null, micTrack = null;
+let remote = new MediaStream();
+let answerTimer = 0, hiddenTimer = 0, wakeLock = null;
+let talking = false, soundOn = false, torchOn = false, phoneMic = true, talkAllowed = true, flashAllowed = true;
+
+// ───── helpers ─────
+function b64uEnc(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function b64uDec(str) {
+  str = str.replace(/-/g, '+').replace(/_/g, '/');
+  while (str.length % 4) str += '=';
+  const bin = atob(str);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+async function pipe(bytes, stream) {
+  return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+}
+async function seal(obj) {
+  const packed = await pipe(new TextEncoder().encode(JSON.stringify(obj)), new CompressionStream('deflate-raw'));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, packed));
+  const all = new Uint8Array(12 + ct.length);
+  all.set(iv);
+  all.set(ct, 12);
+  return b64uEnc(all);
+}
+async function unseal(text) {
+  try {
+    const all = b64uDec(text.trim());
+    if (all.length < 28) return null;
+    const packed = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: all.slice(0, 12) }, key, all.slice(12)));
+    return JSON.parse(new TextDecoder().decode(await pipe(packed, new DecompressionStream('deflate-raw'))));
+  } catch (e) {
+    return null;
+  }
+}
+function newId() {
+  return (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2)).replace(/-/g, '');
+}
+let toastTimer = 0;
+function toast(text) {
+  const t = $('toast');
+  t.textContent = text;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 3500);
+}
+
+// ───── screen state ─────
+function show(kind, text, canRetry) {
+  const pill = $('pill');
+  pill.className = 'pill' + (kind === 'live' ? ' live' : kind === 'error' ? ' error' : '');
+  pill.textContent = kind === 'live' ? '● مباشر' : kind === 'error' ? 'مش متصل' : 'بيتصل...';
+  $('dot').className = 'dot' + (kind === 'live' ? ' live' : '');
+  $('overlay').classList.toggle('hidden', kind === 'live');
+  $('spin').classList.toggle('hidden', kind !== 'connecting');
+  $('ovText').textContent = text || '';
+  $('retry').classList.toggle('hidden', !canRetry);
+}
+function setControls(on) {
+  $('ptt').disabled = !on || !talkAllowed;
+  $('bell').disabled = !on || !talkAllowed;
+  $('torch').disabled = !on || !flashAllowed;
+  $('snap').disabled = !on;
+  $('sound').disabled = !on || !phoneMic;
+  if (!on && talking) stopTalk();
+}
+function renderSound() {
+  const b = $('sound');
+  if (!phoneMic) { b.textContent = '🔇 صوت المكان مقفول'; b.classList.remove('active'); return; }
+  b.textContent = soundOn ? '🔊 الصوت شغال' : '🔇 شغّل الصوت';
+  b.classList.toggle('active', soundOn);
+}
+function renderTorch() {
+  $('torch').textContent = torchOn ? '⚫ طفّي النور' : '💡 نوّر';
+  $('torch').classList.toggle('active', torchOn);
+}
+function fmtLeft(s) {
+  const m = Math.floor(s / 60), r = s % 60;
+  return m + ':' + String(r).padStart(2, '0');
+}
+
+// ───── connection ─────
+function cleanup() {
+  clearTimeout(answerTimer);
+  if (es) { es.close(); es = null; }
+  if (dc) { try { if (dc.readyState === 'open') dc.send('bye'); dc.close(); } catch (e) {} dc = null; }
+  if (pc) { try { pc.close(); } catch (e) {} pc = null; }
+  remote = new MediaStream();
+  v.srcObject = null;
+  setControls(false);
+  releaseWake();
+}
+
+function gathered(conn, ms) {
+  return new Promise((resolve) => {
+    if (conn.iceGatheringState === 'complete') return resolve();
+    const done = () => { conn.removeEventListener('icegatheringstatechange', check); resolve(); };
+    const check = () => { if (conn.iceGatheringState === 'complete') done(); };
+    conn.addEventListener('icegatheringstatechange', check);
+    setTimeout(done, ms);
+  });
+}
+
+function preferCodecs(tx) {
+  // H.264 first: phones encode it in hardware (cooler, less battery). VP8 as fallback.
+  try {
+    if (!tx.setCodecPreferences || !window.RTCRtpReceiver || !RTCRtpReceiver.getCapabilities) return;
+    const caps = RTCRtpReceiver.getCapabilities('video');
+    if (!caps) return;
+    const by = (m) => caps.codecs.filter((c) => c.mimeType.toLowerCase() === m);
+    const main = [...by('video/h264'), ...by('video/vp8')];
+    if (!main.length) return;
+    tx.setCodecPreferences([...main, ...caps.codecs.filter((c) => /rtx|red|ulpfec/i.test(c.mimeType))]);
+  } catch (e) {}
+}
+
+async function messageText(m) {
+  // ntfy turns long messages into small attachments; fetch those.
+  if (m.attachment && m.attachment.url && (m.attachment.size || 0) < 65536) {
+    try { return await (await fetch(m.attachment.url)).text(); } catch (e) { return ''; }
+  }
+  return m.message || '';
+}
+
+function listen() {
+  const since = Math.floor(Date.now() / 1000) - 15;
+  es = new EventSource(`${NTFY}/${topic}r/sse?since=${since}`);
+  es.onmessage = async (ev) => {
+    let m;
+    try { m = JSON.parse(ev.data); } catch (e) { return; }
+    if (m.event && m.event !== 'message') return;
+    const o = await unseal(await messageText(m));
+    if (!o || o.sid !== sid || !pc) return;
+    if (o.t === 'answer' && !pc.currentRemoteDescription) {
+      clearTimeout(answerTimer);
+      try {
+        await pc.setRemoteDescription({ type: 'answer', sdp: o.sdp });
+        show('connecting', 'الكاميرا ردّت... بيفتح الفيديو');
+        answerTimer = setTimeout(() => {
+          if (pc && pc.connectionState !== 'connected') {
+            show('error', 'الكاميرا ردّت بس الفيديو ما وصلش. غالباً الشبكة على الناحيتين مقفولة: جرّب من نت تاني (واي فاي بدل الباقة أو العكس).', true);
+          }
+        }, 25000);
+      } catch (e) {
+        show('error', 'حصلت مشكلة في الاتصال. دوس "اتصل تاني".', true);
+      }
+    } else if (o.t === 'busy') {
+      clearTimeout(answerTimer);
+      show('error', o.msg || 'الكاميرا مش متاحة دلوقتي.', true);
+      cleanup();
+    }
+  };
+}
+
+async function post(obj) {
+  const res = await fetch(`${NTFY}/${topic}`, { method: 'POST', body: await seal(obj) });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+}
+
+async function connect() {
+  cleanup();
+  sid = newId();
+  show('connecting', 'بيتصل بالكاميرا...');
+  try {
+    pc = new RTCPeerConnection({ iceServers: ICE, bundlePolicy: 'max-bundle' });
+    preferCodecs(pc.addTransceiver('video', { direction: 'recvonly' }));
+    audioTx = pc.addTransceiver('audio', { direction: 'sendrecv' });
+    if (micTrack) await audioTx.sender.replaceTrack(micTrack);
+    dc = pc.createDataChannel('ctl');
+    dc.onopen = () => setControls(true);
+    dc.onclose = () => setControls(false);
+    dc.onmessage = (e) => onControl(e.data);
+    const myPc = pc;
+    pc.ontrack = (e) => {
+      remote.addTrack(e.track);
+      if (v.srcObject !== remote) v.srcObject = remote;
+      v.play().catch(() => {});
+    };
+    pc.onconnectionstatechange = () => {
+      if (myPc !== pc) return;
+      const s = pc.connectionState;
+      if (s === 'connected') onLive();
+      else if (s === 'disconnected') show('connecting', 'النت بيقطع... بيحاول يرجع');
+      else if (s === 'failed') { show('error', 'الاتصال وقع. دوس "اتصل تاني".', true); cleanup(); }
+    };
+    await pc.setLocalDescription(await pc.createOffer());
+    await gathered(pc, 2500);
+    listen();
+    await post({ v: 'FG1', t: 'offer', sid, sdp: pc.localDescription.sdp, ts: Date.now() });
+    answerTimer = setTimeout(() => {
+      if (pc && !pc.currentRemoteDescription) {
+        show('error', 'الكاميرا مش بترد. اتأكد إن:\n• المراقبة شغالة على موبايل المحل\n• "البث المباشر من لينك" مفعّل\n• النت شغال هناك', true);
+        cleanup();
+      }
+    }, 25000);
+  } catch (e) {
+    show('error', 'مفيش اتصال بالنت، أو حصلت مشكلة. دوس "اتصل تاني".', true);
+    cleanup();
+  }
+}
+
+function onLive() {
+  clearTimeout(answerTimer);
+  show('live');
+  renderSound();
+  renderTorch();
+  if (!soundOn && phoneMic) toast('دوس "شغّل الصوت" عشان تسمع المكان');
+  holdWake();
+}
+
+function onControl(data) {
+  let o;
+  try { o = JSON.parse(data); } catch (e) { return; }
+  if (o.type === 'status') {
+    torchOn = !!o.torch;
+    phoneMic = o.mic !== false;
+    talkAllowed = o.talk !== false;
+    flashAllowed = o.flash !== false;
+    if (!phoneMic && soundOn) { soundOn = false; v.muted = true; }
+    setControls(dc && dc.readyState === 'open');
+    renderSound();
+    renderTorch();
+    if (!talkAllowed) $('pttText').textContent = 'الكلام من بعيد مقفول من إعدادات التطبيق';
+    else if (!talking) $('pttText').textContent = 'اضغط باستمرار واتكلم';
+    const parts = [];
+    if (typeof o.battery === 'number') parts.push(`🔋 ${o.battery}%${o.charging ? ' ⚡' : ''}`);
+    if (typeof o.temp === 'number' && o.temp > 0) parts.push(`🌡️ ${o.temp.toFixed(0)}°`);
+    parts.push(o.rec ? '🔴 بيسجل' : '⏸️ مش بيسجل');
+    if (typeof o.left === 'number') parts.push(`⏱️ باقي ${fmtLeft(o.left)}`);
+    $('stats').innerHTML = parts.map((p) => `<span>${p}</span>`).join('');
+  } else if (o.type === 'note') {
+    toast(o.msg || '');
+  } else if (o.type === 'end') {
+    show('error', o.msg || 'البث خلص.', true);
+    cleanup();
+  }
+}
+
+// ───── push to talk ─────
+async function startTalk() {
+  if (talking || !dc || dc.readyState !== 'open' || !talkAllowed) return;
+  talking = true;
+  $('ptt').classList.add('on');
+  $('pttText').textContent = 'بتتكلم... سيب الزرار لما تخلص';
+  if (!micTrack) {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      micTrack = s.getAudioTracks()[0];
+      micTrack.enabled = false;
+      if (audioTx) await audioTx.sender.replaceTrack(micTrack);
+    } catch (e) {
+      talking = false;
+      $('ptt').classList.remove('on');
+      $('pttText').textContent = 'اضغط باستمرار واتكلم';
+      toast('لازم تسمح للمتصفح يستخدم المايك');
+      return;
+    }
+    if (!talking) { toast('تمام. دلوقتي اضغط باستمرار واتكلم'); return; }
+  }
+  micTrack.enabled = true;
+  v.muted = true; // walkie-talkie: don't hear your own voice coming back
+  try { dc.send('ptt:1'); } catch (e) {}
+}
+function stopTalk() {
+  if (!talking) return;
+  talking = false;
+  $('ptt').classList.remove('on');
+  $('pttText').textContent = talkAllowed ? 'اضغط باستمرار واتكلم' : 'الكلام من بعيد مقفول من إعدادات التطبيق';
+  if (micTrack) micTrack.enabled = false;
+  v.muted = !soundOn;
+  try { if (dc && dc.readyState === 'open') dc.send('ptt:0'); } catch (e) {}
+}
+const ptt = $('ptt');
+ptt.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  try { ptt.setPointerCapture(e.pointerId); } catch (err) {}
+  startTalk();
+});
+['pointerup', 'pointercancel', 'lostpointercapture'].forEach((n) => ptt.addEventListener(n, stopTalk));
+ptt.addEventListener('contextmenu', (e) => e.preventDefault());
+document.addEventListener('keydown', (e) => { if (e.code === 'Space' && !e.repeat && e.target === document.body) { e.preventDefault(); startTalk(); } });
+document.addEventListener('keyup', (e) => { if (e.code === 'Space') stopTalk(); });
+
+// ───── buttons ─────
+$('sound').onclick = () => {
+  soundOn = !soundOn;
+  v.muted = !soundOn || talking;
+  v.play().catch(() => {});
+  renderSound();
+};
+$('bell').onclick = () => { try { dc.send('bell'); toast('🔔 بيرن...'); } catch (e) {} };
+$('torch').onclick = () => { try { dc.send(torchOn ? 'torch:0' : 'torch:1'); } catch (e) {} };
+$('snap').onclick = () => {
+  if (!v.videoWidth) return;
+  const c = document.createElement('canvas');
+  c.width = v.videoWidth;
+  c.height = v.videoHeight;
+  const g = c.getContext('2d');
+  g.drawImage(v, 0, 0);
+  const now = new Date();
+  const stamp = now.toLocaleString('en-GB', { hour12: false }) + '  ' + camName;
+  const fs = Math.max(14, Math.round(c.width / 32));
+  g.direction = 'ltr';
+  g.textAlign = 'left';
+  g.font = `bold ${fs}px sans-serif`;
+  g.fillStyle = 'rgba(0,0,0,.55)';
+  g.fillRect(fs * 0.4, fs * 0.4, g.measureText(stamp).width + fs, fs * 1.6);
+  g.fillStyle = '#fff';
+  g.fillText(stamp, fs * 0.9, fs * 1.55);
+  c.toBlob((b) => {
+    if (!b) return;
+    const a = document.createElement('a');
+    const p = (n) => String(n).padStart(2, '0');
+    a.download = `FlipGuard-${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}.jpg`;
+    a.href = URL.createObjectURL(b);
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+    toast('📸 الصورة اتحفظت');
+  }, 'image/jpeg', 0.9);
+};
+$('fs').onclick = () => {
+  const st = $('stage');
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if (st.requestFullscreen) st.requestFullscreen().catch(() => {});
+  else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
+};
+$('retry').onclick = () => connect();
+
+// ───── clock, screen wake, background ─────
+setInterval(() => { $('clock').textContent = new Date().toLocaleTimeString('en-GB', { hour12: false }); }, 1000);
+async function holdWake() {
+  try { if ('wakeLock' in navigator && !wakeLock) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
+}
+function releaseWake() {
+  try { if (wakeLock) wakeLock.release(); } catch (e) {}
+  wakeLock = null;
+}
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(hiddenTimer);
+  if (document.hidden) {
+    // Nobody is looking: stop after a minute so the camera phone saves battery.
+    hiddenTimer = setTimeout(() => {
+      if (pc) { cleanup(); show('error', 'وقفنا البث عشان الصفحة كانت مقفولة. دوس "اتصل تاني".', true); }
+    }, 60000);
+  } else if (pc && pc.connectionState === 'connected') {
+    wakeLock = null;
+    holdWake();
+  }
+});
+window.addEventListener('pagehide', () => cleanup());
+
+// ───── start ─────
+(async () => {
+  if (!topic || !keyB64) {
+    show('error', 'اللينك ناقص. افتحه كامل من تطبيق FlipGuard أو من زرار 📺 في تليجرام.', false);
+    return;
+  }
+  if (!window.isSecureContext || !window.crypto || !crypto.subtle || typeof CompressionStream === 'undefined' || !window.RTCPeerConnection) {
+    show('error', 'المتصفح ده قديم. افتح اللينك من Chrome أو Safari حديث.', false);
+    return;
+  }
+  try {
+    key = await crypto.subtle.importKey('raw', b64uDec(keyB64), 'AES-GCM', false, ['encrypt', 'decrypt']);
+  } catch (e) {
+    show('error', 'اللينك مش سليم. خد اللينك تاني من التطبيق.', false);
+    return;
+  }
+  connect();
+})();
+</script>
+</body>
+</html>

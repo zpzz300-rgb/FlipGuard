@@ -25,6 +25,9 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         fun statusText(): String
         fun setRemotePause(paused: Boolean)
         fun onArmedChanged(armed: Boolean)
+
+        /** The live-view link, or null when live view is off. */
+        fun liveLink(): String?
     }
 
     companion object {
@@ -36,6 +39,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         const val BTN_TORCH_OFF = "⚫ طفّي النور"
         const val BTN_ARM = "🛡️ شغّل الإنذار"
         const val BTN_DISARM = "😴 أنا موجود"
+        const val BTN_LIVE = "📺 بث مباشر"
 
         private fun api(token: String, method: String) = URL("https://api.telegram.org/bot$token/$method")
 
@@ -101,6 +105,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         fun keyboardJson(): String {
             val rows = JSONArray()
             fun row(vararg b: String) = rows.put(JSONArray().apply { b.forEach { put(JSONObject().put("text", it)) } })
+            row(BTN_LIVE)
             row(BTN_SNAP, BTN_SNAP_FLASH)
             row(BTN_BELL, BTN_STATUS)
             row(BTN_TORCH_ON, BTN_TORCH_OFF)
@@ -179,6 +184,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             t, "setMyCommands", mapOf(
                 "commands" to JSONArray().apply {
                     listOf(
+                        "live" to "بث مباشر بالصوت والصورة",
                         "snap" to "صورة دلوقتي",
                         "flash" to "صورة بالفلاش",
                         "bell" to "رن جرس في المكان",
@@ -251,6 +257,14 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         val cmd = text.substringBefore(' ').substringBefore('@').lowercase()
         val arg = text.substringAfter(' ', "").trim()
         when {
+            text == BTN_LIVE || cmd == "/live" || text == "بث" -> {
+                val link = handler.liveLink()
+                if (link == null) {
+                    send("📺 البث المباشر مقفول. شغّله من التطبيق: ⚙️ الإعدادات ← المشاهدة من موبايل تاني")
+                } else {
+                    send("📺 افتح اللينك ده عشان تشوف وتسمع المكان مباشر، وتتكلم معاهم:\n$link\n\n⚠️ متبعتش اللينك لحد: اللي معاه اللينك يقدر يتفرج.")
+                }
+            }
             text == BTN_SNAP || cmd == "/snap" || text == "صورة" -> doSnap(false)
             text == BTN_SNAP_FLASH || cmd == "/flash" -> doSnap(true)
             text == BTN_BELL || cmd == "/bell" || text == "جرس" -> {
@@ -332,6 +346,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         appendLine("🎛️ التحكم في كاميرا ${CctvPrefs.camLabel(ctx).ifBlank { "FlipGuard" }}")
         appendLine()
         appendLine("استخدم الزراير تحت، أو:")
+        appendLine("📺 /live بث مباشر بالصوت والصورة")
         appendLine("🎤 ابعت رسالة صوتية: هتتسمع بصوت عالي في المكان")
         appendLine("/say كلام: الموبايل يقوله بصوته")
         appendLine("/snap صورة • /flash صورة بالفلاش")

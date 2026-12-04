@@ -84,6 +84,17 @@ object CctvPrefs {
     private const val KEY_ARMED = "rc_armed"
     private const val KEY_TG_OFFSET = "rc_tg_offset"
 
+    // Live view from a web link (WebRTC, signalled through ntfy.sh, end-to-end encrypted)
+    private const val KEY_LIVE = "live_enabled"
+    private const val KEY_LIVE_AUDIO = "live_audio"
+    private const val KEY_LIVE_SAVER = "live_data_saver"
+    private const val KEY_LIVE_MAX_MIN = "live_max_min"
+    private const val KEY_LIVE_TOPIC = "live_topic"
+    private const val KEY_LIVE_KEY = "live_key"
+
+    /** The viewer page, served by GitHub Pages from docs/live in the repository. */
+    const val LIVE_VIEWER_URL = "https://zpzz300-rgb.github.io/FlipGuard/live/"
+
     /** How the user is told that recording is running. */
     const val INDICATOR_OVERLAY = "overlay"           // red dot over every app + notification
     const val INDICATOR_NOTIFICATION = "notification" // notification only
@@ -145,8 +156,43 @@ object CctvPrefs {
             "allowTalk" to p.getBoolean(KEY_ALLOW_TALK, true),
             "talkVolume" to p.getInt(KEY_TALK_VOLUME, 85),
             "allowFlash" to p.getBoolean(KEY_ALLOW_FLASH, true),
-            "alertsArmed" to p.getBoolean(KEY_ARMED, true)
+            "alertsArmed" to p.getBoolean(KEY_ARMED, true),
+            "liveEnabled" to p.getBoolean(KEY_LIVE, false),
+            "liveAudio" to p.getBoolean(KEY_LIVE_AUDIO, true),
+            "liveSaver" to p.getBoolean(KEY_LIVE_SAVER, false),
+            "liveMaxMin" to p.getInt(KEY_LIVE_MAX_MIN, 20)
         )
+    }
+
+    fun liveEnabled(ctx: Context) = prefs(ctx).getBoolean(KEY_LIVE, false)
+    fun liveAudio(ctx: Context) = prefs(ctx).getBoolean(KEY_LIVE_AUDIO, true)
+    fun liveSaver(ctx: Context) = prefs(ctx).getBoolean(KEY_LIVE_SAVER, false)
+    fun liveMaxMs(ctx: Context) = prefs(ctx).getInt(KEY_LIVE_MAX_MIN, 20).coerceIn(5, 120) * 60_000L
+
+    /** Random ntfy topic + AES key, created once. Both live only in the link's #hash. */
+    @Synchronized
+    fun liveSecrets(ctx: Context): Pair<String, String> {
+        val p = prefs(ctx)
+        var topic = p.getString(KEY_LIVE_TOPIC, null)
+        var key = p.getString(KEY_LIVE_KEY, null)
+        if (topic.isNullOrEmpty() || key.isNullOrEmpty()) {
+            topic = LiveCrypto.newTopic()
+            key = LiveCrypto.newKey()
+            p.edit().putString(KEY_LIVE_TOPIC, topic).putString(KEY_LIVE_KEY, key).apply()
+        }
+        return topic to key
+    }
+
+    /** Makes a new link: the old one (and anyone who had it) stops working. */
+    fun resetLiveSecrets(ctx: Context) {
+        prefs(ctx).edit().remove(KEY_LIVE_TOPIC).remove(KEY_LIVE_KEY).apply()
+        liveSecrets(ctx)
+    }
+
+    fun liveUrl(ctx: Context): String {
+        val (topic, key) = liveSecrets(ctx)
+        val name = java.net.URLEncoder.encode(camLabel(ctx).ifBlank { "FlipGuard" }, "UTF-8").replace("+", "%20")
+        return "$LIVE_VIEWER_URL#t=$topic&k=$key&n=$name"
     }
 
     fun tgToken(ctx: Context) = (prefs(ctx).getString(KEY_TG_TOKEN, "") ?: "").trim()
@@ -201,6 +247,10 @@ object CctvPrefs {
         (map["talkVolume"] as? Number)?.let { ed.putInt(KEY_TALK_VOLUME, it.toInt()) }
         (map["allowFlash"] as? Boolean)?.let { ed.putBoolean(KEY_ALLOW_FLASH, it) }
         (map["alertsArmed"] as? Boolean)?.let { ed.putBoolean(KEY_ARMED, it) }
+        (map["liveEnabled"] as? Boolean)?.let { ed.putBoolean(KEY_LIVE, it) }
+        (map["liveAudio"] as? Boolean)?.let { ed.putBoolean(KEY_LIVE_AUDIO, it) }
+        (map["liveSaver"] as? Boolean)?.let { ed.putBoolean(KEY_LIVE_SAVER, it) }
+        (map["liveMaxMin"] as? Number)?.let { ed.putInt(KEY_LIVE_MAX_MIN, it.toInt()) }
         ed.apply()
     }
 

@@ -31,6 +31,9 @@ android {
     packaging {
         jniLibs {
             excludes += listOf("lib/x86_64/**", "lib/x86/**")
+            // Store native libraries compressed: a much smaller download (WebRTC + ML Kit),
+            // extracted once at install time.
+            useLegacyPackaging = true
         }
     }
 
@@ -74,4 +77,6 @@ dependencies {
     implementation("dev.rikka.shizuku:provider:$shizukuVersion")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.google.mlkit:object-detection:17.0.2")
+    // Live view: WebRTC (prebuilt libwebrtc). Loaded only when a viewer connects.
+    implementation("io.getstream:stream-webrtc-android:1.3.10")
 }

@@ -31,8 +31,9 @@ object ShopSpeaker {
 
     private fun am(ctx: Context) = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
+    /** Raises the media volume to the "talk volume" until the matching [endLoud]. Nests. */
     @Synchronized
-    private fun beginLoud(ctx: Context) {
+    fun beginLoud(ctx: Context) {
         val a = am(ctx)
         if (activeJobs == 0) {
             savedVolume = a.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -47,7 +48,7 @@ object ShopSpeaker {
     }
 
     @Synchronized
-    private fun endLoud(ctx: Context) {
+    fun endLoud(ctx: Context) {
         activeJobs = (activeJobs - 1).coerceAtLeast(0)
         if (activeJobs == 0 && savedVolume >= 0) {
             try {
@@ -92,6 +93,48 @@ object ShopSpeaker {
             } finally {
                 endLoud(app)
                 onDone?.let { main.post(it) }
+            }
+        }.start()
+    }
+
+    /** A short two-note "beep-beep" (~0.3 s) so people look up before the owner starts talking. */
+    fun blip(ctx: Context) {
+        val app = ctx.applicationContext
+        Thread {
+            val rate = 22050
+            val one = (rate * 0.12).toInt()
+            val gap = (rate * 0.05).toInt()
+            val pcm = ShortArray(one * 2 + gap)
+            for (n in 0 until 2) {
+                val freq = if (n == 0) 880.0 else 1175.0
+                val off = n * (one + gap)
+                for (i in 0 until one) {
+                    val env = if (i < 200) i / 200.0 else exp(-3.0 * i / one)
+                    pcm[off + i] = (sin(2 * PI * freq * i / rate) * env * 0.6 * Short.MAX_VALUE).toInt().toShort()
+                }
+            }
+            beginLoud(app)
+            try {
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(mediaAttrs)
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(rate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(pcm.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+                track.write(pcm, 0, pcm.size)
+                track.play()
+                Thread.sleep(pcm.size * 1000L / rate + 80)
+                track.stop()
+                track.release()
+            } catch (_: Exception) {
+            } finally {
+                endLoud(app)
             }
         }.start()
     }

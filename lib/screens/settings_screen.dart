@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import '../services/hub_bridge.dart';
 import 'protection_screen.dart';
@@ -39,16 +41,31 @@ class SNode {
 
   factory SNode.group(String title, IconData icon, List<SNode> children, {String? sub}) =>
       SNode._(title, SKind.group, icon: icon, children: children, sub: sub);
-  factory SNode.toggle(String title, String key, bool def,
-          {String? sub, SStore store = SStore.cctv, bool Function(SettingsModel)? visible}) =>
-      SNode._(title, SKind.toggle, key: key, def: def, sub: sub, store: store, visible: visible);
-  factory SNode.choice(String title, String key, dynamic def, List<(dynamic, String)> options,
-          {String? sub, bool Function(SettingsModel)? visible}) =>
-      SNode._(title, SKind.choice, key: key, def: def, options: options, sub: sub, visible: visible);
-  factory SNode.text(String title, String key, {String? sub}) => SNode._(title, SKind.text, key: key, def: '', sub: sub);
-  factory SNode.action(String title, IconData icon, Future<void> Function(BuildContext, SettingsModel) onTap,
-          {String? sub, bool Function(SettingsModel)? visible}) =>
-      SNode._(title, SKind.action, icon: icon, onTap: onTap, sub: sub, visible: visible);
+  factory SNode.toggle(
+    String title,
+    String key,
+    bool def, {
+    String? sub,
+    SStore store = SStore.cctv,
+    bool Function(SettingsModel)? visible,
+  }) => SNode._(title, SKind.toggle, key: key, def: def, sub: sub, store: store, visible: visible);
+  factory SNode.choice(
+    String title,
+    String key,
+    dynamic def,
+    List<(dynamic, String)> options, {
+    String? sub,
+    bool Function(SettingsModel)? visible,
+  }) => SNode._(title, SKind.choice, key: key, def: def, options: options, sub: sub, visible: visible);
+  factory SNode.text(String title, String key, {String? sub}) =>
+      SNode._(title, SKind.text, key: key, def: '', sub: sub);
+  factory SNode.action(
+    String title,
+    IconData icon,
+    Future<void> Function(BuildContext, SettingsModel) onTap, {
+    String? sub,
+    bool Function(SettingsModel)? visible,
+  }) => SNode._(title, SKind.action, icon: icon, onTap: onTap, sub: sub, visible: visible);
   factory SNode.info(String title, {String? sub}) => SNode._(title, SKind.info, sub: sub);
   factory SNode.custom(String title, Widget Function(BuildContext, SettingsModel) builder) =>
       SNode._(title, SKind.custom, builder: builder);
@@ -80,7 +97,11 @@ class SettingsModel extends ChangeNotifier {
   }
 
   dynamic get(SNode n) {
-    final src = switch (n.store) { SStore.cctv => cctv, SStore.drive => drive, SStore.update => update };
+    final src = switch (n.store) {
+      SStore.cctv => cctv,
+      SStore.drive => drive,
+      SStore.update => update,
+    };
     return src[n.key] ?? n.def;
   }
 
@@ -115,106 +136,196 @@ void _snack(BuildContext context, String text) {
 }
 
 List<SNode> buildSettingsTree() => [
-      SNode.group('المراقبة والتسجيل', Icons.videocam, sub: 'الكاميرا، الجودة، الحركة، المساحة', [
-        SNode.choice('الكاميرا', 'lensKey', 'back_main', [('back_main', 'الخلفية'), ('front', 'الأمامية')]),
-        SNode.choice('الجودة', 'quality', 'HD', [('SD', '480p أوفر'), ('HD', '720p موصى بيه'), ('FHD', '1080p')]),
-        SNode.choice('عدد الصور في الثانية', 'fps', 15, [(15, '15 أوفر وأبرد'), (30, '30 أنعم')]),
-        SNode.choice('طول كل مقطع', 'chunkMinutes', 30, [(5, '5 دقايق'), (10, '10'), (15, '15'), (30, '30 دقيقة')]),
-        SNode.toggle('سجّل لما يحصل حركة بس', 'motionOnly', false,
-            sub: 'يوفّر مساحة وبطارية. لو مقفول بيسجل طول الوقت'),
-        SNode.group('المساحة والمسح الدائري', Icons.sd_storage, [
-          SNode.choice('أقصى مساحة للتسجيلات', 'maxGb', 350.0,
-              [(50.0, '50 GB'), (100.0, '100 GB'), (200.0, '200 GB'), (350.0, '350 GB')],
-              sub: 'لما توصل للحد ده، الأقدم بيتمسح لوحده'),
-        ]),
-        SNode.info('مواعيد التشغيل', sub: 'الجداول اليومية موجودة في تبويب "مراقبة" تحت.'),
+  SNode.group('المراقبة والتسجيل', Icons.videocam, sub: 'الكاميرا، الجودة، الحركة، المساحة', [
+    SNode.choice('الكاميرا', 'lensKey', 'back_main', [('back_main', 'الخلفية'), ('front', 'الأمامية')]),
+    SNode.choice('الجودة', 'quality', 'HD', [('SD', '480p أوفر'), ('HD', '720p موصى بيه'), ('FHD', '1080p')]),
+    SNode.choice('عدد الصور في الثانية', 'fps', 15, [(15, '15 أوفر وأبرد'), (30, '30 أنعم')]),
+    SNode.choice('طول كل مقطع', 'chunkMinutes', 30, [(5, '5 دقايق'), (10, '10'), (15, '15'), (30, '30 دقيقة')]),
+    SNode.toggle('سجّل لما يحصل حركة بس', 'motionOnly', false, sub: 'يوفّر مساحة وبطارية. لو مقفول بيسجل طول الوقت'),
+    SNode.group('المساحة والمسح الدائري', Icons.sd_storage, [
+      SNode.choice('أقصى مساحة للتسجيلات', 'maxGb', 350.0, [
+        (50.0, '50 GB'),
+        (100.0, '100 GB'),
+        (200.0, '200 GB'),
+        (350.0, '350 GB'),
+      ], sub: 'لما توصل للحد ده، الأقدم بيتمسح لوحده'),
+    ]),
+    SNode.info('مواعيد التشغيل', sub: 'الجداول اليومية موجودة في تبويب "مراقبة" تحت.'),
+  ]),
+  SNode.group('الوقت ومؤشر التسجيل', Icons.schedule, sub: 'التاريخ على الفيديو، النقطة الحمرا', [
+    SNode.toggle('اطبع التاريخ والوقت على الفيديو', 'stampEnabled', true, sub: 'على الفيديو والصور اللي بتتبعت'),
+    SNode.text('اسم الكاميرا', 'camLabel', sub: 'بيظهر جنب الوقت وفي رسائل تليجرام، مثلاً: المحل - المدخل'),
+    SNode.choice('إظهار إن الموبايل بيسجل', 'indicatorMode', 'overlay', [
+      ('overlay', 'نقطة حمرا'),
+      ('notification', 'إشعار بس'),
+      ('hidden', 'سرّي'),
+    ]),
+  ]),
+  SNode.group('التحكم من بعيد والإنذارات', Icons.send_to_mobile, sub: 'تليجرام: صورة، جرس، تتكلم في المكان', [
+    SNode.custom('ربط تليجرام', (c, m) => _TelegramSetup(model: m)),
+    SNode.toggle(
+      'التحكم من تليجرام',
+      'remoteEnabled',
+      true,
+      sub: 'الأوامر بتشتغل طول ما المراقبة شغالة',
+      visible: (m) => m.telegramReady,
+    ),
+    SNode.group('إنذار الحركة', Icons.notifications_active, [
+      SNode.toggle('ابعتلي صورة لما يحصل حركة', 'motionAlert', true),
+      SNode.toggle(
+        'الإنذار شغّال دلوقتي',
+        'alertsArmed',
+        true,
+        sub: 'اقفله وإنت موجود في المكان. من تليجرام: "أنا موجود" و"شغّل الإنذار"',
+      ),
+      SNode.choice('أقل وقت بين إنذارين', 'alertCooldownSec', 120, [
+        (60, 'دقيقة'),
+        (120, 'دقيقتين'),
+        (300, '5 دقايق'),
+        (600, '10 دقايق'),
       ]),
-      SNode.group('الوقت ومؤشر التسجيل', Icons.schedule, sub: 'التاريخ على الفيديو، النقطة الحمرا', [
-        SNode.toggle('اطبع التاريخ والوقت على الفيديو', 'stampEnabled', true, sub: 'على الفيديو والصور اللي بتتبعت'),
-        SNode.text('اسم الكاميرا', 'camLabel', sub: 'بيظهر جنب الوقت وفي رسائل تليجرام، مثلاً: المحل - المدخل'),
-        SNode.choice('إظهار إن الموبايل بيسجل', 'indicatorMode', 'overlay',
-            [('overlay', 'نقطة حمرا'), ('notification', 'إشعار بس'), ('hidden', 'سرّي')]),
-      ]),
-      SNode.group('التحكم من بعيد والإنذارات', Icons.send_to_mobile, sub: 'تليجرام: صورة، جرس، تتكلم في المكان', [
-        SNode.custom('ربط تليجرام', (c, m) => _TelegramSetup(model: m)),
-        SNode.toggle('التحكم من تليجرام', 'remoteEnabled', true,
-            sub: 'الأوامر بتشتغل طول ما المراقبة شغالة', visible: (m) => m.telegramReady),
-        SNode.group('إنذار الحركة', Icons.notifications_active, [
-          SNode.toggle('ابعتلي صورة لما يحصل حركة', 'motionAlert', true),
-          SNode.toggle('الإنذار شغّال دلوقتي', 'alertsArmed', true,
-              sub: 'اقفله وإنت موجود في المكان. من تليجرام: "أنا موجود" و"شغّل الإنذار"'),
-          SNode.choice('أقل وقت بين إنذارين', 'alertCooldownSec', 120,
-              [(60, 'دقيقة'), (120, 'دقيقتين'), (300, '5 دقايق'), (600, '10 دقايق')]),
-          SNode.toggle('بلّغني لو الشاحن اتشال أو اتوصل', 'alertPower', true),
-        ]),
-        SNode.group('الصوت في المكان', Icons.campaign, [
-          SNode.toggle('اسمح بالكلام والجرس من بعيد', 'allowTalk', true,
-              sub: 'الرسالة الصوتية اللي تبعتها للبوت بتتسمع بصوت عالي في المكان'),
-          SNode.choice('علوّ الصوت', 'talkVolume', 85, [(50, '50%'), (70, '70%'), (85, '85%'), (100, '100%')]),
-          SNode.action('جرّب الجرس هنا', Icons.notifications, (c, m) => m.bridge.speakerTest('bell')),
-          SNode.action('جرّب الكلام هنا', Icons.record_voice_over,
-              (c, m) => m.bridge.speakerTest('say', text: 'أهلاً بيك، المكان ده مراقب بالكاميرات')),
-        ]),
-        SNode.toggle('اسمح بالفلاش من بعيد', 'allowFlash', true),
-        SNode.info('الأوامر في تليجرام',
-            sub: 'الزراير بتظهر تحت في المحادثة. وكمان:\n'
-                '🎤 رسالة صوتية ← تتسمع في المكان\n'
-                '/say كلام ← الموبايل يقوله\n'
-                '/snap صورة • /flash صورة بالفلاش • /bell جرس\n'
-                '/status الحالة • /light_on و /light_off النور\n'
-                '/pause و /resume التسجيل • /arm و /disarm الإنذار'),
-      ]),
-      SNode.group('البطارية والجهاز', Icons.shield, sub: 'التعتيم، الحرارة، البطارية الضعيفة', [
-        SNode.action('شاشة الحماية الكاملة', Icons.health_and_safety, (c, m) async {
-          await Navigator.of(c).push(MaterialPageRoute(builder: (_) => const ProtectionScreen()));
-          await m.load();
-        }, sub: 'الحالة دلوقتي + زرار أقصى حماية + نصايح التركيب'),
-        SNode.choice('تعتيم الشاشة لو محدش لمسها', 'autoDimMin', 2,
-            [(1, 'دقيقة'), (2, 'دقيقتين'), (5, '5 دقايق'), (0, 'مقفول')]),
-        SNode.toggle('بعد التعتيم اطفي الشاشة خالص', 'screenOffAfterDim', true, sub: 'التسجيل بيكمّل في الخلفية'),
-        SNode.toggle('تبريد تلقائي', 'thermalGuard', true, sub: 'وقفة قصيرة لما يسخن وبيرجع لوحده'),
-        SNode.choice('درجة التبريد', 'thermalLimit', 43, [(40, '40°C'), (42, '42°C'), (43, '43°C'), (45, '45°C')],
-            visible: (m) => m.cctv['thermalGuard'] != false),
-        SNode.toggle('وقفة لو البطارية قليلة ومش على الشاحن', 'lowBatteryStop', true),
-        SNode.choice('حد البطارية', 'lowBatteryPct', 15, [(10, '10%'), (15, '15%'), (20, '20%'), (30, '30%')],
-            visible: (m) => m.cctv['lowBatteryStop'] != false),
-      ]),
-      SNode.group('النسخ على Google Drive', Icons.cloud_upload, sub: 'نسخة من التسجيلات برّه الموبايل', [
-        SNode.action('اربط حساب جوجل', Icons.login, (c, m) async {
-          final res = await m.bridge.driveConnect();
-          if (!c.mounted) return;
-          if (res['ok'] != true) _snack(c, 'تعذر الربط: ${res['error'] ?? ''}');
-          await m.load();
-        }, visible: (m) => m.drive['connected'] != true),
-        SNode.toggle('الرفع شغال', 'enabled', false, store: SStore.drive, visible: (m) => m.drive['connected'] == true),
-        SNode.toggle('على الواي فاي بس', 'wifiOnly', true,
-            store: SStore.drive, sub: 'عشان ما يصرفش الباقة', visible: (m) => m.drive['connected'] == true),
-        SNode.toggle('وهو بيشحن بس', 'chargingOnly', false,
-            store: SStore.drive, sub: 'أوفر للبطارية والحرارة', visible: (m) => m.drive['connected'] == true),
-        SNode.toggle('فيديوهات الكاميرا العادية كمان', 'includeCamera', true,
-            store: SStore.drive, visible: (m) => m.drive['connected'] == true),
-        SNode.toggle('امسح من الموبايل بعد الرفع', 'deleteAfter', false,
-            store: SStore.drive, visible: (m) => m.drive['connected'] == true),
-        SNode.action('ارفع دلوقتي', Icons.sync, (c, m) async {
-          await m.bridge.driveUploadNow();
-          if (c.mounted) _snack(c, 'بدأ الرفع في الخلفية');
-        }, visible: (m) => m.drive['connected'] == true && m.drive['enabled'] == true),
-        SNode.action('فصل الحساب', Icons.logout, (c, m) async {
-          m.drive = await m.bridge.driveDisconnect();
-          m.changed();
-        }, visible: (m) => m.drive['connected'] == true),
-      ]),
-      SNode.group('المشاهدة من موبايل تاني', Icons.devices, sub: 'من تليجرام، أو من المتصفح على نفس الواي فاي', [
-        SNode.info('من أي مكان: تليجرام',
-            sub: 'بعد ما تربط تليجرام، تقدر تاخد صورة، وتتكلم، وترن الجرس من أي مكان في الدنيا.\n'
-                'البث المباشر بالفيديو والصوت من لينك على الويب: جاي في النسخة الجاية.'),
-        SNode.custom('سيرفر الواي فاي', (c, m) => _WifiServerTile(model: m)),
-      ]),
-      SNode.group('التحديثات', Icons.system_update, sub: 'التحديث التلقائي ورقم النسخة', [
-        SNode.toggle('نزّل التحديثات لوحده في الخلفية', 'autoUpdate', true, store: SStore.update),
-        SNode.info('النسخة الحالية', sub: 'تظهر هنا بعد التحميل'),
-      ]),
-    ];
+      SNode.toggle('بلّغني لو الشاحن اتشال أو اتوصل', 'alertPower', true),
+    ]),
+    SNode.group('الصوت في المكان', Icons.campaign, [
+      SNode.toggle(
+        'اسمح بالكلام والجرس من بعيد',
+        'allowTalk',
+        true,
+        sub: 'الرسالة الصوتية اللي تبعتها للبوت بتتسمع بصوت عالي في المكان',
+      ),
+      SNode.choice('علوّ الصوت', 'talkVolume', 85, [(50, '50%'), (70, '70%'), (85, '85%'), (100, '100%')]),
+      SNode.action('جرّب الجرس هنا', Icons.notifications, (c, m) => m.bridge.speakerTest('bell')),
+      SNode.action(
+        'جرّب الكلام هنا',
+        Icons.record_voice_over,
+        (c, m) => m.bridge.speakerTest('say', text: 'أهلاً بيك، المكان ده مراقب بالكاميرات'),
+      ),
+    ]),
+    SNode.toggle('اسمح بالفلاش من بعيد', 'allowFlash', true),
+    SNode.info(
+      'الأوامر في تليجرام',
+      sub:
+          'الزراير بتظهر تحت في المحادثة. وكمان:\n'
+          '📺 /live ← لينك البث المباشر (لو مفعّل)\n'
+          '🎤 رسالة صوتية ← تتسمع في المكان\n'
+          '/say كلام ← الموبايل يقوله\n'
+          '/snap صورة • /flash صورة بالفلاش • /bell جرس\n'
+          '/status الحالة • /light_on و /light_off النور\n'
+          '/pause و /resume التسجيل • /arm و /disarm الإنذار',
+    ),
+  ]),
+  SNode.group('البطارية والجهاز', Icons.shield, sub: 'التعتيم، الحرارة، البطارية الضعيفة', [
+    SNode.action('شاشة الحماية الكاملة', Icons.health_and_safety, (c, m) async {
+      await Navigator.of(c).push(MaterialPageRoute(builder: (_) => const ProtectionScreen()));
+      await m.load();
+    }, sub: 'الحالة دلوقتي + زرار أقصى حماية + نصايح التركيب'),
+    SNode.choice('تعتيم الشاشة لو محدش لمسها', 'autoDimMin', 2, [
+      (1, 'دقيقة'),
+      (2, 'دقيقتين'),
+      (5, '5 دقايق'),
+      (0, 'مقفول'),
+    ]),
+    SNode.toggle('بعد التعتيم اطفي الشاشة خالص', 'screenOffAfterDim', true, sub: 'التسجيل بيكمّل في الخلفية'),
+    SNode.toggle('تبريد تلقائي', 'thermalGuard', true, sub: 'وقفة قصيرة لما يسخن وبيرجع لوحده'),
+    SNode.choice('درجة التبريد', 'thermalLimit', 43, [
+      (40, '40°C'),
+      (42, '42°C'),
+      (43, '43°C'),
+      (45, '45°C'),
+    ], visible: (m) => m.cctv['thermalGuard'] != false),
+    SNode.toggle('وقفة لو البطارية قليلة ومش على الشاحن', 'lowBatteryStop', true),
+    SNode.choice('حد البطارية', 'lowBatteryPct', 15, [
+      (10, '10%'),
+      (15, '15%'),
+      (20, '20%'),
+      (30, '30%'),
+    ], visible: (m) => m.cctv['lowBatteryStop'] != false),
+  ]),
+  SNode.group('النسخ على Google Drive', Icons.cloud_upload, sub: 'نسخة من التسجيلات برّه الموبايل', [
+    SNode.action('اربط حساب جوجل', Icons.login, (c, m) async {
+      final res = await m.bridge.driveConnect();
+      if (!c.mounted) return;
+      if (res['ok'] != true) _snack(c, 'تعذر الربط: ${res['error'] ?? ''}');
+      await m.load();
+    }, visible: (m) => m.drive['connected'] != true),
+    SNode.toggle('الرفع شغال', 'enabled', false, store: SStore.drive, visible: (m) => m.drive['connected'] == true),
+    SNode.toggle(
+      'على الواي فاي بس',
+      'wifiOnly',
+      true,
+      store: SStore.drive,
+      sub: 'عشان ما يصرفش الباقة',
+      visible: (m) => m.drive['connected'] == true,
+    ),
+    SNode.toggle(
+      'وهو بيشحن بس',
+      'chargingOnly',
+      false,
+      store: SStore.drive,
+      sub: 'أوفر للبطارية والحرارة',
+      visible: (m) => m.drive['connected'] == true,
+    ),
+    SNode.toggle(
+      'فيديوهات الكاميرا العادية كمان',
+      'includeCamera',
+      true,
+      store: SStore.drive,
+      visible: (m) => m.drive['connected'] == true,
+    ),
+    SNode.toggle(
+      'امسح من الموبايل بعد الرفع',
+      'deleteAfter',
+      false,
+      store: SStore.drive,
+      visible: (m) => m.drive['connected'] == true,
+    ),
+    SNode.action('ارفع دلوقتي', Icons.sync, (c, m) async {
+      await m.bridge.driveUploadNow();
+      if (c.mounted) _snack(c, 'بدأ الرفع في الخلفية');
+    }, visible: (m) => m.drive['connected'] == true && m.drive['enabled'] == true),
+    SNode.action('فصل الحساب', Icons.logout, (c, m) async {
+      m.drive = await m.bridge.driveDisconnect();
+      m.changed();
+    }, visible: (m) => m.drive['connected'] == true),
+  ]),
+  SNode.group('المشاهدة من موبايل تاني', Icons.devices, sub: 'بث مباشر بالصوت والصورة من لينك، من أي مكان', [
+    SNode.toggle(
+      'البث المباشر من لينك',
+      'liveEnabled',
+      false,
+      sub: 'تفتح اللينك من أي موبايل أو كمبيوتر: تشوف وتسمع المكان، وتدوس وتتكلم معاهم',
+    ),
+    SNode.custom('لينك البث', (c, m) => _LiveLinkCard(model: m)),
+    SNode.group('إعدادات البث', Icons.tune, [
+      SNode.toggle(
+        'اسمع صوت المكان',
+        'liveAudio',
+        true,
+        sub: 'مايك الموبايل يتبعت في البث. على بعض الموبايلات صوت التسجيل نفسه بيتكتم وإنت بتسمع',
+      ),
+      SNode.toggle('توفير الباقة', 'liveSaver', false, sub: 'صورة أصغر وأبطأ: مناسب لو النت ضعيف أو الباقة محدودة'),
+      SNode.choice('البث يقفل لوحده بعد', 'liveMaxMin', 20, [
+        (10, '10 دقايق'),
+        (20, '20 دقيقة'),
+        (30, '30 دقيقة'),
+        (60, 'ساعة'),
+      ], sub: 'عشان البطارية والحرارة. تقدر تتصل تاني على طول'),
+    ]),
+    SNode.info(
+      'إزاي بيشتغل وهل هو آمن؟',
+      sub:
+          'الفيديو بيروح من موبايل المحل لموبايلك على طول ومتشفّر، من غير سيرفر بتاعنا.\n'
+          'اللينك فيه مفتاح سرّي: اللي معاه اللينك بس يقدر يتفرج، فمتبعتهوش لحد.\n'
+          'كل ما حد يفتح البث بيوصلك تنبيه على تليجرام، ولو اللينك وصل لحد غلط دوس "غيّر اللينك".\n'
+          'شغال طول ما المراقبة شغالة. اللينك كمان بيوصلك من زرار 📺 في تليجرام.',
+    ),
+    SNode.custom('سيرفر الواي فاي', (c, m) => _WifiServerTile(model: m)),
+  ]),
+  SNode.group('التحديثات', Icons.system_update, sub: 'التحديث التلقائي ورقم النسخة', [
+    SNode.toggle('نزّل التحديثات لوحده في الخلفية', 'autoUpdate', true, store: SStore.update),
+    SNode.info('النسخة الحالية', sub: 'تظهر هنا بعد التحميل'),
+  ]),
+];
 
 /// Root of the tree: search + the main sections.
 class SettingsScreen extends StatefulWidget {
@@ -243,9 +354,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// Every leaf with its path, for search.
   List<(List<String>, SNode)> _leaves(List<SNode> nodes, List<String> path) => [
-        for (final n in nodes)
-          if (n.kind == SKind.group) ..._leaves(n.children, [...path, n.title]) else (path, n),
-      ];
+    for (final n in nodes)
+      if (n.kind == SKind.group) ..._leaves(n.children, [...path, n.title]) else (path, n),
+  ];
 
   @override
   Widget build(BuildContext context) {
@@ -261,10 +372,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             final results = q.isEmpty
                 ? const <(List<String>, SNode)>[]
                 : _leaves(tree, [])
-                    .where((e) =>
-                        e.$2.kind != SKind.custom &&
-                        (e.$2.title.contains(q) || (e.$2.sub ?? '').contains(q) || e.$1.any((p) => p.contains(q))))
-                    .toList();
+                      .where(
+                        (e) =>
+                            e.$2.kind != SKind.custom &&
+                            (e.$2.title.contains(q) || (e.$2.sub ?? '').contains(q) || e.$1.any((p) => p.contains(q))),
+                      )
+                      .toList();
             return ListView(
               padding: const EdgeInsets.fromLTRB(10, 4, 10, 20),
               children: [
@@ -319,20 +432,27 @@ class _StatusStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = model.cctv;
     Widget chip(String t, bool on) => Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            color: on ? Colors.teal.withValues(alpha: 0.25) : Colors.white10,
-            borderRadius: BorderRadius.circular(20),
-          ),
-          child: Text('${on ? '✓' : '✗'} $t', style: TextStyle(fontSize: 11, color: on ? Colors.tealAccent : Colors.white54)),
-        );
-    return Wrap(spacing: 6, runSpacing: 6, children: [
-      chip('تليجرام', model.telegramReady),
-      chip('إنذار الحركة', c['motionAlert'] != false && c['alertsArmed'] != false && model.telegramReady),
-      chip('التاريخ على الفيديو', c['stampEnabled'] != false),
-      chip('تبريد تلقائي', c['thermalGuard'] != false),
-      chip('Google Drive', model.drive['enabled'] == true),
-    ]);
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: on ? Colors.teal.withValues(alpha: 0.25) : Colors.white10,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        '${on ? '✓' : '✗'} $t',
+        style: TextStyle(fontSize: 11, color: on ? Colors.tealAccent : Colors.white54),
+      ),
+    );
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        chip('تليجرام', model.telegramReady),
+        chip('إنذار الحركة', c['motionAlert'] != false && c['alertsArmed'] != false && model.telegramReady),
+        chip('التاريخ على الفيديو', c['stampEnabled'] != false),
+        chip('تبريد تلقائي', c['thermalGuard'] != false),
+        chip('Google Drive', model.drive['enabled'] == true),
+      ],
+    );
   }
 }
 
@@ -398,7 +518,9 @@ class SettingTile extends StatelessWidget {
             subtitle: Text(n.sub ?? '$count إعداد', style: subStyle),
             trailing: const Icon(Icons.chevron_left),
             onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => SettingsPage(node: n, model: model, path: path)),
+              MaterialPageRoute(
+                builder: (_) => SettingsPage(node: n, model: model, path: path),
+              ),
             ),
           ),
         );
@@ -425,14 +547,18 @@ class SettingTile extends StatelessWidget {
                 Text(n.title, style: const TextStyle(fontSize: 13)),
                 if (n.sub != null) Text(n.sub!, style: subStyle),
                 const SizedBox(height: 6),
-                Wrap(spacing: 6, runSpacing: 6, children: [
-                  for (final o in n.options)
-                    ChoiceChip(
-                      label: Text(o.$2, style: const TextStyle(fontSize: 12)),
-                      selected: '$cur' == '${o.$1}',
-                      onSelected: (_) => model.set(n, o.$1),
-                    ),
-                ]),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final o in n.options)
+                      ChoiceChip(
+                        label: Text(o.$2, style: const TextStyle(fontSize: 12)),
+                        selected: '$cur' == '${o.$1}',
+                        onSelected: (_) => model.set(n, o.$1),
+                      ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -462,14 +588,25 @@ class SettingTile extends StatelessWidget {
           margin: const EdgeInsets.only(bottom: 6),
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(12)),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              const Icon(Icons.info_outline, size: 16, color: Colors.white54),
-              const SizedBox(width: 6),
-              Expanded(child: Text(n.title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold))),
-            ]),
-            if (sub != null) Padding(padding: const EdgeInsets.only(top: 4), child: Text(sub, style: subStyle)),
-          ]),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.info_outline, size: 16, color: Colors.white54),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(n.title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                  ),
+                ],
+              ),
+              if (sub != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(sub, style: subStyle),
+                ),
+            ],
+          ),
         );
       case SKind.custom:
         return Padding(padding: const EdgeInsets.only(bottom: 6), child: n.builder!(context, model));
@@ -503,24 +640,26 @@ class _TextSettingState extends State<_TextSetting> {
 
   @override
   Widget build(BuildContext context) {
-    return Row(children: [
-      Expanded(
-        child: TextField(
-          controller: ctrl,
-          maxLength: 40,
-          style: const TextStyle(fontSize: 13),
-          decoration: InputDecoration(
-            labelText: widget.node.title,
-            helperText: widget.node.sub,
-            helperMaxLines: 2,
-            counterText: '',
-            isDense: true,
+    return Row(
+      children: [
+        Expanded(
+          child: TextField(
+            controller: ctrl,
+            maxLength: 40,
+            style: const TextStyle(fontSize: 13),
+            decoration: InputDecoration(
+              labelText: widget.node.title,
+              helperText: widget.node.sub,
+              helperMaxLines: 2,
+              counterText: '',
+              isDense: true,
+            ),
+            onSubmitted: (_) => _save(),
           ),
-          onSubmitted: (_) => _save(),
         ),
-      ),
-      IconButton(icon: const Icon(Icons.check), onPressed: _save),
-    ]);
+        IconButton(icon: const Icon(Icons.check), onPressed: _save),
+      ],
+    );
   }
 }
 
@@ -584,15 +723,22 @@ class _TelegramSetupState extends State<_TelegramSetup> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(children: [
-              Icon(ready ? Icons.check_circle : Icons.telegram, color: ready ? Colors.tealAccent : Colors.lightBlueAccent),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(ready ? 'تليجرام مربوط' : 'اربط تليجرام في دقيقتين',
-                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-              ),
-              if (ready) TextButton(onPressed: () => setState(() => editing = true), child: const Text('تغيير')),
-            ]),
+            Row(
+              children: [
+                Icon(
+                  ready ? Icons.check_circle : Icons.telegram,
+                  color: ready ? Colors.tealAccent : Colors.lightBlueAccent,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    ready ? 'تليجرام مربوط' : 'اربط تليجرام في دقيقتين',
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                if (ready) TextButton(onPressed: () => setState(() => editing = true), child: const Text('تغيير')),
+              ],
+            ),
             if (ready) ...[
               const SizedBox(height: 6),
               Text('رقم المحادثة: ${widget.model.cctv['tgChatId']}', style: small),
@@ -650,8 +796,159 @@ class _TelegramSetupState extends State<_TelegramSetup> {
             if (msg != null)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
-                child: Text(msg!, style: TextStyle(fontSize: 12, color: msg!.startsWith('✓') ? Colors.tealAccent : Colors.amber)),
+                child: Text(
+                  msg!,
+                  style: TextStyle(fontSize: 12, color: msg!.startsWith('✓') ? Colors.tealAccent : Colors.amber),
+                ),
               ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The live-view link: QR to scan from the other phone, share, test, or replace it.
+class _LiveLinkCard extends StatefulWidget {
+  final SettingsModel model;
+  const _LiveLinkCard({required this.model});
+
+  @override
+  State<_LiveLinkCard> createState() => _LiveLinkCardState();
+}
+
+class _LiveLinkCardState extends State<_LiveLinkCard> {
+  String? url;
+  Uint8List? qr;
+  bool running = false;
+  bool loading = false;
+
+  bool get enabled => widget.model.cctv['liveEnabled'] == true;
+
+  @override
+  void initState() {
+    super.initState();
+    if (enabled) _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _LiveLinkCard old) {
+    super.didUpdateWidget(old);
+    if (enabled && url == null && !loading) _load();
+  }
+
+  Future<void> _load() async {
+    loading = true;
+    try {
+      final info = await widget.model.bridge.liveInfo();
+      final u = info['url'] as String?;
+      final png = u == null ? null : await widget.model.bridge.qrPng(u);
+      if (!mounted) return;
+      setState(() {
+        url = u;
+        qr = png;
+        running = info['running'] == true;
+      });
+    } catch (_) {
+    } finally {
+      loading = false;
+    }
+  }
+
+  Future<void> _reset() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('تغيير لينك البث؟'),
+        content: const Text('اللينك القديم هيبطل يشتغل عند أي حد معاه، ولازم تفتح اللينك الجديد.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('لأ')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('غيّره')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await widget.model.bridge.liveReset();
+    setState(() {
+      url = null;
+      qr = null;
+    });
+    await _load();
+    if (mounted) _snack(context, 'اتعمل لينك جديد');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!enabled) return const SizedBox.shrink();
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'امسح الكود من الموبايل التاني',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'أو ابعت اللينك لنفسك. بيفتح في المتصفح من غير ما تنزّل حاجة.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: Colors.white60),
+            ),
+            const SizedBox(height: 10),
+            Center(
+              child: Container(
+                width: 210,
+                height: 210,
+                padding: const EdgeInsets.all(8),
+                color: Colors.white,
+                alignment: Alignment.center,
+                child: qr == null
+                    ? const CircularProgressIndicator()
+                    : Image.memory(qr!, filterQuality: FilterQuality.none),
+              ),
+            ),
+            if (!running) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Text(
+                  '⚠️ البث بيشتغل طول ما المراقبة شغالة. شغّل المراقبة من تبويب "مراقبة" الأول.',
+                  style: TextStyle(fontSize: 13),
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                FilledButton.icon(
+                  onPressed: url == null
+                      ? null
+                      : () => widget.model.bridge.shareText('بث مباشر لكاميرا FlipGuard (متبعتش اللينك ده لحد):\n$url'),
+                  icon: const Icon(Icons.share, size: 18),
+                  label: const Text('ابعت اللينك'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: url == null ? null : () => widget.model.bridge.openUrl(url!),
+                  icon: const Icon(Icons.open_in_browser, size: 18),
+                  label: const Text('جرّبه هنا'),
+                ),
+                TextButton.icon(
+                  onPressed: _reset,
+                  icon: const Icon(Icons.autorenew, size: 18),
+                  label: const Text('غيّر اللينك'),
+                ),
+              ],
+            ),
           ],
         ),
       ),
