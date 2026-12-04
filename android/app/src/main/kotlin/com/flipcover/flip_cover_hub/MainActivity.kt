@@ -486,7 +486,14 @@ class MainActivity : FlutterActivity() {
                         val args = call.arguments as? Map<String, Any?> ?: emptyMap()
                         val wasScheduled = CctvPrefs.isSchedulerEnabled(this)
                         val oldStamp = CctvPrefs.isStampEnabled(this) to CctvPrefs.camLabel(this)
+                        fun remoteSig(): String {
+                            val c = CctvPrefs.getConfig(this)
+                            return listOf("tgToken", "tgChatId", "remoteEnabled", "motionAlert", "motionOnly")
+                                .joinToString("|") { c[it].toString() }
+                        }
+                        val oldRemote = remoteSig()
                         CctvPrefs.saveConfig(this, args)
+                        if (oldRemote != remoteSig()) SurveillanceForegroundService.refreshRemote(this)
                         CctvPrefs.rescheduleAllAlarms(this)
                         RecordingIndicator.refreshMode(this)
                         // Apply a changed time-stamp setting to the camera right away (no-op while recording).
@@ -500,6 +507,38 @@ class MainActivity : FlutterActivity() {
                             !SurveillanceForegroundService.isServiceRunning
                         ) {
                             SurveillanceForegroundService.start(this)
+                        }
+                        result.success(true)
+                    }
+                    "tgDetectChat" -> {
+                        val token = (call.argument<String>("token") ?: "").trim()
+                        bgExecutor.execute {
+                            val res = TelegramBot.detectChat(token)
+                            runOnUiThread { result.success(res) }
+                        }
+                    }
+                    "tgTest" -> {
+                        val token = CctvPrefs.tgToken(this)
+                        val chat = CctvPrefs.tgChatId(this)
+                        bgExecutor.execute {
+                            val res = TelegramBot.post(
+                                token, "sendMessage",
+                                mapOf(
+                                    "chat_id" to chat,
+                                    "text" to "✅ FlipGuard اتربط بنجاح!\nشغّل المراقبة، وبعدها استخدم الزراير تحت للتحكم من أي مكان.",
+                                    "reply_markup" to TelegramBot.keyboardJson()
+                                )
+                            )
+                            val ok = res?.optBoolean("ok") == true
+                            runOnUiThread {
+                                result.success(mapOf("ok" to ok, "error" to (res?.optString("description") ?: "مفيش إنترنت")))
+                            }
+                        }
+                    }
+                    "speakerTest" -> {
+                        when (call.argument<String>("kind")) {
+                            "say" -> ShopSpeaker.say(this, call.argument<String>("text") ?: "أهلاً بيك")
+                            else -> ShopSpeaker.ringBell(this, 2)
                         }
                         result.success(true)
                     }

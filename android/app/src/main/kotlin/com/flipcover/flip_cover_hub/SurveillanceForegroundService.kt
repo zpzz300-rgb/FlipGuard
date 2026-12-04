@@ -26,10 +26,23 @@ import android.util.Size
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.os.Environment
+import android.os.StatFs
 import androidx.camera.core.AspectRatio
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.CountDownLatch
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -45,10 +58,6 @@ import androidx.camera.video.VideoRecordEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -66,6 +75,18 @@ class SurveillanceForegroundService : LifecycleService() {
         const val ACTION_STOP = "com.flipcover.flip_cover_hub.STOP_SURV"
         const val ACTION_CAMERA_RECORD_PREPARE = "com.flipcover.flip_cover_hub.CAMERA_RECORD_PREPARE"
         const val ACTION_ENGINE_REC_STOP = "com.flipcover.flip_cover_hub.ENGINE_REC_STOP"
+        const val ACTION_REFRESH_REMOTE = "com.flipcover.flip_cover_hub.REFRESH_REMOTE"
+
+        /** Re-reads the Telegram / alert settings in a running CCTV service. */
+        fun refreshRemote(context: Context) {
+            if (!isServiceRunning) return
+            try {
+                context.startService(
+                    Intent(context, SurveillanceForegroundService::class.java).apply { action = ACTION_REFRESH_REMOTE }
+                )
+            } catch (_: Exception) {
+            }
+        }
 
         @Volatile
         var isServiceRunning: Boolean = false
@@ -161,6 +182,16 @@ class SurveillanceForegroundService : LifecycleService() {
     private var stampOverlay: TimestampOverlay? = null
     private var telephonyCallbackRef: Any? = null
 
+    // Remote control (Telegram) + photo alerts
+    private var imageCapture: ImageCapture? = null
+    private var boundCamera: Camera? = null
+    private var bot: TelegramBot? = null
+    private var isRemotePause = false
+    private var lastAlertMs = 0L
+    private var cameraReadyMs = 0L
+    private var lastCharging: Boolean? = null
+    private var torchOn = false
+
     private val handler = Handler(Looper.getMainLooper())
     private val serviceExecutor by lazy { ContextCompat.getMainExecutor(this) }
     private val analysisExecutor = Executors.newSingleThreadExecutor()
@@ -204,6 +235,15 @@ class SurveillanceForegroundService : LifecycleService() {
             return START_STICKY
         }
 
+        if (act == ACTION_REFRESH_REMOTE) {
+            if (isServiceRunning) {
+                restartBot()
+                // Motion alerts need the analysis stream: rebind if that changed.
+                if (wantsAnalysis() != (analysisBound)) startHeadlessCameraAfterStop()
+            }
+            return START_STICKY
+        }
+
         if (act == ACTION_ENGINE_REC_STOP) {
             isEngineRecording = false
             isKeepAliveOnly = false
@@ -236,9 +276,210 @@ class SurveillanceForegroundService : LifecycleService() {
             handler.postDelayed({ startHeadlessCamera() }, 350L)
             handler.removeCallbacks(thermalMonitorRunnable)
             handler.postDelayed(thermalMonitorRunnable, 15_000L)
-            sendTelegramAlert("🎥 بدأت خدمة المراقبة الخلفية على FlipGuard")
+            restartBot()
+            bot?.send("🎥 المراقبة اشتغلت على ${CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }}", keyboard = true)
+                ?: sendTelegramAlert("🎥 بدأت خدمة المراقبة الخلفية على FlipGuard")
         }
         return START_STICKY
+    }
+
+    private var analysisBound = false
+    private var isRebinding = false
+
+    private fun wantsAnalysis(): Boolean {
+        val motionOnly = CctvPrefs.getConfig(this)["motionOnly"] as? Boolean ?: false
+        return motionOnly || (CctvPrefs.motionAlert(this) && CctvPrefs.telegramReady(this))
+    }
+
+    /** Stops the current clip cleanly, then rebinds the camera with the new use cases. */
+    private fun startHeadlessCameraAfterStop() {
+        val rec = activeRecording
+        if (rec == null) {
+            startHeadlessCamera()
+            return
+        }
+        // The Finalize callback would start the next chunk on the old binding; hold it.
+        isRebinding = true
+        try {
+            rec.stop()
+        } catch (_: Exception) {
+        }
+        handler.postDelayed({
+            isRebinding = false
+            startHeadlessCamera()
+        }, 1500L)
+    }
+
+    private fun restartBot() {
+        bot?.stop()
+        bot = null
+        if (!CctvPrefs.telegramReady(this) || !CctvPrefs.remoteEnabled(this)) return
+        bot = TelegramBot(applicationContext, remoteHandler).also { it.start() }
+    }
+
+    private val remoteHandler = object : TelegramBot.Handler {
+        override fun snap(flash: Boolean): ByteArray? = takeSnapshot(flash)
+
+        override fun setTorch(on: Boolean): Boolean {
+            val cam = boundCamera ?: return false
+            val latch = CountDownLatch(1)
+            var ok = false
+            handler.post {
+                try {
+                    if (cam.cameraInfo.hasFlashUnit()) {
+                        cam.cameraControl.enableTorch(on)
+                        torchOn = on
+                        ok = true
+                    }
+                } catch (_: Exception) {
+                }
+                latch.countDown()
+            }
+            latch.await(3, TimeUnit.SECONDS)
+            return ok
+        }
+
+        override fun statusText(): String = buildStatusText()
+
+        override fun setRemotePause(paused: Boolean) {
+            handler.post {
+                isRemotePause = paused
+                if (paused) {
+                    updateNotification("التسجيل متوقف مؤقتاً من تليجرام")
+                    try {
+                        activeRecording?.stop()
+                    } catch (_: Exception) {
+                    }
+                } else {
+                    startNewChunk()
+                }
+            }
+        }
+
+        override fun onArmedChanged(armed: Boolean) {
+            lastAlertMs = 0L
+        }
+    }
+
+    /**
+     * Takes a still photo (full resolution when ImageCapture could be bound), rotates it
+     * upright, shrinks it for Telegram and stamps the date/time on it, like the video.
+     * Blocks the calling worker thread for up to ~8 seconds.
+     */
+    private fun takeSnapshot(flash: Boolean): ByteArray? {
+        val ic = imageCapture ?: return null
+        val latch = CountDownLatch(1)
+        var result: ByteArray? = null
+        handler.post {
+            try {
+                ic.flashMode = if (flash) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+                ic.takePicture(analysisExecutor, object : ImageCapture.OnImageCapturedCallback() {
+                    override fun onCaptureSuccess(image: ImageProxy) {
+                        try {
+                            val buf = image.planes[0].buffer
+                            val bytes = ByteArray(buf.remaining()).also { buf.get(it) }
+                            result = finishSnapshot(bytes, image.imageInfo.rotationDegrees)
+                        } catch (_: Exception) {
+                        } finally {
+                            image.close()
+                            latch.countDown()
+                        }
+                    }
+
+                    override fun onError(exception: ImageCaptureException) {
+                        latch.countDown()
+                    }
+                })
+            } catch (_: Exception) {
+                latch.countDown()
+            }
+        }
+        latch.await(8, TimeUnit.SECONDS)
+        return result
+    }
+
+    private fun finishSnapshot(jpeg: ByteArray, rotation: Int): ByteArray {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)
+        var sample = 1
+        while (maxOf(opts.outWidth, opts.outHeight) / (sample * 2) >= 1600) sample *= 2
+        val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: return jpeg
+        val upright = if (rotation != 0) {
+            Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, Matrix().apply { postRotate(rotation.toFloat()) }, true)
+                .also { if (it !== decoded) decoded.recycle() }
+        } else decoded
+        val bmp = if (upright.isMutable) upright else upright.copy(Bitmap.Config.ARGB_8888, true).also { upright.recycle() }
+        if (CctvPrefs.isStampEnabled(this)) {
+            val c = Canvas(bmp)
+            val size = bmp.width / 34f
+            val text = SimpleDateFormat("yyyy-MM-dd EEE HH:mm:ss", Locale.US).format(Date()) +
+                CctvPrefs.camLabel(this).let { if (it.isBlank()) "" else "  $it" }
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = size; color = Color.WHITE; isFakeBoldText = true }
+            val bg = Paint().apply { color = 0x99000000.toInt() }
+            val w = p.measureText(text)
+            c.drawRect(size * 0.4f, size * 0.4f, size * 1.4f + w, size * 1.9f, bg)
+            c.drawText(text, size * 0.9f, size * 1.5f, p)
+        }
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+        bmp.recycle()
+        return out.toByteArray()
+    }
+
+    private fun buildStatusText(): String {
+        val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val charging = bm.isCharging
+        val freeGb = try {
+            val st = StatFs(Environment.getExternalStorageDirectory().path)
+            st.availableBytes / 1_073_741_824.0
+        } catch (_: Exception) {
+            -1.0
+        }
+        val state = when {
+            isRemotePause -> "⏸️ متوقف مؤقتاً من تليجرام"
+            isCoolingPause -> "🌡️ وقفة تبريد"
+            isLowBatteryPause -> "🔋 وقفة بطارية ضعيفة"
+            activeRecording != null -> "🔴 بيسجل (مقطع #$chunksRecorded)"
+            else -> "👀 مستني حركة"
+        }
+        val version = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        return buildString {
+            appendLine("📊 ${CctvPrefs.camLabel(this@SurveillanceForegroundService).ifBlank { "FlipGuard" }}")
+            appendLine(state)
+            appendLine("🔋 البطارية: $level%${if (charging) " ⚡ على الشاحن" else " (مش على الشاحن)"}")
+            appendLine("🌡️ الحرارة: ${"%.1f".format(currentTempC)}°C")
+            if (freeGb >= 0) appendLine("💾 مساحة فاضية: ${"%.1f".format(freeGb)} GB")
+            appendLine("🛡️ إنذار الحركة: ${if (CctvPrefs.alertsArmed(this@SurveillanceForegroundService) && CctvPrefs.motionAlert(this@SurveillanceForegroundService)) "شغال" else "مقفول"}")
+            if (torchOn) appendLine("💡 النور شغال")
+            append("FlipGuard v$version")
+        }
+    }
+
+    /** Sends a photo to Telegram when motion starts, at most once per cooldown. */
+    private fun maybeSendMotionAlert() {
+        val now = System.currentTimeMillis()
+        if (!CctvPrefs.motionAlert(this) || !CctvPrefs.alertsArmed(this)) return
+        if (!CctvPrefs.telegramReady(this)) return
+        if (now - cameraReadyMs < 20_000L) return // ignore the exposure settling right after start
+        if (now - lastAlertMs < CctvPrefs.alertCooldownMs(this)) return
+        lastAlertMs = now
+        val token = CctvPrefs.tgToken(this)
+        val chat = CctvPrefs.tgChatId(this)
+        networkExecutor.execute {
+            val jpeg = takeSnapshot(false)
+            val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
+            val caption = "🚨 حركة في $label — $time\nابعت 🔔 جرس أو رسالة صوتية تتسمع في المكان"
+            if (jpeg == null || !TelegramBot.sendPhoto(token, chat, jpeg, caption)) {
+                TelegramBot.sendText(token, chat, caption)
+            }
+        }
     }
 
     private fun shutdownService() {
@@ -246,6 +487,9 @@ class SurveillanceForegroundService : LifecycleService() {
         isServiceRunning = false
         currentStatusText = "متوقف"
         handler.removeCallbacksAndMessages(null)
+        bot?.send("⏹️ المراقبة اتقفلت من الموبايل نفسه")
+        bot?.stop()
+        bot = null
         try {
             activeRecording?.stop()
         } catch (_: Exception) {
@@ -314,8 +558,20 @@ class SurveillanceForegroundService : LifecycleService() {
                 val stamp = if (CctvPrefs.isStampEnabled(this)) TimestampOverlay(CctvPrefs.camLabel(this)) else null
                 stampOverlay = stamp
 
+                // Still photos for Telegram (/snap and motion alerts), at a sensible size.
+                val still = ImageCapture.Builder()
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                    .setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setResolutionStrategy(
+                                ResolutionStrategy(Size(1920, 1440), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
+                            )
+                            .build()
+                    )
+                    .build()
+
                 var analysis: ImageAnalysis? = null
-                if (motionOnly) {
+                if (motionOnly || wantsAnalysis()) {
                     // Small frames are enough for motion detection and keep the CPU (and heat) low.
                     analysis = ImageAnalysis.Builder()
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -334,21 +590,37 @@ class SurveillanceForegroundService : LifecycleService() {
                     lastMotionMs = System.currentTimeMillis()
                 }
 
-                fun group(withStamp: Boolean): UseCaseGroup {
+                fun group(withStamp: Boolean, withStill: Boolean): UseCaseGroup {
                     val b = UseCaseGroup.Builder().addUseCase(vidCap)
                     analysis?.let { b.addUseCase(it) }
+                    if (withStill) b.addUseCase(still)
                     if (withStamp && stamp != null) b.addEffect(stamp.effect)
                     return b.build()
                 }
-                try {
-                    provider.bindToLifecycle(this, selector, group(withStamp = true))
-                } catch (e: Exception) {
-                    // Never lose the recording because of the overlay: retry without it.
-                    if (stamp == null) throw e
-                    provider.unbindAll()
-                    closeStamp()
-                    provider.bindToLifecycle(this, selector, group(withStamp = false))
+                // Try the full set first, then drop extras one by one: the recording itself
+                // must never fail because a device can't combine every stream.
+                val attempts = listOf(true to true, true to false, false to true, false to false)
+                    .filter { stamp != null || !it.first }
+                var cam: Camera? = null
+                var lastError: Exception? = null
+                var stillBound = false
+                for ((withStamp, withStill) in attempts) {
+                    try {
+                        provider.unbindAll()
+                        cam = provider.bindToLifecycle(this, selector, group(withStamp, withStill))
+                        stillBound = withStill
+                        if (!withStamp) closeStamp()
+                        break
+                    } catch (e: Exception) {
+                        lastError = e
+                    }
                 }
+                if (cam == null) throw lastError ?: IllegalStateException("bind failed")
+                boundCamera = cam
+                imageCapture = if (stillBound) still else null
+                analysisBound = analysis != null
+                cameraReadyMs = System.currentTimeMillis()
+                if (torchOn) try { cam.cameraControl.enableTorch(true) } catch (_: Exception) {}
                 if (motionOnly) updateNotification("وضع كشف الحركة نشط ($qualityStr • ${fps}fps)")
 
                 startNewChunk()
@@ -376,7 +648,7 @@ class SurveillanceForegroundService : LifecycleService() {
 
     @SuppressLint("MissingPermission")
     private fun startNewChunk() {
-        if (isStopping || isCoolingPause || isLowBatteryPause) return
+        if (isStopping || isCoolingPause || isLowBatteryPause || isRemotePause || isRebinding) return
         val vid = videoCapture ?: run {
             scheduleAutoRecovery("الكاميرا غير مهيأة")
             return
@@ -437,7 +709,7 @@ class SurveillanceForegroundService : LifecycleService() {
                             var continuing = false
                             if (event.hasError() && event.error != VideoRecordEvent.Finalize.ERROR_NONE) {
                                 scheduleAutoRecovery("خطأ تسجيل (${event.error}) — استعادة تلقائية")
-                            } else if (!isCoolingPause && !isLowBatteryPause) {
+                            } else if (!isCoolingPause && !isLowBatteryPause && !isRemotePause && !isRebinding) {
                                 val motionOnly = CctvPrefs.getConfig(this)["motionOnly"] as? Boolean ?: false
                                 if (!motionOnly || (System.currentTimeMillis() - lastMotionMs) < 45_000L) {
                                     continuing = true
@@ -532,6 +804,17 @@ class SurveillanceForegroundService : LifecycleService() {
             startNewChunk()
         }
 
+        // Charger plugged / unplugged: someone may be tampering with the camera.
+        val chargingNow = (getSystemService(Context.BATTERY_SERVICE) as BatteryManager).isCharging
+        val prevCharging = lastCharging
+        lastCharging = chargingNow
+        if (prevCharging != null && prevCharging != chargingNow && CctvPrefs.alertPower(this)) {
+            sendTelegramAlert(
+                if (chargingNow) "⚡ الشاحن اتوصل في ${CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }}"
+                else "🔌 الشاحن اتشال من ${CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }}! اتأكد إن محدش بيلعب في الكاميرا"
+            )
+        }
+
         if (thermalGuard) {
             val limitC = CctvPrefs.thermalLimit(this).toDouble()
             val tooHot = currentTempC >= limitC ||
@@ -623,6 +906,7 @@ class SurveillanceForegroundService : LifecycleService() {
             val uniformChange = abs(globalShift / grid.size) > 14 && changedCells > grid.size * 0.85
             if (changedCells >= 2 && !uniformChange) {
                 lastMotionMs = System.currentTimeMillis()
+                if (changedCells >= 3) maybeSendMotionAlert()
                 if (activeRecording == null && !isCoolingPause && !isStopping) {
                     handler.post { startNewChunk() }
                 }
@@ -634,25 +918,10 @@ class SurveillanceForegroundService : LifecycleService() {
     }
 
     private fun sendTelegramAlert(text: String) {
-        val cfg = CctvPrefs.getConfig(this)
-        val token = (cfg["tgToken"] as? String)?.trim() ?: ""
-        val chatId = (cfg["tgChatId"] as? String)?.trim() ?: ""
+        val token = CctvPrefs.tgToken(this)
+        val chatId = CctvPrefs.tgChatId(this)
         if (token.isEmpty() || chatId.isEmpty()) return
-        networkExecutor.execute {
-            try {
-                val url = URL("https://api.telegram.org/bot$token/sendMessage")
-                val conn = url.openConnection() as HttpURLConnection
-                conn.requestMethod = "POST"
-                conn.doOutput = true
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
-                val payload = "chat_id=${URLEncoder.encode(chatId, "UTF-8")}&text=${URLEncoder.encode(text, "UTF-8")}"
-                OutputStreamWriter(conn.outputStream).use { it.write(payload) }
-                conn.responseCode
-                conn.disconnect()
-            } catch (_: Exception) {
-            }
-        }
+        networkExecutor.execute { TelegramBot.sendText(token, chatId, text) }
     }
 
     private fun acquireWakeLock() {
@@ -795,6 +1064,8 @@ class SurveillanceForegroundService : LifecycleService() {
         // schedule a new chunk on a destroyed service and start a retry loop.
         isStopping = true
         unregisterCallStateWatcher()
+        bot?.stop()
+        bot = null
         isServiceRunning = false
         handler.removeCallbacksAndMessages(null)
         try {

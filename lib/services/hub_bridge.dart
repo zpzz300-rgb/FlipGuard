@@ -372,6 +372,22 @@ class HubBridge {
     await _methods.invokeMethod('cctvSaveConfig', config);
   }
 
+  /// Finds the owner's Telegram chat id after they messaged the bot once.
+  Future<Map<String, dynamic>> tgDetectChat(String token) async {
+    final res = await _methods.invokeMethod<Map>('tgDetectChat', {'token': token});
+    return Map<String, dynamic>.from(res ?? {});
+  }
+
+  Future<Map<String, dynamic>> tgTest() async {
+    final res = await _methods.invokeMethod<Map>('tgTest');
+    return Map<String, dynamic>.from(res ?? {});
+  }
+
+  /// Plays the shop bell ('bell') or reads text aloud ('say') on this phone, to test the speaker.
+  Future<void> speakerTest(String kind, {String? text}) async {
+    await _methods.invokeMethod('speakerTest', {'kind': kind, 'text': text});
+  }
+
   Future<void> saveCctvWindows(List<Map<String, dynamic>> windows) async {
     await _methods.invokeMethod('cctvSaveWindows', {'windows': windows});
   }

@@ -1,0 +1,197 @@
+package com.flipcover.flip_cover_hub
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.media.MediaPlayer
+import android.os.Handler
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import java.io.File
+import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.sin
+
+/**
+ * Plays sound out loud on the camera phone so the owner can talk to the people in the shop:
+ * a door-bell chime, a voice note sent from Telegram, or text read out with Arabic TTS.
+ * The media volume is raised for the announcement and put back afterwards.
+ */
+object ShopSpeaker {
+    private val main = Handler(Looper.getMainLooper())
+    private var savedVolume = -1
+    private var activeJobs = 0
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private val pendingSay = ArrayList<String>()
+
+    private fun am(ctx: Context) = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+    @Synchronized
+    private fun beginLoud(ctx: Context) {
+        val a = am(ctx)
+        if (activeJobs == 0) {
+            savedVolume = a.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val max = a.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val pct = CctvPrefs.talkVolume(ctx)
+            try {
+                a.setStreamVolume(AudioManager.STREAM_MUSIC, (max * pct / 100).coerceIn(1, max), 0)
+            } catch (_: Exception) {
+            }
+        }
+        activeJobs++
+    }
+
+    @Synchronized
+    private fun endLoud(ctx: Context) {
+        activeJobs = (activeJobs - 1).coerceAtLeast(0)
+        if (activeJobs == 0 && savedVolume >= 0) {
+            try {
+                am(ctx).setStreamVolume(AudioManager.STREAM_MUSIC, savedVolume, 0)
+            } catch (_: Exception) {
+            }
+            savedVolume = -1
+        }
+    }
+
+    private val mediaAttrs: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+
+    /** A two-tone door chime ("ding-dong"), [times] in a row. Synthesised, no sound file needed. */
+    fun ringBell(ctx: Context, times: Int = 2, onDone: (() -> Unit)? = null) {
+        val app = ctx.applicationContext
+        Thread {
+            val rate = 22050
+            val pcm = buildChime(rate, times)
+            beginLoud(app)
+            try {
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(mediaAttrs)
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(rate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(pcm.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+                track.write(pcm, 0, pcm.size)
+                track.play()
+                Thread.sleep(pcm.size * 1000L / rate + 150)
+                track.stop()
+                track.release()
+            } catch (_: Exception) {
+            } finally {
+                endLoud(app)
+                onDone?.let { main.post(it) }
+            }
+        }.start()
+    }
+
+    private fun buildChime(rate: Int, times: Int): ShortArray {
+        val note = (rate * 0.75).toInt()
+        val tones = doubleArrayOf(784.0, 622.25) // G5 then D#5: a classic door bell
+        val out = ShortArray(note * tones.size * times)
+        var i = 0
+        repeat(times) {
+            for (f in tones) {
+                for (n in 0 until note) {
+                    val t = n.toDouble() / rate
+                    val env = exp(-3.2 * t) * (if (n < 220) n / 220.0 else 1.0)
+                    val s = sin(2 * PI * f * t) * 0.7 + sin(2 * PI * f * 2 * t) * 0.2 + sin(2 * PI * f * 3 * t) * 0.1
+                    out[i++] = (s * env * 30000).toInt().coerceIn(-32767, 32767).toShort()
+                }
+            }
+        }
+        return out
+    }
+
+    /** Plays an audio file (e.g. a Telegram voice note) after a short chime. */
+    fun playFile(ctx: Context, file: File, onDone: ((Boolean) -> Unit)? = null) {
+        val app = ctx.applicationContext
+        ringBell(app, times = 1) {
+            beginLoud(app)
+            try {
+                val mp = MediaPlayer()
+                mp.setAudioAttributes(mediaAttrs)
+                mp.setDataSource(file.absolutePath)
+                mp.setOnCompletionListener {
+                    it.release()
+                    endLoud(app)
+                    file.delete()
+                    onDone?.invoke(true)
+                }
+                mp.setOnErrorListener { p, _, _ ->
+                    p.release()
+                    endLoud(app)
+                    file.delete()
+                    onDone?.invoke(false)
+                    true
+                }
+                mp.prepare()
+                mp.start()
+            } catch (_: Exception) {
+                endLoud(app)
+                file.delete()
+                onDone?.invoke(false)
+            }
+        }
+    }
+
+    /** Reads [text] out loud with the phone's Arabic text-to-speech voice. */
+    fun say(ctx: Context, text: String) {
+        val app = ctx.applicationContext
+        main.post {
+            val engine = tts
+            if (engine == null) {
+                pendingSay.add(text)
+                tts = TextToSpeech(app) { status ->
+                    ttsReady = status == TextToSpeech.SUCCESS
+                    if (ttsReady) {
+                        tts?.language = Locale("ar")
+                        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {}
+                            override fun onDone(utteranceId: String?) = endLoud(app)
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) = endLoud(app)
+                        })
+                        val queued = ArrayList(pendingSay)
+                        pendingSay.clear()
+                        queued.forEach { speakNow(app, it) }
+                    }
+                }
+            } else if (ttsReady) {
+                speakNow(app, text)
+            } else {
+                pendingSay.add(text)
+            }
+        }
+    }
+
+    private fun speakNow(app: Context, text: String) {
+        ringBell(app, times = 1) {
+            beginLoud(app)
+            val ok = tts?.speak(text.take(400), TextToSpeech.QUEUE_ADD, null, "say_${System.nanoTime()}")
+            if (ok != TextToSpeech.SUCCESS) endLoud(app)
+        }
+    }
+
+    fun shutdown() {
+        main.post {
+            try {
+                tts?.shutdown()
+            } catch (_: Exception) {
+            }
+            tts = null
+            ttsReady = false
+        }
+    }
+}

@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'screens/camera_tab.dart';
 import 'screens/controls_tab.dart';
 import 'screens/gallery_tab.dart';
-import 'screens/protection_screen.dart';
+import 'screens/settings_screen.dart';
 import 'screens/scheduler_tab.dart';
 import 'screens/voice_tab.dart';
 import 'services/hub_bridge.dart';
@@ -169,8 +169,8 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
     _onUserActivity();
   }
 
-  Future<void> _openProtection() async {
-    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ProtectionScreen()));
+  Future<void> _openSettings() async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
     await _loadProtection();
   }
 
@@ -323,10 +323,10 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                           _navItem(3, Icons.schedule, 'مراقبة'),
                           _navItem(4, Icons.photo_library, 'استوديو'),
                           InkWell(
-                            onTap: _openProtection,
+                            onTap: _openSettings,
                             child: const Padding(
                               padding: EdgeInsets.symmetric(horizontal: 4),
-                              child: Icon(Icons.shield_outlined, size: 18, color: Colors.white60),
+                              child: Icon(Icons.settings, size: 18, color: Colors.white60),
                             ),
                           ),
                           InkWell(

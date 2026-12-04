@@ -1,0 +1,343 @@
+package com.flipcover.flip_cover_hub
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.DataOutputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+/**
+ * Remote control over Telegram (free, works from anywhere, no server of our own).
+ * The camera phone long-polls the owner's bot; only messages from the saved chat id are
+ * obeyed. The owner gets a button keyboard in Telegram, so it feels like a viewer app:
+ * photo, photo with flash, torch, bell, status, pause/resume, armed/disarmed, and any
+ * voice note sent to the bot is played out loud in the shop.
+ */
+class TelegramBot(private val ctx: Context, private val handler: Handler) {
+
+    /** Actions the camera service performs for the bot. All are called on a worker thread. */
+    interface Handler {
+        fun snap(flash: Boolean): ByteArray?
+        fun setTorch(on: Boolean): Boolean
+        fun statusText(): String
+        fun setRemotePause(paused: Boolean)
+        fun onArmedChanged(armed: Boolean)
+    }
+
+    companion object {
+        const val BTN_SNAP = "📸 صورة"
+        const val BTN_SNAP_FLASH = "📸 صورة بالفلاش"
+        const val BTN_BELL = "🔔 جرس"
+        const val BTN_STATUS = "📊 الحالة"
+        const val BTN_TORCH_ON = "💡 نوّر"
+        const val BTN_TORCH_OFF = "⚫ طفّي النور"
+        const val BTN_ARM = "🛡️ شغّل الإنذار"
+        const val BTN_DISARM = "😴 أنا موجود"
+
+        private fun api(token: String, method: String) = URL("https://api.telegram.org/bot$token/$method")
+
+        private fun read(conn: HttpURLConnection): String {
+            val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+            return stream?.bufferedReader()?.use { it.readText() } ?: ""
+        }
+
+        fun post(token: String, method: String, params: Map<String, String>, timeoutMs: Int = 15000): JSONObject? {
+            return try {
+                val conn = api(token, method).openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.connectTimeout = 10000
+                conn.readTimeout = timeoutMs
+                val body = params.entries.joinToString("&") {
+                    "${it.key}=${URLEncoder.encode(it.value, "UTF-8")}"
+                }
+                conn.outputStream.use { it.write(body.toByteArray()) }
+                val txt = read(conn)
+                conn.disconnect()
+                JSONObject(txt)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        fun sendText(token: String, chatId: String, text: String, keyboard: Boolean = false) {
+            val p = mutableMapOf("chat_id" to chatId, "text" to text)
+            if (keyboard) p["reply_markup"] = keyboardJson()
+            post(token, "sendMessage", p)
+        }
+
+        fun sendPhoto(token: String, chatId: String, jpeg: ByteArray, caption: String): Boolean {
+            return try {
+                val boundary = "----FlipGuard${System.nanoTime()}"
+                val conn = api(token, "sendPhoto").openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.connectTimeout = 10000
+                conn.readTimeout = 60000
+                conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                DataOutputStream(conn.outputStream).use { out ->
+                    fun field(name: String, value: String) {
+                        out.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n")
+                        out.write(value.toByteArray(Charsets.UTF_8))
+                        out.writeBytes("\r\n")
+                    }
+                    field("chat_id", chatId)
+                    field("caption", caption)
+                    out.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"snap.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n")
+                    out.write(jpeg)
+                    out.writeBytes("\r\n--$boundary--\r\n")
+                }
+                val ok = conn.responseCode in 200..299
+                conn.disconnect()
+                ok
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun keyboardJson(): String {
+            val rows = JSONArray()
+            fun row(vararg b: String) = rows.put(JSONArray().apply { b.forEach { put(JSONObject().put("text", it)) } })
+            row(BTN_SNAP, BTN_SNAP_FLASH)
+            row(BTN_BELL, BTN_STATUS)
+            row(BTN_TORCH_ON, BTN_TORCH_OFF)
+            row(BTN_ARM, BTN_DISARM)
+            return JSONObject().put("keyboard", rows).put("resize_keyboard", true).put("is_persistent", true).toString()
+        }
+
+        /**
+         * Setup helper: the owner sends any message to the bot, then this finds their chat id.
+         * Returns {ok, chatId, name} or {ok:false, error}.
+         */
+        fun detectChat(token: String): Map<String, Any> {
+            if (token.isBlank()) return mapOf("ok" to false, "error" to "اكتب التوكن الأول")
+            val me = post(token, "getMe", emptyMap())
+                ?: return mapOf("ok" to false, "error" to "مفيش اتصال بالإنترنت")
+            if (!me.optBoolean("ok")) return mapOf("ok" to false, "error" to "التوكن غلط")
+            val bot = me.optJSONObject("result")?.optString("username") ?: ""
+            // A webhook blocks getUpdates; FlipGuard uses polling, so clear any old webhook.
+            post(token, "deleteWebhook", emptyMap())
+            val res = post(token, "getUpdates", mapOf("timeout" to "0"))
+            val arr = res?.optJSONArray("result") ?: JSONArray()
+            for (i in arr.length() - 1 downTo 0) {
+                val msg = arr.getJSONObject(i).optJSONObject("message") ?: continue
+                val chat = msg.optJSONObject("chat") ?: continue
+                val name = listOf(chat.optString("first_name"), chat.optString("last_name"))
+                    .filter { it.isNotBlank() }.joinToString(" ").ifBlank { chat.optString("title") }
+                return mapOf("ok" to true, "chatId" to chat.optLong("id").toString(), "name" to name, "bot" to bot)
+            }
+            return mapOf(
+                "ok" to false,
+                "bot" to bot,
+                "error" to "ابعت أي رسالة للبوت @$bot من تليجرام الأول، وبعدين اضغط تاني"
+            )
+        }
+    }
+
+    @Volatile
+    private var running = false
+    private var thread: Thread? = null
+    private var conn: HttpURLConnection? = null
+
+    private val token get() = CctvPrefs.tgToken(ctx)
+    private val chatId get() = CctvPrefs.tgChatId(ctx)
+
+    fun start() {
+        if (running) return
+        if (token.isEmpty() || chatId.isEmpty() || !CctvPrefs.remoteEnabled(ctx)) return
+        running = true
+        thread = Thread({ loop() }, "FlipGuard-Telegram").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    fun stop() {
+        running = false
+        try {
+            conn?.disconnect()
+        } catch (_: Exception) {
+        }
+        thread?.interrupt()
+        thread = null
+    }
+
+    fun send(text: String, keyboard: Boolean = false) {
+        val t = token
+        val c = chatId
+        if (t.isEmpty() || c.isEmpty()) return
+        Thread { sendText(t, c, text, keyboard) }.start()
+    }
+
+    private fun loop() {
+        val t = token
+        post(t, "deleteWebhook", emptyMap())
+        post(
+            t, "setMyCommands", mapOf(
+                "commands" to JSONArray().apply {
+                    listOf(
+                        "snap" to "صورة دلوقتي",
+                        "flash" to "صورة بالفلاش",
+                        "bell" to "رن جرس في المكان",
+                        "status" to "البطارية والحرارة والتسجيل",
+                        "light_on" to "نوّر الفلاش",
+                        "light_off" to "طفّي الفلاش",
+                        "say" to "الموبايل يقول كلام: /say اهلا",
+                        "pause" to "وقّف التسجيل مؤقتاً",
+                        "resume" to "كمّل التسجيل",
+                        "help" to "المساعدة"
+                    ).forEach { put(JSONObject().put("command", it.first).put("description", it.second)) }
+                }.toString()
+            )
+        )
+        var offset = CctvPrefs.tgOffset(ctx)
+        var backoff = 5_000L
+        while (running) {
+            try {
+                val url = URL(
+                    "https://api.telegram.org/bot$t/getUpdates?timeout=50&offset=$offset" +
+                        "&allowed_updates=" + URLEncoder.encode("[\"message\"]", "UTF-8")
+                )
+                val c = url.openConnection() as HttpURLConnection
+                conn = c
+                c.connectTimeout = 15_000
+                c.readTimeout = 65_000
+                val body = read(c)
+                c.disconnect()
+                val json = JSONObject(body)
+                if (!json.optBoolean("ok")) throw IllegalStateException(json.optString("description"))
+                val arr = json.optJSONArray("result") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val upd = arr.getJSONObject(i)
+                    offset = upd.optLong("update_id") + 1
+                    CctvPrefs.setTgOffset(ctx, offset)
+                    upd.optJSONObject("message")?.let { handleMessage(it) }
+                }
+                backoff = 5_000L
+            } catch (_: InterruptedException) {
+                break
+            } catch (_: Exception) {
+                if (!running) break
+                try {
+                    Thread.sleep(backoff)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                backoff = (backoff * 2).coerceAtMost(120_000L)
+            }
+        }
+    }
+
+    private fun handleMessage(msg: JSONObject) {
+        val from = msg.optJSONObject("chat")?.optLong("id")?.toString() ?: return
+        // Only the owner's chat is obeyed. Anyone else who finds the bot gets nothing.
+        if (from != chatId) return
+        // Commands queued while the camera was off (e.g. a "bell" from hours ago) must not
+        // fire by surprise when monitoring starts again.
+        val ageSec = System.currentTimeMillis() / 1000 - msg.optLong("date", 0)
+        if (ageSec > 120) return
+
+        val voice = msg.optJSONObject("voice") ?: msg.optJSONObject("audio")
+        if (voice != null) {
+            playVoice(voice.optString("file_id"), voice.optLong("file_size", 0))
+            return
+        }
+
+        val text = msg.optString("text").trim()
+        if (text.isEmpty()) return
+        val cmd = text.substringBefore(' ').substringBefore('@').lowercase()
+        val arg = text.substringAfter(' ', "").trim()
+        when {
+            text == BTN_SNAP || cmd == "/snap" || text == "صورة" -> doSnap(false)
+            text == BTN_SNAP_FLASH || cmd == "/flash" -> doSnap(true)
+            text == BTN_BELL || cmd == "/bell" || text == "جرس" -> {
+                if (!CctvPrefs.allowTalk(ctx)) return send("الصوت من بعيد مقفول من إعدادات التطبيق")
+                ShopSpeaker.ringBell(ctx, 3)
+                send("🔔 الجرس رن في المكان")
+            }
+            text == BTN_STATUS || cmd == "/status" || text == "الحالة" -> send(handler.statusText(), keyboard = true)
+            text == BTN_TORCH_ON || cmd == "/light_on" -> {
+                if (!CctvPrefs.allowFlash(ctx)) return send("الفلاش من بعيد مقفول من إعدادات التطبيق")
+                send(if (handler.setTorch(true)) "💡 النور شغال" else "الكاميرا مش جاهزة دلوقتي")
+            }
+            text == BTN_TORCH_OFF || cmd == "/light_off" -> {
+                handler.setTorch(false)
+                send("⚫ النور اتطفى")
+            }
+            cmd == "/say" -> {
+                if (!CctvPrefs.allowTalk(ctx)) return send("الصوت من بعيد مقفول من إعدادات التطبيق")
+                if (arg.isEmpty()) return send("اكتب الكلام بعد الأمر، مثلاً:\n/say لو سمحت استنى دقيقة")
+                ShopSpeaker.say(ctx, arg)
+                send("🗣️ اتقال في المكان: $arg")
+            }
+            cmd == "/pause" -> {
+                handler.setRemotePause(true)
+                send("⏸️ التسجيل وقف مؤقتاً. ابعت /resume عشان يكمّل")
+            }
+            cmd == "/resume" -> {
+                handler.setRemotePause(false)
+                send("▶️ التسجيل رجع")
+            }
+            text == BTN_ARM || cmd == "/arm" -> {
+                CctvPrefs.setAlertsArmed(ctx, true)
+                handler.onArmedChanged(true)
+                send("🛡️ الإنذار شغال: هيبعتلك صورة مع أي حركة")
+            }
+            text == BTN_DISARM || cmd == "/disarm" -> {
+                CctvPrefs.setAlertsArmed(ctx, false)
+                handler.onArmedChanged(false)
+                send("😴 تمام، مش هبعت إنذارات حركة لحد ما تضغط \"شغّل الإنذار\". التسجيل مكمّل عادي.")
+            }
+            else -> send(helpText(), keyboard = true)
+        }
+    }
+
+    private fun doSnap(flash: Boolean) {
+        if (flash && !CctvPrefs.allowFlash(ctx)) return send("الفلاش من بعيد مقفول من إعدادات التطبيق")
+        val jpeg = handler.snap(flash)
+        if (jpeg == null) {
+            send("ما قدرتش آخد صورة دلوقتي (الكاميرا مش جاهزة). جرّب كمان شوية.")
+            return
+        }
+        sendPhoto(token, chatId, jpeg, "📸 ${CctvPrefs.camLabel(ctx).ifBlank { "FlipGuard" }}")
+    }
+
+    private fun playVoice(fileId: String, size: Long) {
+        if (!CctvPrefs.allowTalk(ctx)) return send("الصوت من بعيد مقفول من إعدادات التطبيق")
+        if (size > 8_000_000) return send("الرسالة الصوتية كبيرة. ابعت رسالة أقصر من دقيقتين")
+        val t = token
+        val info = post(t, "getFile", mapOf("file_id" to fileId)) ?: return send("ما قدرتش أنزّل الرسالة")
+        val path = info.optJSONObject("result")?.optString("file_path") ?: return send("ما قدرتش أنزّل الرسالة")
+        val ext = path.substringAfterLast('.', "ogg")
+        val f = File(ctx.cacheDir, "tg_voice_${System.currentTimeMillis()}.$ext")
+        try {
+            val c = URL("https://api.telegram.org/file/bot$t/$path").openConnection() as HttpURLConnection
+            c.connectTimeout = 15000
+            c.readTimeout = 60000
+            c.inputStream.use { input -> f.outputStream().use { input.copyTo(it) } }
+            c.disconnect()
+        } catch (_: Exception) {
+            f.delete()
+            return send("ما قدرتش أنزّل الرسالة")
+        }
+        ShopSpeaker.playFile(ctx, f) { ok ->
+            send(if (ok) "🔊 الرسالة اتسمعت في المكان" else "الموبايل ما قدرش يشغّل الرسالة")
+        }
+    }
+
+    private fun helpText() = buildString {
+        appendLine("🎛️ التحكم في كاميرا ${CctvPrefs.camLabel(ctx).ifBlank { "FlipGuard" }}")
+        appendLine()
+        appendLine("استخدم الزراير تحت، أو:")
+        appendLine("🎤 ابعت رسالة صوتية: هتتسمع بصوت عالي في المكان")
+        appendLine("/say كلام: الموبايل يقوله بصوته")
+        appendLine("/snap صورة • /flash صورة بالفلاش")
+        appendLine("/bell جرس • /status الحالة")
+        appendLine("/light_on و /light_off الفلاش")
+        appendLine("/pause و /resume التسجيل")
+        append("/arm و /disarm إنذار الحركة")
+    }
+}

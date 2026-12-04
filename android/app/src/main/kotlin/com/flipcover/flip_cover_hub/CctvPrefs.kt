@@ -73,6 +73,17 @@ object CctvPrefs {
     private const val KEY_LOW_BATT_STOP = "prot_low_batt_stop"
     private const val KEY_LOW_BATT_PCT = "prot_low_batt_pct"
 
+    // Remote control & alerts (Telegram)
+    private const val KEY_REMOTE = "rc_enabled"
+    private const val KEY_MOTION_ALERT = "rc_motion_alert"
+    private const val KEY_ALERT_COOLDOWN = "rc_alert_cooldown_s"
+    private const val KEY_ALERT_POWER = "rc_alert_power"
+    private const val KEY_ALLOW_TALK = "rc_allow_talk"
+    private const val KEY_TALK_VOLUME = "rc_talk_volume"
+    private const val KEY_ALLOW_FLASH = "rc_allow_flash"
+    private const val KEY_ARMED = "rc_armed"
+    private const val KEY_TG_OFFSET = "rc_tg_offset"
+
     /** How the user is told that recording is running. */
     const val INDICATOR_OVERLAY = "overlay"           // red dot over every app + notification
     const val INDICATOR_NOTIFICATION = "notification" // notification only
@@ -126,9 +137,32 @@ object CctvPrefs {
             "screenOffAfterDim" to p.getBoolean(KEY_SCREEN_OFF, true),
             "thermalLimit" to p.getInt(KEY_THERMAL_LIMIT, 43),
             "lowBatteryStop" to p.getBoolean(KEY_LOW_BATT_STOP, true),
-            "lowBatteryPct" to p.getInt(KEY_LOW_BATT_PCT, 15)
+            "lowBatteryPct" to p.getInt(KEY_LOW_BATT_PCT, 15),
+            "remoteEnabled" to p.getBoolean(KEY_REMOTE, true),
+            "motionAlert" to p.getBoolean(KEY_MOTION_ALERT, true),
+            "alertCooldownSec" to p.getInt(KEY_ALERT_COOLDOWN, 120),
+            "alertPower" to p.getBoolean(KEY_ALERT_POWER, true),
+            "allowTalk" to p.getBoolean(KEY_ALLOW_TALK, true),
+            "talkVolume" to p.getInt(KEY_TALK_VOLUME, 85),
+            "allowFlash" to p.getBoolean(KEY_ALLOW_FLASH, true),
+            "alertsArmed" to p.getBoolean(KEY_ARMED, true)
         )
     }
+
+    fun tgToken(ctx: Context) = (prefs(ctx).getString(KEY_TG_TOKEN, "") ?: "").trim()
+    fun tgChatId(ctx: Context) = (prefs(ctx).getString(KEY_TG_CHAT, "") ?: "").trim()
+    fun telegramReady(ctx: Context) = tgToken(ctx).isNotEmpty() && tgChatId(ctx).isNotEmpty()
+    fun remoteEnabled(ctx: Context) = prefs(ctx).getBoolean(KEY_REMOTE, true)
+    fun motionAlert(ctx: Context) = prefs(ctx).getBoolean(KEY_MOTION_ALERT, true)
+    fun alertCooldownMs(ctx: Context) = prefs(ctx).getInt(KEY_ALERT_COOLDOWN, 120).coerceIn(30, 3600) * 1000L
+    fun alertPower(ctx: Context) = prefs(ctx).getBoolean(KEY_ALERT_POWER, true)
+    fun allowTalk(ctx: Context) = prefs(ctx).getBoolean(KEY_ALLOW_TALK, true)
+    fun talkVolume(ctx: Context) = prefs(ctx).getInt(KEY_TALK_VOLUME, 85).coerceIn(20, 100)
+    fun allowFlash(ctx: Context) = prefs(ctx).getBoolean(KEY_ALLOW_FLASH, true)
+    fun alertsArmed(ctx: Context) = prefs(ctx).getBoolean(KEY_ARMED, true)
+    fun setAlertsArmed(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean(KEY_ARMED, v).apply()
+    fun tgOffset(ctx: Context) = prefs(ctx).getLong(KEY_TG_OFFSET, 0L)
+    fun setTgOffset(ctx: Context, v: Long) = prefs(ctx).edit().putLong(KEY_TG_OFFSET, v).apply()
 
     fun thermalLimit(ctx: Context) = prefs(ctx).getInt(KEY_THERMAL_LIMIT, 43).coerceIn(38, 46)
     fun lowBatteryStop(ctx: Context) = prefs(ctx).getBoolean(KEY_LOW_BATT_STOP, true)
@@ -159,6 +193,14 @@ object CctvPrefs {
         (map["thermalLimit"] as? Number)?.let { ed.putInt(KEY_THERMAL_LIMIT, it.toInt()) }
         (map["lowBatteryStop"] as? Boolean)?.let { ed.putBoolean(KEY_LOW_BATT_STOP, it) }
         (map["lowBatteryPct"] as? Number)?.let { ed.putInt(KEY_LOW_BATT_PCT, it.toInt()) }
+        (map["remoteEnabled"] as? Boolean)?.let { ed.putBoolean(KEY_REMOTE, it) }
+        (map["motionAlert"] as? Boolean)?.let { ed.putBoolean(KEY_MOTION_ALERT, it) }
+        (map["alertCooldownSec"] as? Number)?.let { ed.putInt(KEY_ALERT_COOLDOWN, it.toInt()) }
+        (map["alertPower"] as? Boolean)?.let { ed.putBoolean(KEY_ALERT_POWER, it) }
+        (map["allowTalk"] as? Boolean)?.let { ed.putBoolean(KEY_ALLOW_TALK, it) }
+        (map["talkVolume"] as? Number)?.let { ed.putInt(KEY_TALK_VOLUME, it.toInt()) }
+        (map["allowFlash"] as? Boolean)?.let { ed.putBoolean(KEY_ALLOW_FLASH, it) }
+        (map["alertsArmed"] as? Boolean)?.let { ed.putBoolean(KEY_ARMED, it) }
         ed.apply()
     }
 
