@@ -14,6 +14,7 @@ class BootReceiver : BroadcastReceiver() {
 
         try {
             UpdateManager.scheduleBackgroundChecks(context)
+            DriveUploader.scheduleJobs(context)
             if (action == Intent.ACTION_MY_PACKAGE_REPLACED) UpdateManager.onAppUpdated(context)
 
             val scheduler = CctvPrefs.isSchedulerEnabled(context)

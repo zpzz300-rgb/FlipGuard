@@ -171,6 +171,23 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     "shareText" -> result.success(systemControls.shareText(call.argument<String>("text") ?: ""))
+
+                    // Google Drive backup
+                    "driveStatus" -> result.success(DriveUploader.status(this))
+                    "driveConnect" -> DriveUploader.beginConnect(this) { res -> result.success(res) }
+                    "driveDisconnect" -> {
+                        DriveUploader.disconnect(this)
+                        result.success(DriveUploader.status(this))
+                    }
+                    "driveSaveSettings" -> {
+                        val args = call.arguments as? Map<String, Any?> ?: emptyMap()
+                        DriveUploader.saveSettings(this, args)
+                        result.success(DriveUploader.status(this))
+                    }
+                    "driveUploadNow" -> {
+                        DriveUploader.uploadNow(this)
+                        result.success(true)
+                    }
                     "getActiveTasks" -> {
                         val st = systemControls.getStatus()
                         result.success(
@@ -445,15 +462,26 @@ class MainActivity : FlutterActivity() {
                                 "config" to cfg,
                                 "windows" to windows,
                                 "serverRunning" to fileServer.isRunning(),
-                                "serverUrl" to fileServer.getUrl()
+                                "serverUrl" to fileServer.getUrl(),
+                                // The stamp is only as right as the phone clock: warn if auto time is off.
+                                "autoTime" to (android.provider.Settings.Global.getInt(
+                                    contentResolver, android.provider.Settings.Global.AUTO_TIME, 1
+                                ) == 1),
+                                "overlayAllowed" to android.provider.Settings.canDrawOverlays(this)
                             )
                         )
                     }
                     "cctvSaveConfig" -> {
                         val args = call.arguments as? Map<String, Any?> ?: emptyMap()
                         val wasScheduled = CctvPrefs.isSchedulerEnabled(this)
+                        val oldStamp = CctvPrefs.isStampEnabled(this) to CctvPrefs.camLabel(this)
                         CctvPrefs.saveConfig(this, args)
                         CctvPrefs.rescheduleAllAlarms(this)
+                        RecordingIndicator.refreshMode(this)
+                        // Apply a changed time-stamp setting to the camera right away (no-op while recording).
+                        if (oldStamp != (CctvPrefs.isStampEnabled(this) to CctvPrefs.camLabel(this))) {
+                            CameraEngine.bindUseCases()
+                        }
                         // Turning the schedule on in the middle of a window used to wait for
                         // the next window start; start right away instead.
                         if (!wasScheduled && CctvPrefs.isSchedulerEnabled(this) &&
@@ -522,6 +550,12 @@ class MainActivity : FlutterActivity() {
             intent.removeExtra(UpdateManager.EXTRA_SHOW_UPDATE)
             mainHandler.postDelayed({ emitEvent(mapOf("type" to "show_update")) }, 900L)
         }
+    }
+
+    @Deprecated("FlutterActivity still routes activity results through this callback")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == DriveUploader.REQ_AUTH) DriveUploader.handleAuthResult(this, data)
     }
 
     override fun onPause() {

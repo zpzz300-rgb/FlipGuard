@@ -61,6 +61,10 @@ dependencies {
     implementation("androidx.camera:camera-video:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
     implementation("androidx.camera:camera-extensions:$cameraxVersion")
+    // GPU overlay used to burn the date/time stamp into recorded video.
+    implementation("androidx.camera:camera-effects:$cameraxVersion")
+    // Google account authorization for Drive uploads (drive.file scope only).
+    implementation("com.google.android.gms:play-services-auth:21.6.0")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-service:2.8.7")

@@ -42,6 +42,17 @@ class _SchedulerTabState extends State<SchedulerTab> {
   bool _serverRunning = false;
   String? _serverUrl;
 
+  // Time stamp + recording indicator
+  bool _stampEnabled = true;
+  String _indicatorMode = 'overlay';
+  bool _autoTime = true;
+  bool _overlayAllowed = false;
+  final _camLabelCtrl = TextEditingController();
+
+  // Google Drive backup
+  Map<String, dynamic> _drive = {};
+  bool _driveBusy = false;
+
   final _tgTokenCtrl = TextEditingController();
   final _tgChatCtrl = TextEditingController();
 
@@ -70,6 +81,7 @@ class _SchedulerTabState extends State<SchedulerTab> {
     _pollTimer?.cancel();
     _tgTokenCtrl.dispose();
     _tgChatCtrl.dispose();
+    _camLabelCtrl.dispose();
     super.dispose();
   }
 
@@ -77,6 +89,7 @@ class _SchedulerTabState extends State<SchedulerTab> {
     final state = await _bridge.getCctvState();
     final perms = await _bridge.getAutomationPermissions();
     final storage = await _bridge.getStorageStats();
+    final drive = await _bridge.driveStatus();
     if (!mounted) return;
     final cfg = Map<String, dynamic>.from((state['config'] as Map?) ?? {});
     final wins = (state['windows'] as List?) ?? [];
@@ -104,10 +117,46 @@ class _SchedulerTabState extends State<SchedulerTab> {
         _tgChatCtrl.text = cfg['tgChatId'] as String;
       }
 
+      _stampEnabled = cfg['stampEnabled'] != false;
+      _indicatorMode = (cfg['indicatorMode'] as String?) ?? _indicatorMode;
+      _autoTime = state['autoTime'] != false;
+      _overlayAllowed = state['overlayAllowed'] == true;
+      if (_camLabelCtrl.text.isEmpty && (cfg['camLabel'] as String?)?.isNotEmpty == true) {
+        _camLabelCtrl.text = cfg['camLabel'] as String;
+      }
+
       _windows = wins.map((e) => Map<String, dynamic>.from(e as Map)).toList();
       _perms = perms;
       _storage = storage;
+      _drive = drive;
     });
+  }
+
+  Future<void> _driveConnect() async {
+    setState(() => _driveBusy = true);
+    final res = await _bridge.driveConnect();
+    if (!mounted) return;
+    setState(() {
+      _driveBusy = false;
+      if (res['ok'] == true) _drive = res;
+    });
+    if (res['ok'] != true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تعذر الربط: ${res['error'] ?? ''}', style: const TextStyle(fontSize: 11))),
+      );
+    }
+  }
+
+  Future<void> _driveSave(Map<String, dynamic> change) async {
+    final st = await _bridge.driveSaveSettings(change);
+    if (mounted) setState(() => _drive = st);
+  }
+
+  String _fmtLastRun(int ms) {
+    if (ms <= 0) return '';
+    final d = DateTime.fromMillisecondsSinceEpoch(ms);
+    return '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')} '
+        '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
   }
 
   Future<void> _saveConfig() async {
@@ -123,6 +172,9 @@ class _SchedulerTabState extends State<SchedulerTab> {
       'schedulerEnabled': _schedulerEnabled,
       'tgToken': _tgTokenCtrl.text.trim(),
       'tgChatId': _tgChatCtrl.text.trim(),
+      'stampEnabled': _stampEnabled,
+      'camLabel': _camLabelCtrl.text.trim(),
+      'indicatorMode': _indicatorMode,
     });
   }
 
@@ -332,6 +384,113 @@ class _SchedulerTabState extends State<SchedulerTab> {
 
         const SizedBox(height: 8),
 
+        // 2b. Date/time stamp + recording indicator
+        Card(
+          margin: EdgeInsets.zero,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('ختم الوقت والتاريخ + مؤشر التسجيل', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('اطبع التاريخ والوقت على الفيديو', style: TextStyle(fontSize: 11)),
+                  subtitle: const Text('مثال: 2026-12-04 Fri 15:34:12 — في المراقبة وفيديو الكاميرا', style: TextStyle(fontSize: 9)),
+                  value: _stampEnabled,
+                  onChanged: (v) async {
+                    setState(() => _stampEnabled = v);
+                    await _saveConfig();
+                  },
+                ),
+                if (_stampEnabled)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _camLabelCtrl,
+                          maxLength: 40,
+                          style: const TextStyle(fontSize: 11),
+                          decoration: const InputDecoration(
+                            labelText: 'اسم الكاميرا تحت الوقت (اختياري) — مثلاً: المحل - المدخل',
+                            isDense: true,
+                            counterText: '',
+                          ),
+                        ),
+                      ),
+                      IconButton(icon: const Icon(Icons.save, size: 18), onPressed: _saveConfig),
+                    ],
+                  ),
+                if (!_autoTime)
+                  Container(
+                    margin: const EdgeInsets.only(top: 6),
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(color: Colors.amber.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(8)),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.warning_amber, size: 16, color: Colors.amber),
+                        const SizedBox(width: 6),
+                        const Expanded(
+                          child: Text('"الوقت التلقائي" مقفول في الموبايل — الوقت على الفيديو ممكن يبقى غلط. فعّله من الإعدادات.',
+                              style: TextStyle(fontSize: 10)),
+                        ),
+                        TextButton(
+                          onPressed: () => _bridge.openSettings('android.settings.DATE_SETTINGS'),
+                          child: const Text('ضبط', style: TextStyle(fontSize: 10)),
+                        ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                const Text('إظهار إن الموبايل بيسجل:', style: TextStyle(fontSize: 11)),
+                const SizedBox(height: 4),
+                SegmentedButton<String>(
+                  showSelectedIcon: false,
+                  style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                  segments: const [
+                    ButtonSegment(value: 'overlay', label: Text('دايرة حمرا', style: TextStyle(fontSize: 10))),
+                    ButtonSegment(value: 'notification', label: Text('إشعار بس', style: TextStyle(fontSize: 10))),
+                    ButtonSegment(value: 'hidden', label: Text('هادئ', style: TextStyle(fontSize: 10))),
+                  ],
+                  selected: {_indicatorMode},
+                  onSelectionChanged: (s) async {
+                    setState(() => _indicatorMode = s.first);
+                    await _saveConfig();
+                  },
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _indicatorMode == 'overlay'
+                      ? (_overlayAllowed
+                          ? 'دايرة حمرا بتنور فوق أي تطبيق طول ما فيه تسجيل.'
+                          : 'محتاج صلاحية "الظهور فوق التطبيقات" عشان الدايرة تظهر.')
+                      : _indicatorMode == 'notification'
+                          ? 'إشعار عادي في شريط الإشعارات بس.'
+                          : 'إشعار مصغّر من غير أيقونة في الشريط. أندرويد نفسه هيفضل يظهر نقطة الكاميرا الخضرا.',
+                  style: const TextStyle(fontSize: 9, color: Colors.white60),
+                ),
+                if (_indicatorMode == 'overlay' && !_overlayAllowed)
+                  TextButton(
+                    onPressed: () async {
+                      await _bridge.requestOverlay();
+                      await Future.delayed(const Duration(seconds: 1));
+                      await _loadAll();
+                    },
+                    child: const Text('اسمح بالظهور فوق التطبيقات', style: TextStyle(fontSize: 10)),
+                  ),
+              ],
+            ),
+          ),
+        ),
+
+        const SizedBox(height: 8),
+
+        // 2c. Google Drive backup
+        _buildDriveCard(),
+
+        const SizedBox(height: 8),
+
         // 3. Smart Multi-Schedule + Cooling Intervals
         Card(
           margin: EdgeInsets.zero,
@@ -517,6 +676,109 @@ class _SchedulerTabState extends State<SchedulerTab> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildDriveCard() {
+    final connected = _drive['connected'] == true;
+    final enabled = _drive['enabled'] == true;
+    final email = (_drive['email'] as String?) ?? '';
+    final usedGb = ((_drive['quotaUsedGb'] as num?) ?? 0).toDouble();
+    final limitGb = ((_drive['quotaLimitGb'] as num?) ?? 0).toDouble();
+    final uploadedCount = (_drive['uploadedCount'] as int?) ?? 0;
+    final lastResult = (_drive['lastResult'] as String?) ?? '';
+    final lastRun = _fmtLastRun((_drive['lastRunMs'] as int?) ?? 0);
+    final folderLink = _drive['folderLink'] as String?;
+
+    Widget sw(String title, String key, bool def, {String? sub}) => SwitchListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: Text(title, style: const TextStyle(fontSize: 11)),
+          subtitle: sub == null ? null : Text(sub, style: const TextStyle(fontSize: 9)),
+          value: (_drive[key] as bool?) ?? def,
+          onChanged: (v) => _driveSave({key: v}),
+        );
+
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.cloud_upload, size: 18, color: Colors.tealAccent),
+                const SizedBox(width: 6),
+                const Expanded(
+                  child: Text('رفع التسجيلات على Google Drive', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                ),
+                if (connected)
+                  Switch(
+                    value: enabled,
+                    onChanged: (v) => _driveSave({'enabled': v}),
+                  ),
+              ],
+            ),
+            if (!connected) ...[
+              const Text(
+                'التسجيلات بتترفع على حساب جوجل بتاعك (15 جيجا مجاناً أو مساحتك المدفوعة) في فولدر FlipGuard مقسم بالأيام. '
+                'التطبيق بيشوف الملفات اللي هو رفعها بس، مش باقي الدرايف.',
+                style: TextStyle(fontSize: 10, color: Colors.white70),
+              ),
+              const SizedBox(height: 6),
+              FilledButton.icon(
+                onPressed: _driveBusy ? null : _driveConnect,
+                icon: const Icon(Icons.login, size: 16),
+                label: Text(_driveBusy ? 'جاري الربط...' : 'اربط حساب جوجل'),
+              ),
+            ] else ...[
+              Text(
+                '$email${limitGb > 0 ? '  •  مستخدم ${usedGb.toStringAsFixed(1)} من ${limitGb.toStringAsFixed(0)} جيجا' : ''}',
+                style: const TextStyle(fontSize: 10, color: Colors.white70),
+              ),
+              Text('اترفع $uploadedCount تسجيل${lastRun.isNotEmpty ? ' • آخر محاولة $lastRun' : ''}',
+                  style: const TextStyle(fontSize: 10, color: Colors.white54)),
+              if (lastResult.isNotEmpty) Text(lastResult, style: const TextStyle(fontSize: 10, color: Colors.tealAccent)),
+              if (enabled) ...[
+                sw('على الواي فاي بس', 'wifiOnly', true, sub: 'عشان ما يصرفش الباقة'),
+                sw('وهو بيشحن بس', 'chargingOnly', false, sub: 'أوفر للبطارية والحرارة'),
+                sw('ارفع فيديوهات الكاميرا العادية كمان', 'includeCamera', true),
+                sw('امسح من الموبايل بعد الرفع', 'deleteAfter', false, sub: 'يوفر مساحة — الأصل يفضل على الدرايف'),
+              ],
+              Wrap(
+                spacing: 6,
+                children: [
+                  if (enabled)
+                    ActionChip(
+                      avatar: const Icon(Icons.sync, size: 14),
+                      label: const Text('ارفع دلوقتي', style: TextStyle(fontSize: 10)),
+                      onPressed: () async {
+                        await _bridge.driveUploadNow();
+                        await Future.delayed(const Duration(seconds: 2));
+                        await _loadAll();
+                      },
+                    ),
+                  if (folderLink != null && folderLink.isNotEmpty)
+                    ActionChip(
+                      avatar: const Icon(Icons.folder_open, size: 14),
+                      label: const Text('افتح الفولدر / شاركه', style: TextStyle(fontSize: 10)),
+                      onPressed: () => _bridge.openUrl(folderLink),
+                    ),
+                  ActionChip(
+                    avatar: const Icon(Icons.logout, size: 14),
+                    label: const Text('فصل الحساب', style: TextStyle(fontSize: 10)),
+                    onPressed: () async {
+                      final st = await _bridge.driveDisconnect();
+                      if (mounted) setState(() => _drive = st);
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 

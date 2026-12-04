@@ -380,6 +380,31 @@ class HubBridge {
     await _methods.invokeMethod('cctvStopService');
   }
 
+  // Google Drive backup
+  Future<Map<String, dynamic>> driveStatus() async {
+    final res = await _methods.invokeMethod<Map>('driveStatus');
+    return Map<String, dynamic>.from(res ?? {});
+  }
+
+  Future<Map<String, dynamic>> driveConnect() async {
+    final res = await _methods.invokeMethod<Map>('driveConnect');
+    return Map<String, dynamic>.from(res ?? {});
+  }
+
+  Future<Map<String, dynamic>> driveDisconnect() async {
+    final res = await _methods.invokeMethod<Map>('driveDisconnect');
+    return Map<String, dynamic>.from(res ?? {});
+  }
+
+  Future<Map<String, dynamic>> driveSaveSettings(Map<String, dynamic> settings) async {
+    final res = await _methods.invokeMethod<Map>('driveSaveSettings', settings);
+    return Map<String, dynamic>.from(res ?? {});
+  }
+
+  Future<void> driveUploadNow() async {
+    await _methods.invokeMethod('driveUploadNow');
+  }
+
   Future<String?> toggleFileServer(bool enable) async {
     return await _methods.invokeMethod<String>('toggleFileServer', {'enable': enable});
   }

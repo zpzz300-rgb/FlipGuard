@@ -113,6 +113,12 @@
             android:taskAffinity="com.flipcover.flip_cover_hub.cctvlauncher"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- Google Drive uploads of finished recordings (Wi-Fi / charging constraints). -->
+        <service
+            android:name=".DriveUploadJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- Background GitHub update checks (every ~6h). -->
         <service
             android:name=".UpdateJobService"

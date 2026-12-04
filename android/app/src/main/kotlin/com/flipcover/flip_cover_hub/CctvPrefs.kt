@@ -62,6 +62,14 @@ object CctvPrefs {
     private const val KEY_TG_CHAT = "cctv_tg_chat"
     private const val KEY_SCHEDULER_ENABLED = "cctv_scheduler_enabled"
     private const val KEY_CCTV_SHOULD_RUN = "cctv_should_run"
+    private const val KEY_STAMP = "rec_timestamp"
+    private const val KEY_CAM_LABEL = "rec_cam_label"
+    private const val KEY_INDICATOR = "rec_indicator_mode"
+
+    /** How the user is told that recording is running. */
+    const val INDICATOR_OVERLAY = "overlay"           // red dot over every app + notification
+    const val INDICATOR_NOTIFICATION = "notification" // notification only
+    const val INDICATOR_HIDDEN = "hidden"             // silent, minimised notification only
     const val REQ_DEFERRED_START = 9001
 
     private fun prefs(ctx: Context) =
@@ -103,9 +111,16 @@ object CctvPrefs {
             "motionOnly" to p.getBoolean(KEY_MOTION_ONLY, false),
             "tgToken" to (p.getString(KEY_TG_TOKEN, "") ?: ""),
             "tgChatId" to (p.getString(KEY_TG_CHAT, "") ?: ""),
-            "schedulerEnabled" to p.getBoolean(KEY_SCHEDULER_ENABLED, false)
+            "schedulerEnabled" to p.getBoolean(KEY_SCHEDULER_ENABLED, false),
+            "stampEnabled" to p.getBoolean(KEY_STAMP, true),
+            "camLabel" to (p.getString(KEY_CAM_LABEL, "") ?: ""),
+            "indicatorMode" to (p.getString(KEY_INDICATOR, INDICATOR_OVERLAY) ?: INDICATOR_OVERLAY)
         )
     }
+
+    fun isStampEnabled(ctx: Context) = prefs(ctx).getBoolean(KEY_STAMP, true)
+    fun camLabel(ctx: Context) = prefs(ctx).getString(KEY_CAM_LABEL, "") ?: ""
+    fun indicatorMode(ctx: Context) = prefs(ctx).getString(KEY_INDICATOR, INDICATOR_OVERLAY) ?: INDICATOR_OVERLAY
 
     fun saveConfig(ctx: Context, map: Map<String, Any?>) {
         val ed = prefs(ctx).edit()
@@ -120,6 +135,9 @@ object CctvPrefs {
         (map["tgToken"] as? String)?.let { ed.putString(KEY_TG_TOKEN, it) }
         (map["tgChatId"] as? String)?.let { ed.putString(KEY_TG_CHAT, it) }
         (map["schedulerEnabled"] as? Boolean)?.let { ed.putBoolean(KEY_SCHEDULER_ENABLED, it) }
+        (map["stampEnabled"] as? Boolean)?.let { ed.putBoolean(KEY_STAMP, it) }
+        (map["camLabel"] as? String)?.let { ed.putString(KEY_CAM_LABEL, it.take(40)) }
+        (map["indicatorMode"] as? String)?.let { ed.putString(KEY_INDICATOR, it) }
         ed.apply()
     }
 

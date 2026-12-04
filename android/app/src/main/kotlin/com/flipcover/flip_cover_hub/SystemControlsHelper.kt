@@ -438,7 +438,8 @@ class SystemControlsHelper(private val context: Context) {
             MediaStore.Files.FileColumns.HEIGHT,
             MediaStore.Files.FileColumns.DATE_ADDED,
             MediaStore.Files.FileColumns.DURATION,
-            MediaStore.Files.FileColumns.DATA
+            MediaStore.Files.FileColumns.DATA,
+            MediaStore.MediaColumns.DATE_TAKEN
         )
         val selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE}=? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"
         val selectionArgs = arrayOf(
@@ -457,6 +458,8 @@ class SystemControlsHelper(private val context: Context) {
                 val hCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.HEIGHT)
                 val durCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DURATION)
                 val dataCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATA)
+                val addedCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_ADDED)
+                val takenCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
 
                 var count = 0
                 while (cursor.moveToNext() && count < limit) {
@@ -476,7 +479,10 @@ class SystemControlsHelper(private val context: Context) {
                             "isVideo" to isVideo,
                             "width" to cursor.getInt(wCol),
                             "height" to cursor.getInt(hCol),
-                            "durationMs" to cursor.getLong(durCol)
+                            "durationMs" to cursor.getLong(durCol),
+                            // When it was recorded (start time), for the gallery labels.
+                            "dateMs" to ((if (takenCol >= 0) cursor.getLong(takenCol) else 0L)
+                                .takeIf { it > 0L } ?: (cursor.getLong(addedCol) * 1000L))
                         )
                     )
                     count++

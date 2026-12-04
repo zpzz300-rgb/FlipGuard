@@ -30,6 +30,7 @@ import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -59,6 +60,7 @@ class SurveillanceForegroundService : LifecycleService() {
 
     companion object {
         private const val CHANNEL_ID = "flip_cctv_channel"
+        private const val QUIET_CHANNEL_ID = "flip_cctv_quiet"
         private const val NOTIF_ID = 7788
         const val ACTION_START = "com.flipcover.flip_cover_hub.START_SURV"
         const val ACTION_STOP = "com.flipcover.flip_cover_hub.STOP_SURV"
@@ -155,6 +157,7 @@ class SurveillanceForegroundService : LifecycleService() {
     private var prevMotionGrid: IntArray? = null
     private var lastMotionAnalysisMs = 0L
     private var recoveryAttempts = 0
+    private var stampOverlay: TimestampOverlay? = null
     private var telephonyCallbackRef: Any? = null
 
     private val handler = Handler(Looper.getMainLooper())
@@ -251,6 +254,8 @@ class SurveillanceForegroundService : LifecycleService() {
             cameraProvider?.unbindAll()
         } catch (_: Exception) {
         }
+        closeStamp()
+        RecordingIndicator.setActive(this, "cctv", false)
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -297,12 +302,21 @@ class SurveillanceForegroundService : LifecycleService() {
                     recorderBuilder.setTargetVideoEncodingBitRate(1_500_000)
                 }
 
-                val vidCap = VideoCapture.Builder(recorderBuilder.build()).build()
+                // Actually run the sensor at the chosen FPS. Before, "15 FPS" only lowered
+                // the bitrate while the camera kept processing 30 frames/s (extra heat).
+                val vidBuilder = VideoCapture.Builder(recorderBuilder.build())
+                pickFrameRate(provider, selector, fps)?.let { vidBuilder.setTargetFrameRate(it) }
+                val vidCap = vidBuilder.build()
                 videoCapture = vidCap
 
+                closeStamp()
+                val stamp = if (CctvPrefs.isStampEnabled(this)) TimestampOverlay(CctvPrefs.camLabel(this)) else null
+                stampOverlay = stamp
+
+                var analysis: ImageAnalysis? = null
                 if (motionOnly) {
                     // Small frames are enough for motion detection and keep the CPU (and heat) low.
-                    val analysis = ImageAnalysis.Builder()
+                    analysis = ImageAnalysis.Builder()
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .setResolutionSelector(
                             ResolutionSelector.Builder()
@@ -315,21 +329,48 @@ class SurveillanceForegroundService : LifecycleService() {
                                 .build()
                         )
                         .build()
-                    analysis.setAnalyzer(analysisExecutor) { img ->
-                        analyzeMotion(img)
-                    }
-                    provider.bindToLifecycle(this, selector, vidCap, analysis)
+                        .also { it.setAnalyzer(analysisExecutor) { img -> analyzeMotion(img) } }
                     lastMotionMs = System.currentTimeMillis()
-                    updateNotification("وضع كشف الحركة نشط ($qualityStr • ${fps}fps)")
-                } else {
-                    provider.bindToLifecycle(this, selector, vidCap)
                 }
+
+                fun group(withStamp: Boolean): UseCaseGroup {
+                    val b = UseCaseGroup.Builder().addUseCase(vidCap)
+                    analysis?.let { b.addUseCase(it) }
+                    if (withStamp && stamp != null) b.addEffect(stamp.effect)
+                    return b.build()
+                }
+                try {
+                    provider.bindToLifecycle(this, selector, group(withStamp = true))
+                } catch (e: Exception) {
+                    // Never lose the recording because of the overlay: retry without it.
+                    if (stamp == null) throw e
+                    provider.unbindAll()
+                    closeStamp()
+                    provider.bindToLifecycle(this, selector, group(withStamp = false))
+                }
+                if (motionOnly) updateNotification("وضع كشف الحركة نشط ($qualityStr • ${fps}fps)")
 
                 startNewChunk()
             } catch (e: Exception) {
                 scheduleAutoRecovery("تعذر تشغيل الكاميرا (${e.message})")
             }
         }, serviceExecutor)
+    }
+
+    /** Picks a supported AE frame-rate range for [fps], preferring a fixed [fps, fps]. */
+    private fun pickFrameRate(provider: ProcessCameraProvider, selector: CameraSelector, fps: Int): Range<Int>? {
+        return try {
+            val ranges = provider.getCameraInfo(selector).supportedFrameRateRanges
+            ranges.firstOrNull { it.lower == fps && it.upper == fps }
+                ?: ranges.filter { it.upper == fps }.maxByOrNull { it.lower }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun closeStamp() {
+        stampOverlay?.close()
+        stampOverlay = null
     }
 
     @SuppressLint("MissingPermission")
@@ -378,6 +419,7 @@ class SurveillanceForegroundService : LifecycleService() {
                         is VideoRecordEvent.Start -> {
                             chunksRecorded++
                             recoveryAttempts = 0
+                            RecordingIndicator.setActive(this, "cctv", true)
                             updateNotification("يسجل في الخلفية ($qualityStr • ${fps}fps) | مقطع #$chunksRecorded | ${"%.1f".format(currentTempC)}°C")
                             handler.removeCallbacks(chunkRollRunnable)
                             handler.postDelayed(chunkRollRunnable, TimeUnit.MINUTES.toMillis(chunkMin.toLong()))
@@ -385,15 +427,23 @@ class SurveillanceForegroundService : LifecycleService() {
                         is VideoRecordEvent.Finalize -> {
                             activeRecording = null
                             handler.removeCallbacks(chunkRollRunnable)
-                            if (isStopping) return@start
+                            // A finished clip is ready: let the Drive uploader pick it up.
+                            DriveUploader.onRecordingFinished(this)
+                            if (isStopping) {
+                                RecordingIndicator.setActive(this, "cctv", false)
+                                return@start
+                            }
+                            var continuing = false
                             if (event.hasError() && event.error != VideoRecordEvent.Finalize.ERROR_NONE) {
                                 scheduleAutoRecovery("خطأ تسجيل (${event.error}) — استعادة تلقائية")
                             } else if (!isCoolingPause) {
                                 val motionOnly = CctvPrefs.getConfig(this)["motionOnly"] as? Boolean ?: false
                                 if (!motionOnly || (System.currentTimeMillis() - lastMotionMs) < 45_000L) {
+                                    continuing = true
                                     handler.postDelayed({ startNewChunk() }, 600L)
                                 }
                             }
+                            if (!continuing) RecordingIndicator.setActive(this, "cctv", false)
                         }
                     }
                 }
@@ -605,8 +655,18 @@ class SurveillanceForegroundService : LifecycleService() {
                 NotificationManager.IMPORTANCE_LOW
             )
             nm.createNotificationChannel(ch)
+            // "Discreet" indicator mode: minimised, no status-bar icon, no sound.
+            // (Android still requires the notification and shows its own camera dot.)
+            nm.createNotificationChannel(
+                NotificationChannel(QUIET_CHANNEL_ID, "مراقبة (وضع هادئ)", NotificationManager.IMPORTANCE_MIN).apply {
+                    setShowBadge(false)
+                }
+            )
         }
     }
+
+    private fun channelForMode(): String =
+        if (CctvPrefs.indicatorMode(this) == CctvPrefs.INDICATOR_HIDDEN) QUIET_CHANNEL_ID else CHANNEL_ID
 
     private fun updateNotification(text: String) {
         currentStatusText = text
@@ -631,10 +691,14 @@ class SurveillanceForegroundService : LifecycleService() {
             stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Flip Cover Hub — CCTV")
+        val quiet = channelForMode() == QUIET_CHANNEL_ID
+        return NotificationCompat.Builder(this, channelForMode())
+            .setContentTitle("FlipGuard — مراقبة")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setColor(0xFFE53935.toInt())
+            .setPriority(if (quiet) NotificationCompat.PRIORITY_MIN else NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
             .setContentIntent(openPi)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_media_pause, "إيقاف المراقبة", stopPi)
@@ -714,6 +778,8 @@ class SurveillanceForegroundService : LifecycleService() {
             cameraProvider?.unbindAll()
         } catch (_: Exception) {
         }
+        closeStamp()
+        RecordingIndicator.setActive(this, "cctv", false)
         analysisExecutor.shutdownNow()
         networkExecutor.shutdownNow()
         releaseWakeLock()

@@ -40,6 +40,20 @@ class _GalleryTabState extends State<GalleryTab> {
     return bytes;
   }
 
+  static String _two(int v) => v.toString().padLeft(2, '0');
+
+  /// "12-04 15:30→16:00" for videos, "12-04 15:30" for photos.
+  String _whenLabel(int dateMs, int durMs) {
+    if (dateMs <= 0) return '';
+    final s = DateTime.fromMillisecondsSinceEpoch(dateMs);
+    var label = '${_two(s.month)}-${_two(s.day)} ${_two(s.hour)}:${_two(s.minute)}';
+    if (durMs > 0) {
+      final e = s.add(Duration(milliseconds: durMs));
+      label += '→${_two(e.hour)}:${_two(e.minute)}';
+    }
+    return label;
+  }
+
   Future<void> _openInApp(Map<String, dynamic> item) async {
     final deleted = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
@@ -91,8 +105,8 @@ class _GalleryTabState extends State<GalleryTab> {
           final item = _media[i];
           final uri = (item['uri'] as String?) ?? '';
           final isVideo = item['isVideo'] == true;
-          final w = (item['width'] as int?) ?? 0;
-          final h = (item['height'] as int?) ?? 0;
+          final dateMs = (item['dateMs'] as int?) ?? 0;
+          final durMs = (item['durationMs'] as int?) ?? 0;
 
           return InkWell(
             onTap: () => _openInApp(item),
@@ -123,8 +137,9 @@ class _GalleryTabState extends State<GalleryTab> {
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
                     color: Colors.black.withValues(alpha: 0.68),
+                    // When it was recorded (and for videos, start → end time).
                     child: Text(
-                      w > 0 && h > 0 ? '${w}x$h' : (isVideo ? 'VIDEO' : 'IMG'),
+                      _whenLabel(dateMs, isVideo ? durMs : 0),
                       style: const TextStyle(fontSize: 8, color: Colors.white),
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.center,

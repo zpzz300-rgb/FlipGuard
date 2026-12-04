@@ -36,6 +36,7 @@ import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import androidx.camera.core.TorchState
+import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.extensions.ExtensionMode
@@ -76,6 +77,7 @@ object CameraEngine {
     private var aiTargetsConfig: String = "person, ball"
     private var aiGeminiKeyConfig: String = ""
     private var aiTracker: AiCameraTracker? = null
+    private var stampOverlay: TimestampOverlay? = null
 
     private var isVideoMode: Boolean = false
     private var aspectMode: String = "4:3" // "4:3", "16:9"
@@ -398,19 +400,37 @@ object CameraEngine {
                 val vid = vidBuilder.build()
                 videoCapture = vid
                 imageCapture = null
+                var analysis: ImageAnalysis? = null
                 if (aiAutoZoomEnabled) {
                     val tracker = ensureAiTracker()
-                    val analysis = ImageAnalysis.Builder()
+                    analysis = ImageAnalysis.Builder()
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
-                    analysis.setAnalyzer(barcodeExecutor) { proxy ->
-                        tracker.processFrame(proxy)
-                    }
-                    camera = provider.bindToLifecycle(owner, finalSelector, prev, vid, analysis)
-                } else {
-                    camera = provider.bindToLifecycle(owner, finalSelector, prev, vid)
+                        .also { it.setAnalyzer(barcodeExecutor) { proxy -> tracker.processFrame(proxy) } }
+                }
+                // Date/time stamp burned into the recorded video (preview stays clean).
+                stampOverlay?.close()
+                val ctx = appContext
+                val stamp = if (ctx != null && CctvPrefs.isStampEnabled(ctx)) TimestampOverlay(CctvPrefs.camLabel(ctx)) else null
+                stampOverlay = stamp
+                fun group(withStamp: Boolean): UseCaseGroup {
+                    val b = UseCaseGroup.Builder().addUseCase(prev).addUseCase(vid)
+                    analysis?.let { b.addUseCase(it) }
+                    if (withStamp && stamp != null) b.addEffect(stamp.effect)
+                    return b.build()
+                }
+                camera = try {
+                    provider.bindToLifecycle(owner, finalSelector, group(withStamp = true))
+                } catch (e: Exception) {
+                    if (stamp == null) throw e
+                    provider.unbindAll()
+                    stamp.close()
+                    stampOverlay = null
+                    provider.bindToLifecycle(owner, finalSelector, group(withStamp = false))
                 }
             } else {
+                stampOverlay?.close()
+                stampOverlay = null
                 val img = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                     .setFlashMode(flashMode)
@@ -701,6 +721,7 @@ object CameraEngine {
                     isRecording = true
                     isPaused = false
                     recordingSeconds = 0
+                    RecordingIndicator.setActive(ctx, "camera", true)
                     emitState()
                 }
                 is VideoRecordEvent.Status -> {
@@ -727,6 +748,8 @@ object CameraEngine {
                     isPaused = false
                     isMuted = false
                     activeRecording = null
+                    RecordingIndicator.setActive(ctx, "camera", false)
+                    DriveUploader.onRecordingFinished(ctx)
                     SurveillanceForegroundService.stopCameraKeepAliveOnly(ctx)
                     emit(
                         mapOf(
@@ -889,6 +912,8 @@ object CameraEngine {
         } catch (_: Exception) {
         }
         camera = null
+        stampOverlay?.close()
+        stampOverlay = null
         uiLifecycleOwner = null
         serviceLifecycleOwner = null
         aiTracker?.close()
