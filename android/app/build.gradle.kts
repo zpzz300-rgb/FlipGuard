@@ -77,6 +77,10 @@ dependencies {
     implementation("dev.rikka.shizuku:provider:$shizukuVersion")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.google.mlkit:object-detection:17.0.2")
+    // v1.10 on-device AI: person detector (EfficientDet-Lite0 in assets/models) and
+    // the face finder for "best face shot". Both run only after the motion grid fires.
+    implementation("com.google.ai.edge.litert:litert:1.4.2")
+    implementation("com.google.mlkit:face-detection:16.1.7")
     // Live view: WebRTC (prebuilt libwebrtc). Loaded only when a viewer connects.
     implementation("io.getstream:stream-webrtc-android:1.3.10")
 }

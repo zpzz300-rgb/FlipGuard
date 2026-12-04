@@ -393,6 +393,18 @@ class HubBridge {
     return await _methods.invokeMethod<String>('liveReset');
   }
 
+  /// Photo for the zone editor: {jpeg (bytes or null), fresh, running}.
+  Future<Map<String, dynamic>> zoneSnapshot() async {
+    final res = await _methods.invokeMethod<Map>('cctvZoneSnapshot');
+    return Map<String, dynamic>.from(res ?? {});
+  }
+
+  /// Saved best-face crops, newest first: [{uri, name, date}].
+  Future<List<Map<String, dynamic>>> facesList() async {
+    final res = await _methods.invokeMethod<List>('facesList') ?? [];
+    return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
   Future<void> saveCctvWindows(List<Map<String, dynamic>> windows) async {
     await _methods.invokeMethod('cctvSaveWindows', {'windows': windows});
   }

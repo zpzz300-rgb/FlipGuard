@@ -2,7 +2,9 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import '../services/hub_bridge.dart';
+import 'faces_screen.dart';
 import 'protection_screen.dart';
+import 'zones_screen.dart';
 
 /// Where a setting is stored.
 enum SStore { cctv, drive, update }
@@ -151,6 +153,45 @@ List<SNode> buildSettingsTree() => [
       ], sub: 'لما توصل للحد ده، الأقدم بيتمسح لوحده'),
     ]),
     SNode.info('مواعيد التشغيل', sub: 'الجداول اليومية موجودة في تبويب "مراقبة" تحت.'),
+  ]),
+  SNode.group('الذكاء: الأشخاص والوشوش', Icons.person_search, sub: 'إنذار للبني آدمين بس، مناطق بصباعك، أوضح لقطة للوش', [
+    SNode.toggle(
+      'الإنذار لما يظهر شخص بس',
+      'personOnly',
+      true,
+      sub: 'القطط والستاير والضل والنور ما يعملوش إنذار. بيشتغل على الموبايل من غير نت',
+    ),
+    SNode.action(
+      'حدد مناطق المراقبة بصباعك',
+      Icons.gesture,
+      (c, m) async {
+        final res = await Navigator.of(c).push<String>(
+          MaterialPageRoute(builder: (_) => ZonesScreen(initial: (m.cctv['zones'] as String?) ?? '')),
+        );
+        if (res != null) {
+          m.cctv['zones'] = res;
+          m.changed();
+        }
+      },
+      sub: 'مثلاً الباب أو الخزنة: الإنذار يجي لما حد يدخل المكان ده بس',
+    ),
+    SNode.custom('حالة المناطق', (c, m) => _ZonesSummary(model: m)),
+    SNode.toggle(
+      'احفظ أوضح لقطة لوش كل حد يدخل',
+      'faceShots',
+      true,
+      sub: 'بياخد كذا صورة وهو داخل ويحتفظ بالأوضح بس',
+    ),
+    SNode.toggle(
+      'ابعتلي لقطة الوش على تليجرام',
+      'faceToTelegram',
+      true,
+      sub: 'لما الإنذار يكون شغّال',
+      visible: (m) => m.telegramReady && m.cctv['faceShots'] != false,
+    ),
+    SNode.action('ألبوم الوشوش', Icons.face, (c, m) async {
+      await Navigator.of(c).push(MaterialPageRoute(builder: (_) => const FacesScreen()));
+    }, sub: 'كل اللي دخلوا، متقسمين بالأيام'),
   ]),
   SNode.group('الوقت ومؤشر التسجيل', Icons.schedule, sub: 'التاريخ على الفيديو، النقطة الحمرا', [
     SNode.toggle('اطبع التاريخ والوقت على الفيديو', 'stampEnabled', true, sub: 'على الفيديو والصور اللي بتتبعت'),
@@ -448,6 +489,7 @@ class _StatusStrip extends StatelessWidget {
       children: [
         chip('تليجرام', model.telegramReady),
         chip('إنذار الحركة', c['motionAlert'] != false && c['alertsArmed'] != false && model.telegramReady),
+        chip('أشخاص بس', c['personOnly'] != false),
         chip('التاريخ على الفيديو', c['stampEnabled'] != false),
         chip('تبريد تلقائي', c['thermalGuard'] != false),
         chip('Google Drive', model.drive['enabled'] == true),
@@ -951,6 +993,39 @@ class _LiveLinkCardState extends State<_LiveLinkCard> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// One line saying what the zones are now.
+class _ZonesSummary extends StatelessWidget {
+  final SettingsModel model;
+  const _ZonesSummary({required this.model});
+
+  @override
+  Widget build(BuildContext context) {
+    final z = (model.cctv['zones'] as String?) ?? '';
+    final n = z.split('').where((ch) => ch == '1').length;
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(12)),
+      child: Row(
+        children: [
+          Icon(n == 0 ? Icons.crop_free : Icons.grid_on, color: n == 0 ? Colors.white54 : Colors.greenAccent),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              n == 0 ? 'دلوقتي بيراقب الصورة كلها' : 'دلوقتي بيراقب $n مربع بس من الصورة',
+              style: const TextStyle(fontSize: 13),
+            ),
+          ),
+          if (n > 0)
+            TextButton(
+              onPressed: () => model.setKey(SStore.cctv, 'zones', ''),
+              child: const Text('رجّعها الصورة كلها'),
+            ),
+        ],
       ),
     );
   }

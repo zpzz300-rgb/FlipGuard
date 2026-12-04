@@ -92,6 +92,16 @@ object CctvPrefs {
     private const val KEY_LIVE_TOPIC = "live_topic"
     private const val KEY_LIVE_KEY = "live_key"
 
+    // On-device AI (v1.10): person-only alerts, finger-drawn zones, best face shot
+    private const val KEY_PERSON_ONLY = "ai_person_only"
+    private const val KEY_ZONES = "ai_zones"
+    private const val KEY_FACE_SHOTS = "ai_face_shots"
+    private const val KEY_FACE_TG = "ai_face_tg"
+
+    /** Zones are a ZONE_COLS x ZONE_ROWS grid over the upright camera picture. */
+    const val ZONE_COLS = 12
+    const val ZONE_ROWS = 12
+
     /** The viewer page, served by GitHub Pages from docs/live in the repository. */
     const val LIVE_VIEWER_URL = "https://zpzz300-rgb.github.io/FlipGuard/live/"
 
@@ -160,9 +170,26 @@ object CctvPrefs {
             "liveEnabled" to p.getBoolean(KEY_LIVE, false),
             "liveAudio" to p.getBoolean(KEY_LIVE_AUDIO, true),
             "liveSaver" to p.getBoolean(KEY_LIVE_SAVER, false),
-            "liveMaxMin" to p.getInt(KEY_LIVE_MAX_MIN, 20)
+            "liveMaxMin" to p.getInt(KEY_LIVE_MAX_MIN, 20),
+            "personOnly" to p.getBoolean(KEY_PERSON_ONLY, true),
+            "zones" to zones(ctx),
+            "faceShots" to p.getBoolean(KEY_FACE_SHOTS, true),
+            "faceToTelegram" to p.getBoolean(KEY_FACE_TG, true)
         )
     }
+
+    fun personOnly(ctx: Context) = prefs(ctx).getBoolean(KEY_PERSON_ONLY, true)
+    fun faceShots(ctx: Context) = prefs(ctx).getBoolean(KEY_FACE_SHOTS, true)
+    fun faceToTelegram(ctx: Context) = prefs(ctx).getBoolean(KEY_FACE_TG, true)
+
+    /** "" = the whole picture; otherwise ZONE_COLS*ZONE_ROWS chars of '0'/'1', row by row. */
+    fun zones(ctx: Context): String {
+        val z = prefs(ctx).getString(KEY_ZONES, "") ?: ""
+        return if (z.length == ZONE_COLS * ZONE_ROWS && z.contains('1')) z else ""
+    }
+
+    private fun cleanZones(z: String): String =
+        if (z.length == ZONE_COLS * ZONE_ROWS && z.all { it == '0' || it == '1' } && z.contains('1')) z else ""
 
     fun liveEnabled(ctx: Context) = prefs(ctx).getBoolean(KEY_LIVE, false)
     fun liveAudio(ctx: Context) = prefs(ctx).getBoolean(KEY_LIVE_AUDIO, true)
@@ -251,6 +278,10 @@ object CctvPrefs {
         (map["liveAudio"] as? Boolean)?.let { ed.putBoolean(KEY_LIVE_AUDIO, it) }
         (map["liveSaver"] as? Boolean)?.let { ed.putBoolean(KEY_LIVE_SAVER, it) }
         (map["liveMaxMin"] as? Number)?.let { ed.putInt(KEY_LIVE_MAX_MIN, it.toInt()) }
+        (map["personOnly"] as? Boolean)?.let { ed.putBoolean(KEY_PERSON_ONLY, it) }
+        (map["zones"] as? String)?.let { ed.putString(KEY_ZONES, cleanZones(it)) }
+        (map["faceShots"] as? Boolean)?.let { ed.putBoolean(KEY_FACE_SHOTS, it) }
+        (map["faceToTelegram"] as? Boolean)?.let { ed.putBoolean(KEY_FACE_TG, it) }
         ed.apply()
     }
 

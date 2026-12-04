@@ -488,7 +488,7 @@ class MainActivity : FlutterActivity() {
                         val oldStamp = CctvPrefs.isStampEnabled(this) to CctvPrefs.camLabel(this)
                         fun remoteSig(): String {
                             val c = CctvPrefs.getConfig(this)
-                            return listOf("tgToken", "tgChatId", "remoteEnabled", "motionAlert", "motionOnly", "liveEnabled")
+                            return listOf("tgToken", "tgChatId", "remoteEnabled", "motionAlert", "motionOnly", "liveEnabled", "faceShots")
                                 .joinToString("|") { c[it].toString() }
                         }
                         val oldRemote = remoteSig()
@@ -556,6 +556,41 @@ class MainActivity : FlutterActivity() {
                         // The running stream must listen on the new topic with the new key.
                         SurveillanceForegroundService.refreshRemote(this)
                         result.success(CctvPrefs.liveUrl(this))
+                    }
+                    "cctvZoneSnapshot" -> {
+                        // A fresh photo from the running CCTV camera, else the last one we saw.
+                        bgExecutor.execute {
+                            val cache = java.io.File(filesDir, "zone_bg.jpg")
+                            val fresh = try {
+                                SurveillanceForegroundService.uiSnapshot()
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            if (fresh != null) {
+                                try {
+                                    cache.writeBytes(fresh)
+                                } catch (_: Exception) {
+                                }
+                            }
+                            val bytes = fresh ?: try {
+                                if (cache.exists()) cache.readBytes() else null
+                            } catch (_: Exception) {
+                                null
+                            }
+                            runOnUiThread {
+                                result.success(
+                                    mapOf(
+                                        "jpeg" to bytes,
+                                        "fresh" to (fresh != null),
+                                        "running" to SurveillanceForegroundService.isServiceRunning
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    "facesList" -> bgExecutor.execute {
+                        val list = listFaceShots()
+                        runOnUiThread { result.success(list) }
                     }
                     "cctvSaveWindows" -> {
                         val rawList = call.argument<List<*>>("windows") ?: emptyList<Any>()
@@ -650,6 +685,42 @@ class MainActivity : FlutterActivity() {
                 )
             }, 1200L)
         }
+    }
+
+    /** The saved best-face crops (newest first): {uri, name, date}. */
+    private fun listFaceShots(): List<Map<String, Any?>> {
+        val out = ArrayList<Map<String, Any?>>()
+        val col = android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(
+            android.provider.MediaStore.Images.Media._ID,
+            android.provider.MediaStore.Images.Media.DISPLAY_NAME,
+            android.provider.MediaStore.Images.Media.DATE_TAKEN,
+            android.provider.MediaStore.Images.Media.DATE_ADDED
+        )
+        val (sel, args) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?" to arrayOf("${FaceCollector.RELATIVE_DIR}/%")
+        } else {
+            "${android.provider.MediaStore.Images.Media.DISPLAY_NAME} LIKE ?" to arrayOf("FACE_%")
+        }
+        try {
+            contentResolver.query(col, projection, sel, args, "${android.provider.MediaStore.Images.Media.DATE_ADDED} DESC")?.use { c ->
+                val idI = c.getColumnIndexOrThrow(android.provider.MediaStore.Images.Media._ID)
+                val nameI = c.getColumnIndexOrThrow(android.provider.MediaStore.Images.Media.DISPLAY_NAME)
+                val takenI = c.getColumnIndexOrThrow(android.provider.MediaStore.Images.Media.DATE_TAKEN)
+                val addedI = c.getColumnIndexOrThrow(android.provider.MediaStore.Images.Media.DATE_ADDED)
+                while (c.moveToNext() && out.size < 500) {
+                    val uri = android.content.ContentUris.withAppendedId(col, c.getLong(idI))
+                    val taken = c.getLong(takenI)
+                    out += mapOf(
+                        "uri" to uri.toString(),
+                        "name" to (c.getString(nameI) ?: ""),
+                        "date" to (if (taken > 0) taken else c.getLong(addedI) * 1000L)
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return out
     }
 
     private fun emitEvent(data: Map<String, Any?>) {

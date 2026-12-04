@@ -66,6 +66,12 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
+// On-device AI timing (v1.10)
+private const val PERSON_WATCH_MS = 4_000L   // look for people this long after motion
+private const val VISIT_GAP_MS = 60_000L     // no person this long = the visit is over
+private const val MAX_SHOTS = 6              // face photos per visit
+private const val SHOT_EVERY_MS = 2_500L
+
 class SurveillanceForegroundService : LifecycleService() {
 
     companion object {
@@ -112,6 +118,19 @@ class SurveillanceForegroundService : LifecycleService() {
         @Volatile
         var chunksRecorded: Int = 0
             private set
+
+        @Volatile
+        private var instance: SurveillanceForegroundService? = null
+
+        /**
+         * A clean (no date stamp) upright photo from the running CCTV camera, for the zone
+         * editor's background. Null when CCTV isn't running. Blocks up to ~8 s: worker thread only.
+         */
+        fun uiSnapshot(): ByteArray? {
+            val s = instance ?: return null
+            if (!isServiceRunning) return null
+            return s.takeSnapshot(flash = false, stamp = false)
+        }
 
         fun start(context: Context) {
             // Remember that CCTV should be running so a system restart (null intent)
@@ -200,11 +219,34 @@ class SurveillanceForegroundService : LifecycleService() {
 
     @Volatile
     private var viewerWatching = false
+    private var liveSig: String? = null
+
+    // On-device AI (v1.10). Detector state lives on the analysis thread; face work on aiExecutor.
+    private var personDetector: PersonDetector? = null
+    private var personDetectorFailed = false
+    private var faces: FaceCollector? = null
+    private var personCheckUntil = 0L
+    private var lastPersonRunMs = 0L
+    private var lastPersonMs = 0L
+    private var visitActive = false
+    private var visitShots = 0
+    private var lastShotMs = 0L
+
+    @Volatile
+    private var shotBusy = false
+    private var zoneKey: String? = null
+    private var zoneMask: BooleanArray? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private val serviceExecutor by lazy { ContextCompat.getMainExecutor(this) }
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private val networkExecutor = Executors.newSingleThreadExecutor()
+    private val aiExecutor = Executors.newSingleThreadExecutor()
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+    }
 
     private val chunkRollRunnable = Runnable { rotateChunk() }
     private val recoveryRunnable = Runnable { startHeadlessCamera() }
@@ -247,7 +289,9 @@ class SurveillanceForegroundService : LifecycleService() {
         if (act == ACTION_REFRESH_REMOTE) {
             if (isServiceRunning) {
                 restartBot()
-                restartLive()
+                // Only when the live link itself changed: a Telegram or alert setting must
+                // not cut off someone who is watching right now.
+                if (currentLiveSig() != liveSig) restartLive()
                 // Motion alerts and the live view need the analysis stream: rebind if that changed.
                 if (wantsAnalysis() != analysisBound || CctvPrefs.liveEnabled(this) != analysisForLive) {
                     startHeadlessCameraAfterStop()
@@ -301,14 +345,18 @@ class SurveillanceForegroundService : LifecycleService() {
 
     private fun wantsMotion(): Boolean {
         val motionOnly = CctvPrefs.getConfig(this)["motionOnly"] as? Boolean ?: false
-        return motionOnly || (CctvPrefs.motionAlert(this) && CctvPrefs.telegramReady(this))
+        return motionOnly || (CctvPrefs.motionAlert(this) && CctvPrefs.telegramReady(this)) || CctvPrefs.faceShots(this)
     }
 
     private fun wantsAnalysis(): Boolean = wantsMotion() || CctvPrefs.liveEnabled(this)
 
+    private fun currentLiveSig(): String =
+        if (CctvPrefs.liveEnabled(this)) "on|" + CctvPrefs.liveSecrets(this).first else "off"
+
     private fun restartLive() {
         live?.stop()
         live = null
+        liveSig = currentLiveSig()
         if (viewerWatching) {
             viewerWatching = false
             updateNotification(currentStatusText)
@@ -370,7 +418,7 @@ class SurveillanceForegroundService : LifecycleService() {
     }
 
     private val remoteHandler = object : TelegramBot.Handler {
-        override fun snap(flash: Boolean): ByteArray? = takeSnapshot(flash)
+        override fun snap(flash: Boolean): ByteArray? = takeSnapshot(flash, stamp = true)
 
         override fun setTorch(on: Boolean): Boolean {
             val cam = boundCamera ?: return false
@@ -421,10 +469,38 @@ class SurveillanceForegroundService : LifecycleService() {
      * upright, shrinks it for Telegram and stamps the date/time on it, like the video.
      * Blocks the calling worker thread for up to ~8 seconds.
      */
-    private fun takeSnapshot(flash: Boolean): ByteArray? {
+    private fun takeSnapshot(flash: Boolean, stamp: Boolean): ByteArray? {
+        val (jpeg, rotation) = captureStill(flash) ?: return null
+        return try {
+            finishSnapshot(jpeg, rotation, stamp)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** Upright full-resolution photo (at most ~2000 px) for the face finder. */
+    private fun captureStillBitmap(): Bitmap? {
+        val (jpeg, rotation) = captureStill(false) ?: return null
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)
+            var sample = 1
+            while (maxOf(opts.outWidth, opts.outHeight) / (sample * 2) >= 2000) sample *= 2
+            val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                ?: return null
+            if (rotation == 0) decoded
+            else Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, Matrix().apply { postRotate(rotation.toFloat()) }, true)
+                .also { if (it !== decoded) decoded.recycle() }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** Raw JPEG + rotation from the still camera. Must not be called on the analysis thread. */
+    private fun captureStill(flash: Boolean): Pair<ByteArray, Int>? {
         val ic = imageCapture ?: return null
         val latch = CountDownLatch(1)
-        var result: ByteArray? = null
+        var result: Pair<ByteArray, Int>? = null
         handler.post {
             try {
                 ic.flashMode = if (flash) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
@@ -433,7 +509,7 @@ class SurveillanceForegroundService : LifecycleService() {
                         try {
                             val buf = image.planes[0].buffer
                             val bytes = ByteArray(buf.remaining()).also { buf.get(it) }
-                            result = finishSnapshot(bytes, image.imageInfo.rotationDegrees)
+                            result = bytes to image.imageInfo.rotationDegrees
                         } catch (_: Exception) {
                         } finally {
                             image.close()
@@ -453,7 +529,7 @@ class SurveillanceForegroundService : LifecycleService() {
         return result
     }
 
-    private fun finishSnapshot(jpeg: ByteArray, rotation: Int): ByteArray {
+    private fun finishSnapshot(jpeg: ByteArray, rotation: Int, stamp: Boolean): ByteArray {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)
         var sample = 1
@@ -465,7 +541,7 @@ class SurveillanceForegroundService : LifecycleService() {
                 .also { if (it !== decoded) decoded.recycle() }
         } else decoded
         val bmp = if (upright.isMutable) upright else upright.copy(Bitmap.Config.ARGB_8888, true).also { upright.recycle() }
-        if (CctvPrefs.isStampEnabled(this)) {
+        if (stamp && CctvPrefs.isStampEnabled(this)) {
             val c = Canvas(bmp)
             val size = bmp.width / 34f
             val text = SimpleDateFormat("yyyy-MM-dd EEE HH:mm:ss", Locale.US).format(Date()) +
@@ -511,29 +587,157 @@ class SurveillanceForegroundService : LifecycleService() {
             appendLine("🌡️ الحرارة: ${"%.1f".format(currentTempC)}°C")
             if (freeGb >= 0) appendLine("💾 مساحة فاضية: ${"%.1f".format(freeGb)} GB")
             appendLine("🛡️ إنذار الحركة: ${if (CctvPrefs.alertsArmed(this@SurveillanceForegroundService) && CctvPrefs.motionAlert(this@SurveillanceForegroundService)) "شغال" else "مقفول"}")
+            if (personAlertsActive()) appendLine("🧍 الإنذار بيجي لما يظهر شخص بس")
+            if (CctvPrefs.zones(this@SurveillanceForegroundService).isNotEmpty()) appendLine("🟩 مراقبة مناطق محددة بس")
             if (torchOn) appendLine("💡 النور شغال")
             append("FlipGuard v$version")
         }
     }
 
-    /** Sends a photo to Telegram when motion starts, at most once per cooldown. */
-    private fun maybeSendMotionAlert() {
+    /** True when alerts wait for a person (the detector loaded and the setting is on). */
+    private fun personAlertsActive(): Boolean = CctvPrefs.personOnly(this) && !personDetectorFailed
+
+    /** Could an alert be sent right now (armed, Telegram ready, not in the cooldown)? */
+    private fun alertPossible(now: Long): Boolean =
+        CctvPrefs.motionAlert(this) && CctvPrefs.alertsArmed(this) && CctvPrefs.telegramReady(this) &&
+            now - cameraReadyMs >= 20_000L && now - lastAlertMs >= CctvPrefs.alertCooldownMs(this)
+
+    /** Sends a photo to Telegram when motion (or a person) shows up, at most once per cooldown. */
+    private fun maybeSendMotionAlert(person: Boolean) {
         val now = System.currentTimeMillis()
-        if (!CctvPrefs.motionAlert(this) || !CctvPrefs.alertsArmed(this)) return
-        if (!CctvPrefs.telegramReady(this)) return
-        if (now - cameraReadyMs < 20_000L) return // ignore the exposure settling right after start
-        if (now - lastAlertMs < CctvPrefs.alertCooldownMs(this)) return
+        // ignore the exposure settling right after start, and respect the cooldown
+        if (!alertPossible(now)) return
         lastAlertMs = now
         val token = CctvPrefs.tgToken(this)
         val chat = CctvPrefs.tgChatId(this)
         networkExecutor.execute {
-            val jpeg = takeSnapshot(false)
+            val jpeg = takeSnapshot(flash = false, stamp = true)
             val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
             val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
-            val caption = "🚨 حركة في $label — $time\nابعت 🔔 جرس أو رسالة صوتية تتسمع في المكان"
+            val what = if (person) "🚶 فيه شخص في $label" else "🚨 حركة في $label"
+            val caption = "$what — $time\nابعت 🔔 جرس أو رسالة صوتية تتسمع في المكان"
             if (jpeg == null || !TelegramBot.sendPhoto(token, chat, jpeg, caption)) {
                 TelegramBot.sendText(token, chat, caption)
             }
+        }
+    }
+
+    // ───────────────────────── on-device AI (v1.10) ─────────────────────────
+
+    private fun currentZones(): BooleanArray? {
+        val z = CctvPrefs.zones(this)
+        if (z != zoneKey) {
+            zoneKey = z
+            zoneMask = if (z.isEmpty()) null else BooleanArray(z.length) { z[it] == '1' }
+        }
+        return zoneMask
+    }
+
+    private fun inZone(mask: BooleanArray, u: Float, v: Float): Boolean {
+        val c = (u * CctvPrefs.ZONE_COLS).toInt().coerceIn(0, CctvPrefs.ZONE_COLS - 1)
+        val r = (v * CctvPrefs.ZONE_ROWS).toInt().coerceIn(0, CctvPrefs.ZONE_ROWS - 1)
+        return mask[r * CctvPrefs.ZONE_COLS + c]
+    }
+
+    /** A person counts when their feet, or a fair part of their body, is inside a zone. */
+    private fun boxInZone(box: android.graphics.RectF, mask: BooleanArray): Boolean {
+        if (inZone(mask, box.centerX(), box.bottom - box.height() * 0.05f)) return true
+        var hits = 0
+        for (i in 0 until 5) for (j in 0 until 5) {
+            if (inZone(mask, box.left + box.width() * (i + 0.5f) / 5f, box.top + box.height() * (j + 0.5f) / 5f)) hits++
+        }
+        return hits >= 4
+    }
+
+    private fun detector(): PersonDetector? {
+        if (personDetector == null && !personDetectorFailed) {
+            personDetector = PersonDetector.create(applicationContext)
+            if (personDetector == null) personDetectorFailed = true
+        }
+        return personDetector
+    }
+
+    /** Runs on the analysis thread after the motion grid, for every analysed frame. */
+    private fun aiStep(img: ImageProxy, now: Long) {
+        endVisitIfIdle(now)
+        if (now > personCheckUntil) return
+        val wantFaces = CctvPrefs.faceShots(this)
+        val wantAlert = personAlertsActive() && alertPossible(now)
+        // Fast while there's something to gain, slow just to keep a visit alive.
+        val every = when {
+            wantAlert || (wantFaces && visitShots < MAX_SHOTS) -> 500L
+            visitActive -> 2_000L
+            else -> return
+        }
+        if (now - lastPersonRunMs < every) return
+        val det = detector() ?: return
+        lastPersonRunMs = now
+        val people = try {
+            det.detect(img)
+        } catch (_: Throwable) {
+            return
+        }
+        val mask = currentZones()
+        if (people.none { mask == null || boxInZone(it.box, mask) }) return
+        lastPersonMs = now
+        personCheckUntil = now + PERSON_WATCH_MS // keep looking while they're here
+        if (personAlertsActive()) maybeSendMotionAlert(person = true)
+        if (wantFaces) faceStep(img, now)
+    }
+
+    private fun faceStep(img: ImageProxy, now: Long) {
+        if (!visitActive) {
+            visitActive = true
+            visitShots = 0
+            lastShotMs = 0L
+        }
+        if (visitShots >= MAX_SHOTS || shotBusy || now - lastShotMs < SHOT_EVERY_MS) return
+        val fc = faces ?: FaceCollector(applicationContext).also { faces = it }
+        lastShotMs = now
+        visitShots++
+        shotBusy = true
+        // Prefer a full-resolution still; without one, use the (small) analysis frame.
+        val frame = if (imageCapture == null) personDetector?.frameToBitmap(img, 960) else null
+        if (imageCapture == null && frame == null) {
+            shotBusy = false
+            return
+        }
+        try {
+            aiExecutor.execute {
+                try {
+                    (frame ?: captureStillBitmap())?.let { fc.offer(it) }
+                } finally {
+                    shotBusy = false
+                }
+            }
+        } catch (_: Exception) {
+            frame?.recycle()
+            shotBusy = false
+        }
+    }
+
+    /** Analysis thread: closes the visit after a quiet minute and saves/sends the best face. */
+    private fun endVisitIfIdle(now: Long) {
+        if (!visitActive || now - lastPersonMs < VISIT_GAP_MS) return
+        finishVisit()
+    }
+
+    private fun finishVisit() {
+        visitActive = false
+        visitShots = 0
+        val fc = faces ?: return
+        try {
+            aiExecutor.execute {
+                val jpeg = fc.finishVisit() ?: return@execute
+                if (!CctvPrefs.faceToTelegram(this) || !CctvPrefs.alertsArmed(this) || !CctvPrefs.telegramReady(this)) return@execute
+                val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+                val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
+                TelegramBot.sendPhoto(
+                    CctvPrefs.tgToken(this), CctvPrefs.tgChatId(this), jpeg,
+                    "👤 أوضح لقطة لوش اللي دخل $label — $time"
+                )
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -547,7 +751,10 @@ class SurveillanceForegroundService : LifecycleService() {
         bot = null
         live?.stop()
         live = null
+        liveSig = null
         viewerWatching = false
+        // Keep the best face of a visit that was still going on.
+        runOnAnalysis { if (visitActive) finishVisit() }
         try {
             activeRecording?.stop()
         } catch (_: Exception) {
@@ -654,7 +861,12 @@ class SurveillanceForegroundService : LifecycleService() {
                                     live?.onFrame(img)
                                 } catch (_: Throwable) {
                                 }
-                                if (motionOn) analyzeMotion(img) else img.close()
+                                try {
+                                    if (motionOn) analyzeMotion(img)
+                                } catch (_: Throwable) {
+                                } finally {
+                                    img.close()
+                                }
                             }
                         }
                     lastMotionMs = System.currentTimeMillis()
@@ -853,9 +1065,19 @@ class SurveillanceForegroundService : LifecycleService() {
         }
     }
 
+    private fun runOnAnalysis(r: () -> Unit) {
+        try {
+            analysisExecutor.execute { r() }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun checkThermalAndMotion() {
         // Renew the wake lock: a single 24h acquire used to expire silently on long sessions.
         acquireWakeLock()
+        // Close a finished visit even when no frames arrive (cooling pause, camera retrying).
+        val nowMs = System.currentTimeMillis()
+        runOnAnalysis { endVisitIfIdle(nowMs) }
 
         val battIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val tenths = battIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
@@ -939,13 +1161,25 @@ class SurveillanceForegroundService : LifecycleService() {
      * average brightness is compared with the previous frame. A person walking through a
      * corner changes a few cells strongly, which the old whole-frame average missed.
      * Runs at most ~3 times per second to keep CPU use (and heat) low.
+     * Motion then wakes the person detector for a few seconds ([aiStep]).
+     * Does not close [image]: the analyzer does.
      */
     private fun analyzeMotion(image: ImageProxy) {
         try {
             val now = System.currentTimeMillis()
             if (now - lastMotionAnalysisMs < 350L) return
             lastMotionAnalysisMs = now
+            try {
+                motionGrid(image, now)
+            } finally {
+                aiStep(image, now)
+            }
+        } catch (_: Exception) {
+        }
+    }
 
+    private fun motionGrid(image: ImageProxy, now: Long) {
+        run {
             val plane = image.planes[0]
             val buffer = plane.buffer
             val rowStride = plane.rowStride
@@ -981,26 +1215,37 @@ class SurveillanceForegroundService : LifecycleService() {
             prevMotionGrid = grid
             if (prev == null) return
 
+            val mask = currentZones()
+            val rot = image.imageInfo.rotationDegrees
             var changedCells = 0
+            var zoneCells = 0
             var globalShift = 0
             for (i in grid.indices) {
                 val d = grid[i] - prev[i]
                 globalShift += d
-                if (abs(d) > 18) changedCells++
+                if (abs(d) > 18) {
+                    changedCells++
+                    if (mask != null) {
+                        val (u, v) = PersonDetector.toUpright(((i % cols) + 0.5f) / cols, ((i / cols) + 0.5f) / rows, rot)
+                        if (inZone(mask, u, v)) zoneCells++
+                    }
+                }
             }
             // Ignore lights switching on/off: if (almost) every cell moved the same way,
             // it is an exposure change, not motion.
             val uniformChange = abs(globalShift / grid.size) > 14 && changedCells > grid.size * 0.85
             if (changedCells >= 2 && !uniformChange) {
-                lastMotionMs = System.currentTimeMillis()
-                if (changedCells >= 3) maybeSendMotionAlert()
+                lastMotionMs = now
+                // Something moved: let the person detector look for a few seconds.
+                personCheckUntil = maxOf(personCheckUntil, now + PERSON_WATCH_MS)
+                // Plain motion alerts only when not waiting for a person. Zones: motion
+                // inside the drawn area only. (Recording itself reacts to any motion.)
+                val alertWorthy = if (mask == null) changedCells >= 3 else zoneCells >= 2
+                if (alertWorthy && !personAlertsActive()) maybeSendMotionAlert(person = false)
                 if (activeRecording == null && !isCoolingPause && !isStopping) {
                     handler.post { startNewChunk() }
                 }
             }
-        } catch (_: Exception) {
-        } finally {
-            image.close()
         }
     }
 
@@ -1167,9 +1412,23 @@ class SurveillanceForegroundService : LifecycleService() {
         }
         closeStamp()
         RecordingIndicator.setActive(this, "cctv", false)
-        analysisExecutor.shutdownNow()
+        // The camera is unbound: no more frames. Save a visit in progress, then free the models.
+        runOnAnalysis {
+            if (visitActive) finishVisit()
+            personDetector?.close()
+            personDetector = null
+            val fc = faces
+            faces = null
+            try {
+                aiExecutor.execute { fc?.close() }
+            } catch (_: Exception) {
+            }
+            aiExecutor.shutdown()
+        }
+        analysisExecutor.shutdown()
         networkExecutor.shutdownNow()
         releaseWakeLock()
+        if (instance === this) instance = null
         super.onDestroy()
     }
 }
