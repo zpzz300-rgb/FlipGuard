@@ -285,313 +285,400 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: (_) => _onUserActivity(),
-      child: Stack(
-        children: [
-          Scaffold(
-            body: SafeArea(
-              child: Column(
-                children: [
-                  Expanded(
-                    child: IndexedStack(
-                      index: _tabIndex,
-                      children: [
-                        CameraTab(
-                          onOpenGallery: () => setState(() => _tabIndex = 4),
-                          onLockChanged: (locked) => setState(() => _touchLocked = locked),
-                        ),
-                        const ControlsTab(),
-                        const VoiceTab(),
-                        SchedulerTab(
-                          active: _tabIndex == 3,
-                          onOpenCamera: () => setState(() => _tabIndex = 0),
-                          onBlackoutChanged: _setBlackout,
-                        ),
-                        const GalleryTab(),
-                      ],
-                    ),
-                  ),
-                  if (!_touchLocked)
-                    Container(
-                      height: 44,
-                      color: const Color(0xFF101316),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceAround,
+      // The overlays below sit outside the Scaffold: without a Material ancestor their
+      // text renders red/underlined and switches/buttons throw (grey error box).
+      child: Material(
+        type: MaterialType.transparency,
+        child: Stack(
+          children: [
+            Scaffold(
+              body: SafeArea(
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: IndexedStack(
+                        index: _tabIndex,
                         children: [
-                          _navItem(0, Icons.camera_alt, 'كاميرا'),
-                          _navItem(1, Icons.tune, 'خدمات'),
-                          _navItem(2, Icons.mic, 'صوت'),
-                          _navItem(3, Icons.schedule, 'مراقبة'),
-                          _navItem(4, Icons.photo_library, 'استوديو'),
-                          InkWell(
-                            onTap: _openSettings,
-                            child: const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 4),
-                              child: Icon(Icons.settings, size: 18, color: Colors.white60),
-                            ),
+                          CameraTab(
+                            onOpenGallery: () => setState(() => _tabIndex = 4),
+                            onLockChanged: (locked) => setState(() => _touchLocked = locked),
                           ),
-                          InkWell(
-                            onTap: () {
-                              setState(() => _showUpdateDialog = true);
-                              _checkGitHubUpdate(silent: false);
-                            },
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 4),
-                              child: Stack(
-                                clipBehavior: Clip.none,
-                                children: [
-                                  Icon(
-                                    Icons.system_update,
-                                    size: 18,
-                                    color: _updateAvailable ? Colors.amberAccent : Colors.white60,
-                                  ),
-                                  // Red dot = a newer version is on GitHub (found here or by the background job).
-                                  if (_updateAvailable)
-                                    Positioned(
-                                      top: -3,
-                                      right: -3,
-                                      child: Container(
-                                        width: 9,
-                                        height: 9,
-                                        decoration: BoxDecoration(
-                                          color: Colors.red,
-                                          shape: BoxShape.circle,
-                                          border: Border.all(color: const Color(0xFF101316), width: 1.5),
+                          const ControlsTab(),
+                          const VoiceTab(),
+                          SchedulerTab(
+                            active: _tabIndex == 3,
+                            onOpenCamera: () => setState(() => _tabIndex = 0),
+                            onBlackoutChanged: _setBlackout,
+                          ),
+                          const GalleryTab(),
+                        ],
+                      ),
+                    ),
+                    if (!_touchLocked)
+                      Container(
+                        height: 44,
+                        color: const Color(0xFF101316),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceAround,
+                          children: [
+                            _navItem(0, Icons.camera_alt, 'كاميرا'),
+                            _navItem(1, Icons.tune, 'خدمات'),
+                            _navItem(2, Icons.mic, 'صوت'),
+                            _navItem(3, Icons.schedule, 'مراقبة'),
+                            _navItem(4, Icons.photo_library, 'استوديو'),
+                            InkWell(
+                              onTap: _openSettings,
+                              child: const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 4),
+                                child: Icon(Icons.settings, size: 18, color: Colors.white60),
+                              ),
+                            ),
+                            InkWell(
+                              onTap: () {
+                                setState(() => _showUpdateDialog = true);
+                                _checkGitHubUpdate(silent: false);
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 4),
+                                child: Stack(
+                                  clipBehavior: Clip.none,
+                                  children: [
+                                    Icon(
+                                      Icons.system_update,
+                                      size: 18,
+                                      color: _updateAvailable ? Colors.amberAccent : Colors.white60,
+                                    ),
+                                    // Red dot = a newer version is on GitHub (found here or by the background job).
+                                    if (_updateAvailable)
+                                      Positioned(
+                                        top: -3,
+                                        right: -3,
+                                        child: Container(
+                                          width: 9,
+                                          height: 9,
+                                          decoration: BoxDecoration(
+                                            color: Colors.red,
+                                            shape: BoxShape.circle,
+                                            border: Border.all(color: const Color(0xFF101316), width: 1.5),
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-
-          // In-App GitHub Auto-Update Modal Card with Circular Progress Ring
-          if (_showUpdateDialog)
-            Positioned.fill(
-              child: GestureDetector(
-                onTap: _downloadingUpdate ? null : () => setState(() => _showUpdateDialog = false),
-                child: Container(
-                  color: Colors.black87,
-                  alignment: Alignment.center,
-                  padding: const EdgeInsets.all(16),
-                  child: GestureDetector(
-                    onTap: () {},
-                    child: Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF141B22),
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: Colors.tealAccent),
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              SizedBox(
-                                width: 56,
-                                height: 56,
-                                child: CircularProgressIndicator(
-                                  value: _downloadingUpdate
-                                      ? (_downloadProgress / 100.0)
-                                      : (_updateAvailable ? 1.0 : 0.0),
-                                  strokeWidth: 4,
-                                  color: Colors.tealAccent,
-                                  backgroundColor: Colors.white12,
+                                  ],
                                 ),
                               ),
-                              Text(
-                                _downloadingUpdate ? '$_downloadProgress%' : 'v${_latestVersion ?? _currentVersion}',
-                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            _updateAvailable ? 'تحديث جديد متاح: v$_latestVersion' : 'تحديثات FlipGuard',
-                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            'نسختك الحالية: v$_currentVersion${_latestVersion != null ? '  •  آخر نسخة على GitHub: v$_latestVersion' : ''}',
-                            style: const TextStyle(fontSize: 10, color: Colors.white54),
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            _updateMessage ??
-                                (_updateAvailable
-                                    ? (_updateDownloaded
-                                          ? 'التحديث محمّل وجاهز — اضغط للتثبيت.'
-                                          : 'اضغط لتنزيل وتثبيت التحديث.')
-                                    : 'اضغط "فحص" للبحث عن تحديث.'),
-                            style: const TextStyle(fontSize: 11, color: Colors.white70),
-                            textAlign: TextAlign.center,
-                          ),
-                          if (_updateAvailable && _releaseNotes.trim().isNotEmpty)
-                            Container(
-                              margin: const EdgeInsets.only(top: 6),
-                              constraints: const BoxConstraints(maxHeight: 90),
-                              padding: const EdgeInsets.all(6),
-                              decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(8)),
-                              child: SingleChildScrollView(
-                                child: Text(_releaseNotes, style: const TextStyle(fontSize: 10, color: Colors.white70)),
-                              ),
-                            ),
-                          SwitchListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text(
-                              'تحديث تلقائي في الخلفية (على الواي فاي)',
-                              style: TextStyle(fontSize: 11),
-                            ),
-                            subtitle: const Text(
-                              'مع Shizuku يتثبت لوحده، وما بيحدّثش أثناء التسجيل',
-                              style: TextStyle(fontSize: 9),
-                            ),
-                            value: _autoUpdate,
-                            onChanged: (v) {
-                              setState(() => _autoUpdate = v);
-                              _bridge.setAutoUpdate(v);
-                            },
-                          ),
-                          Wrap(
-                            alignment: WrapAlignment.center,
-                            spacing: 8,
-                            children: [
-                              if (_updateAvailable)
-                                FilledButton(
-                                  onPressed: _downloadingUpdate ? null : _startInAppUpdate,
-                                  child: Text(_downloadingUpdate ? 'جاري التحميل...' : 'حدّث الآن'),
-                                ),
-                              if (!_updateAvailable && !_downloadingUpdate)
-                                OutlinedButton(
-                                  onPressed: _checkingUpdate ? null : () => _checkGitHubUpdate(silent: false),
-                                  child: Text(_checkingUpdate ? 'جاري الفحص...' : 'فحص'),
-                                ),
-                              if (!_downloadingUpdate)
-                                OutlinedButton.icon(
-                                  onPressed: _openShareDialog,
-                                  icon: const Icon(Icons.qr_code, size: 16),
-                                  label: const Text('مشاركة التطبيق'),
-                                ),
-                              if (!_downloadingUpdate)
-                                TextButton(
-                                  onPressed: () => setState(() => _showUpdateDialog = false),
-                                  child: const Text('إغلاق'),
-                                ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-
-          // Share the app: QR code + link (for merchants / customers)
-          if (_showShareDialog)
-            Positioned.fill(
-              child: GestureDetector(
-                onTap: () => setState(() => _showShareDialog = false),
-                child: Container(
-                  color: Colors.black87,
-                  alignment: Alignment.center,
-                  padding: const EdgeInsets.all(16),
-                  child: GestureDetector(
-                    onTap: () {},
-                    child: Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF141B22),
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: Colors.tealAccent),
-                      ),
-                      child: SingleChildScrollView(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Text(
-                              'امسح الكود لتنزيل FlipGuard',
-                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
-                            ),
-                            const SizedBox(height: 8),
-                            Container(
-                              width: 180,
-                              height: 180,
-                              color: Colors.white,
-                              alignment: Alignment.center,
-                              child: _qrPng == null
-                                  ? const CircularProgressIndicator()
-                                  : Image.memory(_qrPng!, filterQuality: FilterQuality.none),
-                            ),
-                            const SizedBox(height: 8),
-                            const SelectableText(
-                              _downloadLink,
-                              style: TextStyle(fontSize: 9, color: Colors.tealAccent),
-                              textAlign: TextAlign.center,
-                              textDirection: TextDirection.ltr,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              'الرابط بينزّل دايماً آخر نسخة (حالياً v${_latestVersion ?? _currentVersion})',
-                              style: const TextStyle(fontSize: 10, color: Colors.white54),
-                            ),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 8,
-                              alignment: WrapAlignment.center,
-                              children: [
-                                FilledButton.icon(
-                                  onPressed: () =>
-                                      _bridge.shareText('حمّل تطبيق FlipGuard (كاميرا مراقبة وDVR):\n$_downloadLink'),
-                                  icon: const Icon(Icons.share, size: 16),
-                                  label: const Text('مشاركة الرابط'),
-                                ),
-                                TextButton(
-                                  onPressed: () => setState(() => _showShareDialog = false),
-                                  child: const Text('إغلاق'),
-                                ),
-                              ],
                             ),
                           ],
                         ),
                       ),
-                    ),
-                  ),
+                  ],
                 ),
               ),
             ),
 
-          if (_blackoutActive)
-            Positioned.fill(
-              child: GestureDetector(
-                // Auto-dim wakes on a single touch; the manual blackout keeps double-tap
-                // so a pocket/accidental touch doesn't light it up.
-                onTap: _autoBlackout ? _wakeFromAutoDim : null,
-                onDoubleTap: _autoBlackout ? null : () => _setBlackout(false),
-                child: Container(
-                  color: Colors.black,
-                  alignment: Alignment.center,
-                  child: Text(
-                    _autoBlackout
-                        ? 'تعتيم تلقائي لتوفير البطارية (المس للعرض)'
-                        : 'وضع توفير الطاقة شغال (اضغط مرتين للعرض)',
-                    style: const TextStyle(color: Color(0xFF222222), fontSize: 11),
+            // Update card: big, readable, scrolls on the small cover screen.
+            if (_showUpdateDialog)
+              Positioned.fill(
+                child: GestureDetector(
+                  onTap: _downloadingUpdate ? null : () => setState(() => _showUpdateDialog = false),
+                  child: Container(
+                    color: Colors.black87,
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.all(14),
+                    child: GestureDetector(
+                      onTap: () {},
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 440),
+                        child: Container(
+                          padding: const EdgeInsets.fromLTRB(18, 20, 18, 14),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF141B22),
+                            borderRadius: BorderRadius.circular(22),
+                            border: Border.all(color: Colors.white12),
+                          ),
+                          child: SingleChildScrollView(child: _buildUpdateCard()),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
+
+            // Share the app: QR code + link (for merchants / customers)
+            if (_showShareDialog)
+              Positioned.fill(
+                child: GestureDetector(
+                  onTap: () => setState(() => _showShareDialog = false),
+                  child: Container(
+                    color: Colors.black87,
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.all(16),
+                    child: GestureDetector(
+                      onTap: () {},
+                      child: Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF141B22),
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(color: Colors.tealAccent),
+                        ),
+                        child: SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Text(
+                                'امسح الكود لتنزيل FlipGuard',
+                                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                              ),
+                              const SizedBox(height: 8),
+                              Container(
+                                width: 180,
+                                height: 180,
+                                color: Colors.white,
+                                alignment: Alignment.center,
+                                child: _qrPng == null
+                                    ? const CircularProgressIndicator()
+                                    : Image.memory(_qrPng!, filterQuality: FilterQuality.none),
+                              ),
+                              const SizedBox(height: 8),
+                              const SelectableText(
+                                _downloadLink,
+                                style: TextStyle(fontSize: 9, color: Colors.tealAccent),
+                                textAlign: TextAlign.center,
+                                textDirection: TextDirection.ltr,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'الرابط بينزّل دايماً آخر نسخة (حالياً v${_latestVersion ?? _currentVersion})',
+                                style: const TextStyle(fontSize: 10, color: Colors.white54),
+                              ),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 8,
+                                alignment: WrapAlignment.center,
+                                children: [
+                                  FilledButton.icon(
+                                    onPressed: () =>
+                                        _bridge.shareText('حمّل تطبيق FlipGuard (كاميرا مراقبة وDVR):\n$_downloadLink'),
+                                    icon: const Icon(Icons.share, size: 16),
+                                    label: const Text('مشاركة الرابط'),
+                                  ),
+                                  TextButton(
+                                    onPressed: () => setState(() => _showShareDialog = false),
+                                    child: const Text('إغلاق'),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+            if (_blackoutActive)
+              Positioned.fill(
+                child: GestureDetector(
+                  // Auto-dim wakes on a single touch; the manual blackout keeps double-tap
+                  // so a pocket/accidental touch doesn't light it up.
+                  onTap: _autoBlackout ? _wakeFromAutoDim : null,
+                  onDoubleTap: _autoBlackout ? null : () => _setBlackout(false),
+                  child: Container(
+                    color: Colors.black,
+                    alignment: Alignment.center,
+                    child: Text(
+                      _autoBlackout
+                          ? 'تعتيم تلقائي لتوفير البطارية (المس للعرض)'
+                          : 'وضع توفير الطاقة شغال (اضغط مرتين للعرض)',
+                      style: const TextStyle(color: Color(0xFF222222), fontSize: 11),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Compares dotted versions ("1.8.0" vs "1.6.0"): >0 when [a] is newer.
+  static int _compareVersions(String a, String b) {
+    List<int> parts(String v) =>
+        v.replaceAll(RegExp(r'^v'), '').split(RegExp(r'[.+\-]')).map((p) => int.tryParse(p) ?? 0).toList();
+    final pa = parts(a), pb = parts(b);
+    for (var i = 0; i < 3; i++) {
+      final x = i < pa.length ? pa[i] : 0, y = i < pb.length ? pb[i] : 0;
+      if (x != y) return x - y;
+    }
+    return 0;
+  }
+
+  Widget _versionRow(String label, String value, {Color color = Colors.white}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(label, style: const TextStyle(fontSize: 14, color: Colors.white70)),
+          ),
+          Text(
+            value,
+            textDirection: TextDirection.ltr,
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color),
+          ),
         ],
       ),
+    );
+  }
+
+  Widget _buildUpdateCard() {
+    final latest = _latestVersion;
+    final ahead = latest != null && _compareVersions(_currentVersion, latest) > 0;
+    final Color accent = _updateAvailable ? Colors.amberAccent : Colors.greenAccent;
+    final String title = _downloadingUpdate
+        ? 'بيحمّل التحديث...'
+        : _checkingUpdate
+        ? 'بيدوّر على تحديث...'
+        : _updateAvailable
+        ? 'فيه نسخة جديدة'
+        : 'التطبيق محدّث';
+    final String message =
+        _updateMessage ??
+        (_updateAvailable
+            ? (_updateDownloaded ? 'التحديث متحمّل وجاهز. اضغط "حدّث الآن".' : 'اضغط "حدّث الآن" عشان ينزل ويتثبت.')
+            : 'مفيش حاجة محتاج تعملها.');
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(
+          child: SizedBox(
+            width: 76,
+            height: 76,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                SizedBox.expand(
+                  child: CircularProgressIndicator(
+                    value: _downloadingUpdate ? (_downloadProgress / 100.0) : (_checkingUpdate ? null : 1.0),
+                    strokeWidth: 5,
+                    color: _downloadingUpdate || _checkingUpdate ? Colors.tealAccent : accent,
+                    backgroundColor: Colors.white12,
+                  ),
+                ),
+                if (_downloadingUpdate)
+                  Text('$_downloadProgress%', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold))
+                else
+                  Icon(
+                    _updateAvailable ? Icons.system_update : Icons.check_rounded,
+                    size: 36,
+                    color: _checkingUpdate ? Colors.white38 : accent,
+                  ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text(
+          title,
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.white),
+        ),
+        const SizedBox(height: 14),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.06),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            children: [
+              _versionRow('النسخة اللي عندك', 'v$_currentVersion', color: Colors.tealAccent),
+              if (latest != null)
+                _versionRow('آخر نسخة منشورة', 'v$latest', color: _updateAvailable ? Colors.amberAccent : Colors.white),
+            ],
+          ),
+        ),
+        if (ahead) ...[
+          const SizedBox(height: 8),
+          const Text(
+            'عندك نسخة تجريبية أحدث من المنشورة، فمفيش تحديث ليك دلوقتي.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 13, color: Colors.white60),
+          ),
+        ],
+        const SizedBox(height: 10),
+        Text(
+          message,
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 15, color: Colors.white),
+        ),
+        if (_updateAvailable && _releaseNotes.trim().isNotEmpty)
+          Container(
+            margin: const EdgeInsets.only(top: 10),
+            constraints: const BoxConstraints(maxHeight: 140),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(10)),
+            child: SingleChildScrollView(
+              child: Text(_releaseNotes, style: const TextStyle(fontSize: 13, color: Colors.white70)),
+            ),
+          ),
+        const SizedBox(height: 8),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          activeThumbColor: Colors.tealAccent,
+          title: const Text('تحديث تلقائي في الخلفية', style: TextStyle(fontSize: 15)),
+          subtitle: const Text(
+            'على الواي فاي بس، ومش بيحدّث وانت بتسجل',
+            style: TextStyle(fontSize: 12, color: Colors.white54),
+          ),
+          value: _autoUpdate,
+          onChanged: (v) {
+            setState(() => _autoUpdate = v);
+            _bridge.setAutoUpdate(v);
+          },
+        ),
+        const SizedBox(height: 6),
+        if (_updateAvailable)
+          FilledButton.icon(
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+            onPressed: _downloadingUpdate ? null : _startInAppUpdate,
+            icon: const Icon(Icons.download),
+            label: Text(_downloadingUpdate ? 'جاري التحميل...' : 'حدّث الآن', style: const TextStyle(fontSize: 16)),
+          )
+        else if (!_downloadingUpdate)
+          FilledButton.tonalIcon(
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+            onPressed: _checkingUpdate ? null : () => _checkGitHubUpdate(silent: false),
+            icon: const Icon(Icons.refresh),
+            label: Text(_checkingUpdate ? 'جاري الفحص...' : 'افحص تاني', style: const TextStyle(fontSize: 16)),
+          ),
+        if (!_downloadingUpdate) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(44)),
+                  onPressed: _openShareDialog,
+                  icon: const Icon(Icons.qr_code, size: 18),
+                  label: const Text('شارك التطبيق'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextButton(
+                  style: TextButton.styleFrom(minimumSize: const Size.fromHeight(44)),
+                  onPressed: () => setState(() => _showUpdateDialog = false),
+                  child: const Text('إغلاق', style: TextStyle(fontSize: 15)),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
     );
   }
 
