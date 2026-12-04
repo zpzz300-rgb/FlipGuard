@@ -66,6 +66,13 @@ object CctvPrefs {
     private const val KEY_CAM_LABEL = "rec_cam_label"
     private const val KEY_INDICATOR = "rec_indicator_mode"
 
+    // Battery & device protection
+    private const val KEY_AUTO_DIM_MIN = "prot_auto_dim_min"        // 0 = off
+    private const val KEY_SCREEN_OFF = "prot_screen_off_after_dim"
+    private const val KEY_THERMAL_LIMIT = "prot_thermal_limit_c"
+    private const val KEY_LOW_BATT_STOP = "prot_low_batt_stop"
+    private const val KEY_LOW_BATT_PCT = "prot_low_batt_pct"
+
     /** How the user is told that recording is running. */
     const val INDICATOR_OVERLAY = "overlay"           // red dot over every app + notification
     const val INDICATOR_NOTIFICATION = "notification" // notification only
@@ -114,9 +121,18 @@ object CctvPrefs {
             "schedulerEnabled" to p.getBoolean(KEY_SCHEDULER_ENABLED, false),
             "stampEnabled" to p.getBoolean(KEY_STAMP, true),
             "camLabel" to (p.getString(KEY_CAM_LABEL, "") ?: ""),
-            "indicatorMode" to (p.getString(KEY_INDICATOR, INDICATOR_OVERLAY) ?: INDICATOR_OVERLAY)
+            "indicatorMode" to (p.getString(KEY_INDICATOR, INDICATOR_OVERLAY) ?: INDICATOR_OVERLAY),
+            "autoDimMin" to p.getInt(KEY_AUTO_DIM_MIN, 2),
+            "screenOffAfterDim" to p.getBoolean(KEY_SCREEN_OFF, true),
+            "thermalLimit" to p.getInt(KEY_THERMAL_LIMIT, 43),
+            "lowBatteryStop" to p.getBoolean(KEY_LOW_BATT_STOP, true),
+            "lowBatteryPct" to p.getInt(KEY_LOW_BATT_PCT, 15)
         )
     }
+
+    fun thermalLimit(ctx: Context) = prefs(ctx).getInt(KEY_THERMAL_LIMIT, 43).coerceIn(38, 46)
+    fun lowBatteryStop(ctx: Context) = prefs(ctx).getBoolean(KEY_LOW_BATT_STOP, true)
+    fun lowBatteryPct(ctx: Context) = prefs(ctx).getInt(KEY_LOW_BATT_PCT, 15).coerceIn(5, 50)
 
     fun isStampEnabled(ctx: Context) = prefs(ctx).getBoolean(KEY_STAMP, true)
     fun camLabel(ctx: Context) = prefs(ctx).getString(KEY_CAM_LABEL, "") ?: ""
@@ -138,6 +154,11 @@ object CctvPrefs {
         (map["stampEnabled"] as? Boolean)?.let { ed.putBoolean(KEY_STAMP, it) }
         (map["camLabel"] as? String)?.let { ed.putString(KEY_CAM_LABEL, it.take(40)) }
         (map["indicatorMode"] as? String)?.let { ed.putString(KEY_INDICATOR, it) }
+        (map["autoDimMin"] as? Number)?.let { ed.putInt(KEY_AUTO_DIM_MIN, it.toInt()) }
+        (map["screenOffAfterDim"] as? Boolean)?.let { ed.putBoolean(KEY_SCREEN_OFF, it) }
+        (map["thermalLimit"] as? Number)?.let { ed.putInt(KEY_THERMAL_LIMIT, it.toInt()) }
+        (map["lowBatteryStop"] as? Boolean)?.let { ed.putBoolean(KEY_LOW_BATT_STOP, it) }
+        (map["lowBatteryPct"] as? Number)?.let { ed.putInt(KEY_LOW_BATT_PCT, it.toInt()) }
         ed.apply()
     }
 

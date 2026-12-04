@@ -152,6 +152,7 @@ class SurveillanceForegroundService : LifecycleService() {
     private var activeRecording: Recording? = null
     private var isStopping = false
     private var isCoolingPause = false
+    private var isLowBatteryPause = false
     private var pausedByPhoneCall = false
     private var lastMotionMs = 0L
     private var prevMotionGrid: IntArray? = null
@@ -375,7 +376,7 @@ class SurveillanceForegroundService : LifecycleService() {
 
     @SuppressLint("MissingPermission")
     private fun startNewChunk() {
-        if (isStopping || isCoolingPause) return
+        if (isStopping || isCoolingPause || isLowBatteryPause) return
         val vid = videoCapture ?: run {
             scheduleAutoRecovery("الكاميرا غير مهيأة")
             return
@@ -436,7 +437,7 @@ class SurveillanceForegroundService : LifecycleService() {
                             var continuing = false
                             if (event.hasError() && event.error != VideoRecordEvent.Finalize.ERROR_NONE) {
                                 scheduleAutoRecovery("خطأ تسجيل (${event.error}) — استعادة تلقائية")
-                            } else if (!isCoolingPause) {
+                            } else if (!isCoolingPause && !isLowBatteryPause) {
                                 val motionOnly = CctvPrefs.getConfig(this)["motionOnly"] as? Boolean ?: false
                                 if (!motionOnly || (System.currentTimeMillis() - lastMotionMs) < 45_000L) {
                                     continuing = true
@@ -506,10 +507,36 @@ class SurveillanceForegroundService : LifecycleService() {
         val thermalGuard = cfg["thermalGuard"] as? Boolean ?: true
         val motionOnly = cfg["motionOnly"] as? Boolean ?: false
 
+        // Low-battery protection: pause (not stop) when the battery is low and not charging,
+        // resume once it is charging or back above the limit + 10%.
+        if (CctvPrefs.lowBatteryStop(this)) {
+            val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+            val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            val charging = bm.isCharging
+            val limit = CctvPrefs.lowBatteryPct(this)
+            if (!isLowBatteryPause && !charging && level in 0 until limit) {
+                isLowBatteryPause = true
+                updateNotification("إيقاف مؤقت: البطارية $level% — وصّل الشاحن وهيكمّل لوحده")
+                sendTelegramAlert("🔋 المراقبة اتوقفت مؤقتاً: البطارية $level% ومش على الشاحن")
+                try {
+                    activeRecording?.stop()
+                } catch (_: Exception) {
+                }
+            } else if (isLowBatteryPause && (charging || level >= limit + 10)) {
+                isLowBatteryPause = false
+                updateNotification("استئناف التسجيل (البطارية $level%)")
+                startNewChunk()
+            }
+        } else if (isLowBatteryPause) {
+            isLowBatteryPause = false
+            startNewChunk()
+        }
+
         if (thermalGuard) {
-            val tooHot = currentTempC >= 43.0 ||
+            val limitC = CctvPrefs.thermalLimit(this).toDouble()
+            val tooHot = currentTempC >= limitC ||
                 (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE)
-            val cooledDown = currentTempC <= 39.5 &&
+            val cooledDown = currentTempC <= limitC - 3.5 &&
                 (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || thermalStatus < PowerManager.THERMAL_STATUS_MODERATE)
             if (!isCoolingPause && tooHot) {
                 isCoolingPause = true

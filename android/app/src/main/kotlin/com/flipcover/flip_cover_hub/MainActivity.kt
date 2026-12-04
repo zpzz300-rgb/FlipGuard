@@ -420,6 +420,17 @@ class MainActivity : FlutterActivity() {
                             mainHandler.post { result.success(deleted) }
                         }
                     }
+                    // Battery protection: the app no longer forces the screen on forever.
+                    // Flutter clears this after the auto-dim period so Android can turn the
+                    // display off (recording keeps running in the foreground service).
+                    "setKeepScreenOn" -> {
+                        if (call.argument<Boolean>("enable") == true) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                        result.success(true)
+                    }
                     "setWindowBlackout" -> {
                         val enable = call.argument<Boolean>("enable") ?: false
                         val lp = window.attributes

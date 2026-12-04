@@ -339,6 +339,10 @@ class HubBridge {
         0;
   }
 
+  Future<void> setKeepScreenOn(bool enable) async {
+    await _methods.invokeMethod('setKeepScreenOn', {'enable': enable});
+  }
+
   Future<void> setWindowBlackout(bool enable) async {
     await _methods.invokeMethod('setWindowBlackout', {'enable': enable});
   }
