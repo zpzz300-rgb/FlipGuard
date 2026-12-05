@@ -338,6 +338,13 @@ class SurveillanceForegroundService : LifecycleService() {
             isKeepAliveOnly = false
             isServiceRunning = true
             chunksRecorded = 0
+            // Already hot (a restart after an update, a scheduled start after a warm day):
+            // begin at 480p instead of starting at full quality and rebinding 15 s later.
+            thermalLow = startsHot()
+            isCoolingPause = false
+            rebindOnResume = false
+            log("start: quality=${effectiveQuality()} temp=${"%.1f".format(currentTempC)} hot=$thermalLow mic=$micInForeground")
+            if (thermalLow) DailyStats.event(this, "🌡️", "بدأ والموبايل سخن (${"%.1f".format(currentTempC)}°C): بيسجل بجودة 480")
             CameraEngine.releaseForBackgroundService()
             acquireWakeLock()
             registerCallStateWatcher()
@@ -405,6 +412,7 @@ class SurveillanceForegroundService : LifecycleService() {
      */
     private fun waitForUser() {
         val first = !waitingForUser
+        if (first) log("camera refused in background: waiting for unlock")
         waitingForUser = true
         currentStatusText = "مستني تفتح الموبايل عشان المراقبة تبدأ"
         val tap = PendingIntent.getActivity(
@@ -1217,6 +1225,7 @@ class SurveillanceForegroundService : LifecycleService() {
                     when (event) {
                         is VideoRecordEvent.Start -> {
                             chunksRecorded++
+                            log("clip #$chunksRecorded started: $qualityStr ${fps}fps $name")
                             DailyStats.add(this, DailyStats.CLIPS)
                             recoveryAttempts = 0
                             RecordingIndicator.setActive(this, "cctv", true)
@@ -1238,6 +1247,7 @@ class SurveillanceForegroundService : LifecycleService() {
                             }
                             var continuing = false
                             if (event.hasError() && event.error != VideoRecordEvent.Finalize.ERROR_NONE) {
+                                log("clip error ${event.error}: ${event.cause?.message}")
                                 scheduleAutoRecovery("خطأ تسجيل (${event.error}) — استعادة تلقائية")
                             } else if (!isCoolingPause && !isLowBatteryPause && !isRemotePause && !isRebinding) {
                                 val motionOnly = CctvPrefs.getConfig(this)["motionOnly"] as? Boolean ?: false
@@ -1272,6 +1282,7 @@ class SurveillanceForegroundService : LifecycleService() {
         // does not keep the CPU awake retrying every 5 seconds all night.
         val delayMs = (5_000L shl recoveryAttempts.coerceAtMost(6)).coerceAtMost(300_000L)
         recoveryAttempts++
+        log("recovery #$recoveryAttempts in ${delayMs / 1000}s: $reason")
         updateNotification("$reason — إعادة المحاولة بعد ${delayMs / 1000} ث")
         try {
             activeRecording?.stop()
@@ -1284,6 +1295,22 @@ class SurveillanceForegroundService : LifecycleService() {
         }
         handler.removeCallbacks(recoveryRunnable)
         handler.postDelayed(recoveryRunnable, delayMs)
+    }
+
+    /** One line in logcat (tag FlipGuard) so a phone's history can be read over ADB. */
+    private fun log(msg: String) {
+        android.util.Log.i("FlipGuard", msg)
+    }
+
+    /** True when the phone is already at the heat limit as a session starts. */
+    private fun startsHot(): Boolean {
+        val tenths = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            ?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+        currentTempC = tenths / 10.0
+        val cfg = CctvPrefs.getConfig(this)
+        if (cfg["thermalGuard"] as? Boolean == false) return false
+        return currentTempC >= CctvPrefs.thermalLimit(this) ||
+            systemThermalStatus() >= PowerManager.THERMAL_STATUS_SEVERE
     }
 
     /** Android's own thermal verdict (API 29+): 0 = none ... 3 = severe, 4+ = critical. */
@@ -1368,6 +1395,7 @@ class SurveillanceForegroundService : LifecycleService() {
             val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
             if (!isCoolingPause && (currentTempC >= hardC || (q && thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL))) {
                 isCoolingPause = true
+                log("cooling pause: temp=$t status=$thermalStatus hard=$hardC")
                 DailyStats.add(this, DailyStats.PAUSES)
                 DailyStats.event(this, "⏸️", "وقفة تبريد ($t°C)")
                 // Come back at the low quality, not straight back to full heat.
@@ -1383,6 +1411,7 @@ class SurveillanceForegroundService : LifecycleService() {
                 }
             } else if (isCoolingPause && currentTempC <= hardC - 3.0 && (!q || thermalStatus < PowerManager.THERMAL_STATUS_SEVERE)) {
                 isCoolingPause = false
+                log("cooling resume: temp=$t status=$thermalStatus")
                 updateNotification("رجع يسجل بعد التبريد ($t°C)")
                 sendTelegramAlert("✅ $label برد ($t°C) ورجع يسجل")
                 if (rebindOnResume) {
@@ -1393,6 +1422,7 @@ class SurveillanceForegroundService : LifecycleService() {
                 }
             } else if (!thermalLow && (currentTempC >= limitC || (q && thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE))) {
                 thermalLow = true
+                log("hot -> 480p: temp=$t status=$thermalStatus limit=$limitC")
                 DailyStats.add(this, DailyStats.HOT)
                 DailyStats.event(this, "🌡️", "سخن ($t°C): بيسجل بجودة 480")
                 sendTelegramAlert("🌡️ $label سخن ($t°C): كمّل تسجيل بجودة أقل (480p) لحد ما يبرد")
@@ -1401,6 +1431,7 @@ class SurveillanceForegroundService : LifecycleService() {
                 (!q || thermalStatus < PowerManager.THERMAL_STATUS_MODERATE)
             ) {
                 thermalLow = false
+                log("cool -> normal quality: temp=$t status=$thermalStatus")
                 sendTelegramAlert("✅ $label برد ($t°C): رجع للجودة العادية")
                 if (!usingLowestQuality()) startHeadlessCameraAfterStop()
             }

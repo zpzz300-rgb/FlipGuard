@@ -32,6 +32,7 @@ class ScheduleAlarmReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
+        android.util.Log.i("FlipGuard", "schedule alarm: ${intent?.action?.substringAfterLast('.')} overlay=${Settings.canDrawOverlays(context)}")
         when (intent?.action) {
             ACTION_START -> {
                 startCctvReliably(context)
