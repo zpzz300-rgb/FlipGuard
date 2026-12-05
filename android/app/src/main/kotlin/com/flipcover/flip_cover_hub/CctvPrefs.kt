@@ -98,6 +98,13 @@ object CctvPrefs {
     private const val KEY_FACE_SHOTS = "ai_face_shots"
     private const val KEY_FACE_TG = "ai_face_tg"
 
+    // Cloud AI (v2.0): Gemini description of alert photos, daily Telegram report
+    private const val KEY_GEMINI_DESCRIBE = "g_describe"
+    private const val KEY_GEMINI_CAP = "g_month_cap"
+    private const val KEY_REPORT = "report_enabled"
+    private const val KEY_REPORT_HOUR = "report_hour"
+    private const val KEY_REPORT_LAST = "report_last_day"
+
     /** Zones are a ZONE_COLS x ZONE_ROWS grid over the upright camera picture. */
     const val ZONE_COLS = 12
     const val ZONE_ROWS = 12
@@ -174,9 +181,20 @@ object CctvPrefs {
             "personOnly" to p.getBoolean(KEY_PERSON_ONLY, true),
             "zones" to zones(ctx),
             "faceShots" to p.getBoolean(KEY_FACE_SHOTS, true),
-            "faceToTelegram" to p.getBoolean(KEY_FACE_TG, true)
+            "faceToTelegram" to p.getBoolean(KEY_FACE_TG, true),
+            "geminiDescribe" to p.getBoolean(KEY_GEMINI_DESCRIBE, true),
+            "geminiCap" to p.getInt(KEY_GEMINI_CAP, 300),
+            "dailyReport" to p.getBoolean(KEY_REPORT, true),
+            "reportHour" to p.getInt(KEY_REPORT_HOUR, 22)
         )
     }
+
+    fun geminiDescribe(ctx: Context) = prefs(ctx).getBoolean(KEY_GEMINI_DESCRIBE, true)
+    fun geminiCap(ctx: Context) = prefs(ctx).getInt(KEY_GEMINI_CAP, 300).coerceIn(10, 5000)
+    fun dailyReport(ctx: Context) = prefs(ctx).getBoolean(KEY_REPORT, true)
+    fun reportHour(ctx: Context) = prefs(ctx).getInt(KEY_REPORT_HOUR, 22).coerceIn(0, 23)
+    fun reportLastDay(ctx: Context) = prefs(ctx).getString(KEY_REPORT_LAST, "") ?: ""
+    fun setReportLastDay(ctx: Context, d: String) = prefs(ctx).edit().putString(KEY_REPORT_LAST, d).apply()
 
     fun personOnly(ctx: Context) = prefs(ctx).getBoolean(KEY_PERSON_ONLY, true)
     fun faceShots(ctx: Context) = prefs(ctx).getBoolean(KEY_FACE_SHOTS, true)
@@ -282,6 +300,10 @@ object CctvPrefs {
         (map["zones"] as? String)?.let { ed.putString(KEY_ZONES, cleanZones(it)) }
         (map["faceShots"] as? Boolean)?.let { ed.putBoolean(KEY_FACE_SHOTS, it) }
         (map["faceToTelegram"] as? Boolean)?.let { ed.putBoolean(KEY_FACE_TG, it) }
+        (map["geminiDescribe"] as? Boolean)?.let { ed.putBoolean(KEY_GEMINI_DESCRIBE, it) }
+        (map["geminiCap"] as? Number)?.let { ed.putInt(KEY_GEMINI_CAP, it.toInt()) }
+        (map["dailyReport"] as? Boolean)?.let { ed.putBoolean(KEY_REPORT, it) }
+        (map["reportHour"] as? Number)?.let { ed.putInt(KEY_REPORT_HOUR, it.toInt()) }
         ed.apply()
     }
 

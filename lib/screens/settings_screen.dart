@@ -193,6 +193,27 @@ List<SNode> buildSettingsTree() => [
       await Navigator.of(c).push(MaterialPageRoute(builder: (_) => const FacesScreen()));
     }, sub: 'كل اللي دخلوا، متقسمين بالأيام'),
   ]),
+  SNode.group('Gemini والتقرير اليومي', Icons.auto_awesome, sub: 'وصف الإنذار بالكلام، وتقرير كل يوم على تليجرام', [
+    SNode.custom('مفتاح Gemini', (c, m) => const _GeminiKeyCard()),
+    SNode.toggle(
+      'اوصفلي الصورة بالكلام مع كل إنذار',
+      'geminiDescribe',
+      true,
+      sub: 'مثلاً: "راجل لابس جاكت أسود واقف قدام الكاشير". محتاج مفتاح Gemini',
+    ),
+    SNode.choice('أقصى عدد وصف في الشهر', 'geminiCap', 300, [
+      (100, '100'),
+      (300, '300'),
+      (1000, '1000'),
+    ], sub: 'عشان ما تتفاجئش بفاتورة. لما يخلص، الإنذار بييجي بالصورة بس'),
+    SNode.toggle('ابعتلي تقرير كل يوم على تليجرام', 'dailyReport', true, sub: 'كام حد دخل، كام إنذار، الحرارة، المساحة. ومن تليجرام: /report'),
+    SNode.choice('معاد التقرير', 'reportHour', 22, [
+      (18, '6 المغرب'),
+      (21, '9 بالليل'),
+      (22, '10 بالليل'),
+      (23, '11 بالليل'),
+    ], visible: (m) => m.cctv['dailyReport'] != false),
+  ]),
   SNode.group('الوقت ومؤشر التسجيل', Icons.schedule, sub: 'التاريخ على الفيديو، النقطة الحمرا', [
     SNode.toggle('اطبع التاريخ والوقت على الفيديو', 'stampEnabled', true, sub: 'على الفيديو والصور اللي بتتبعت'),
     SNode.text('اسم الكاميرا', 'camLabel', sub: 'بيظهر جنب الوقت وفي رسائل تليجرام، مثلاً: المحل - المدخل'),
@@ -251,7 +272,8 @@ List<SNode> buildSettingsTree() => [
           '🎤 رسالة صوتية ← تتسمع في المكان\n'
           '/say كلام ← الموبايل يقوله\n'
           '/snap صورة • /flash صورة بالفلاش • /bell جرس\n'
-          '/status الحالة • /light_on و /light_off النور\n'
+          '/status الحالة • /report تقرير النهارده\n'
+          '/light_on و /light_off النور\n'
           '/pause و /resume التسجيل • /arm و /disarm الإنذار',
     ),
   ]),
@@ -996,6 +1018,123 @@ class _LiveLinkCardState extends State<_LiveLinkCard> {
                 ),
               ],
             ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Paste / test / remove the owner's Gemini API key.
+class _GeminiKeyCard extends StatefulWidget {
+  const _GeminiKeyCard();
+
+  @override
+  State<_GeminiKeyCard> createState() => _GeminiKeyCardState();
+}
+
+class _GeminiKeyCardState extends State<_GeminiKeyCard> {
+  final bridge = HubBridge.instance;
+  final ctrl = TextEditingController();
+  Map<String, dynamic> info = {};
+  bool busy = false;
+  String? msg;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final i = await bridge.geminiInfo();
+    if (mounted) setState(() => info = i);
+  }
+
+  Future<void> _save(String key) async {
+    setState(() {
+      busy = true;
+      msg = null;
+    });
+    final r = await bridge.geminiSaveKey(key);
+    if (!mounted) return;
+    msg = '${r['msg'] ?? ''}';
+    if (r['ok'] == true) ctrl.clear();
+    await _load();
+    if (mounted) setState(() => busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final has = info['hasKey'] == true;
+    final small = const TextStyle(fontSize: 12, color: Colors.white70);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(has ? Icons.check_circle : Icons.key, color: has ? Colors.tealAccent : Colors.amber),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    has ? 'مفتاح Gemini شغال' : 'حط مفتاح Gemini (مجاني)',
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                if (has) TextButton(onPressed: busy ? null : () => _save(''), child: const Text('شيله')),
+              ],
+            ),
+            if (has)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text('استخدمت الشهر ده: ${info['used'] ?? 0} من ${info['cap'] ?? 300}', style: small),
+              )
+            else ...[
+              const SizedBox(height: 6),
+              Text('١. افتح Google AI Studio واعمل "Create API key".', style: small),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  icon: const Icon(Icons.open_in_new, size: 16),
+                  label: const Text('افتح AI Studio'),
+                  onPressed: () => bridge.openUrl('https://aistudio.google.com/apikey'),
+                ),
+              ),
+              TextField(
+                controller: ctrl,
+                style: const TextStyle(fontSize: 12),
+                textDirection: TextDirection.ltr,
+                decoration: const InputDecoration(labelText: '٢. الصق المفتاح هنا', isDense: true),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  icon: busy
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.check),
+                  label: const Text('جرّبه واحفظه'),
+                  onPressed: busy ? null : () => _save(ctrl.text),
+                ),
+              ),
+            ],
+            if (msg != null && msg!.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  msg!,
+                  style: TextStyle(fontSize: 12, color: msg!.startsWith('✓') ? Colors.tealAccent : Colors.amber),
+                ),
+              ),
           ],
         ),
       ),

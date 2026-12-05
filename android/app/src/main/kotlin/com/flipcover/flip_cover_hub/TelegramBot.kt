@@ -23,6 +23,9 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         fun snap(flash: Boolean): ByteArray?
         fun setTorch(on: Boolean): Boolean
         fun statusText(): String
+
+        /** Today's summary (visits, alerts, faces, heat). */
+        fun reportText(): String = statusText()
         fun setRemotePause(paused: Boolean)
         fun onArmedChanged(armed: Boolean)
 
@@ -189,6 +192,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                         "flash" to "صورة بالفلاش",
                         "bell" to "رن جرس في المكان",
                         "status" to "البطارية والحرارة والتسجيل",
+                        "report" to "تقرير النهارده: زيارات وإنذارات ووشوش",
                         "light_on" to "نوّر الفلاش",
                         "light_off" to "طفّي الفلاش",
                         "say" to "الموبايل يقول كلام: /say اهلا",
@@ -273,6 +277,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                 send("🔔 الجرس رن في المكان")
             }
             text == BTN_STATUS || cmd == "/status" || text == "الحالة" -> send(handler.statusText(), keyboard = true)
+            cmd == "/report" || text == "التقرير" || text == "تقرير" -> send(handler.reportText(), keyboard = true)
             text == BTN_TORCH_ON || cmd == "/light_on" -> {
                 if (!CctvPrefs.allowFlash(ctx)) return send("الفلاش من بعيد مقفول من إعدادات التطبيق")
                 send(if (handler.setTorch(true)) "💡 النور شغال" else "الكاميرا مش جاهزة دلوقتي")

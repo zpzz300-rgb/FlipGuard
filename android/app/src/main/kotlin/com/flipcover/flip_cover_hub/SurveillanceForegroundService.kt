@@ -506,6 +506,7 @@ class SurveillanceForegroundService : LifecycleService() {
                 if (isServiceRunning) updateNotification(currentStatusText)
             }
             // The owner should know whenever someone opens the live view.
+            if (watching) DailyStats.add(this@SurveillanceForegroundService, DailyStats.VIEWERS)
             if (watching) bot?.send("👁️ حد فتح البث المباشر دلوقتي. لو مش إنت، غيّر اللينك من الإعدادات.")
         }
     }
@@ -559,6 +560,8 @@ class SurveillanceForegroundService : LifecycleService() {
         }
 
         override fun statusText(): String = buildStatusText()
+
+        override fun reportText(): String = this@SurveillanceForegroundService.reportText()
 
         override fun setRemotePause(paused: Boolean) {
             handler.post {
@@ -739,7 +742,62 @@ class SurveillanceForegroundService : LifecycleService() {
             if (jpeg == null || !TelegramBot.sendPhoto(token, chat, jpeg, caption)) {
                 TelegramBot.sendText(token, chat, caption)
             }
+            DailyStats.add(this, DailyStats.ALERTS)
+            // Gemini (owner's key): what's in the photo, in words, right under it.
+            if (jpeg != null && CctvPrefs.geminiDescribe(this) && GeminiClient.key(this).isNotEmpty()) {
+                GeminiClient.describe(this, jpeg)?.let { TelegramBot.sendText(token, chat, "🤖 $it") }
+            }
         }
+    }
+
+    /** Today's summary for Telegram (daily at the chosen hour, or /report). */
+    private fun reportText(): String {
+        val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
+        val day = SimpleDateFormat("EEEE d/M", Locale("ar")).format(Date())
+        val alerts = DailyStats.get(this, DailyStats.ALERTS)
+        val visits = DailyStats.get(this, DailyStats.VISITS)
+        val faces = DailyStats.get(this, DailyStats.FACES)
+        val clips = DailyStats.get(this, DailyStats.CLIPS)
+        val hot = DailyStats.get(this, DailyStats.HOT)
+        val pauses = DailyStats.get(this, DailyStats.PAUSES)
+        val viewers = DailyStats.get(this, DailyStats.VIEWERS)
+        val maxT = DailyStats.maxTemp(this)
+        val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val freeGb = try {
+            StatFs(Environment.getExternalStorageDirectory().path).availableBytes / 1_073_741_824.0
+        } catch (_: Exception) {
+            -1.0
+        }
+        return buildString {
+            appendLine("📋 تقرير النهارده — $label")
+            appendLine("📅 $day")
+            appendLine()
+            appendLine("🚶 زيارات (ناس دخلت): $visits")
+            appendLine("🚨 إنذارات اتبعتت: $alerts")
+            appendLine("👤 لقطات وشوش اتحفظت: $faces")
+            appendLine("🎬 مقاطع اتسجلت: $clips")
+            if (viewers > 0) appendLine("👁️ مرات فتح البث المباشر: $viewers")
+            appendLine()
+            if (maxT > 0) appendLine("🌡️ أعلى حرارة: ${"%.1f".format(maxT)}°C" + if (hot > 0) " (قلّل الجودة $hot مرة)" else "")
+            if (pauses > 0) appendLine("⏸️ وقفات تبريد: $pauses")
+            appendLine("🔋 البطارية دلوقتي: ${bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)}%" + if (bm.isCharging) " ⚡" else "")
+            if (freeGb >= 0) appendLine("💾 مساحة فاضية: ${"%.1f".format(freeGb)} GB")
+            if (GeminiClient.key(this@SurveillanceForegroundService).isNotEmpty()) {
+                appendLine("🤖 Gemini الشهر ده: ${GeminiClient.used(this@SurveillanceForegroundService)} من ${CctvPrefs.geminiCap(this@SurveillanceForegroundService)}")
+            }
+            append(if (visits == 0 && alerts == 0) "✅ يوم هادي، مفيش حاجة حصلت." else "شوف ألبوم الوشوش في التطبيق للتفاصيل.")
+        }
+    }
+
+    /** Sends the daily report once a day, at or after the chosen hour (checked every 15 s). */
+    private fun maybeSendDailyReport() {
+        if (!CctvPrefs.dailyReport(this) || !CctvPrefs.telegramReady(this)) return
+        val now = java.util.Calendar.getInstance()
+        if (now.get(java.util.Calendar.HOUR_OF_DAY) < CctvPrefs.reportHour(this)) return
+        val today = SimpleDateFormat("yyyyMMdd", Locale.US).format(now.time)
+        if (CctvPrefs.reportLastDay(this) == today) return
+        CctvPrefs.setReportLastDay(this, today)
+        sendTelegramAlert(reportText())
     }
 
     // ───────────────────────── on-device AI (v1.10) ─────────────────────────
@@ -799,6 +857,7 @@ class SurveillanceForegroundService : LifecycleService() {
         }
         val mask = currentZones()
         if (people.none { mask == null || boxInZone(it.box, mask) }) return
+        if (now - lastPersonMs > VISIT_GAP_MS) DailyStats.add(this, DailyStats.VISITS)
         lastPersonMs = now
         personCheckUntil = now + PERSON_WATCH_MS // keep looking while they're here
         if (personAlertsActive()) maybeSendMotionAlert(person = true)
@@ -849,6 +908,7 @@ class SurveillanceForegroundService : LifecycleService() {
         try {
             aiExecutor.execute {
                 val jpeg = fc.finishVisit() ?: return@execute
+                DailyStats.add(this, DailyStats.FACES)
                 if (!CctvPrefs.faceToTelegram(this) || !CctvPrefs.alertsArmed(this) || !CctvPrefs.telegramReady(this)) return@execute
                 val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
                 val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
@@ -1123,6 +1183,7 @@ class SurveillanceForegroundService : LifecycleService() {
                     when (event) {
                         is VideoRecordEvent.Start -> {
                             chunksRecorded++
+                            DailyStats.add(this, DailyStats.CLIPS)
                             recoveryAttempts = 0
                             RecordingIndicator.setActive(this, "cctv", true)
                             updateNotification(
@@ -1218,6 +1279,8 @@ class SurveillanceForegroundService : LifecycleService() {
         val battIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val tenths = battIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
         currentTempC = tenths / 10.0
+        DailyStats.temp(this, currentTempC)
+        maybeSendDailyReport()
         val thermalStatus = systemThermalStatus()
 
         val cfg = CctvPrefs.getConfig(this)
@@ -1271,6 +1334,7 @@ class SurveillanceForegroundService : LifecycleService() {
             val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
             if (!isCoolingPause && (currentTempC >= hardC || (q && thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL))) {
                 isCoolingPause = true
+                DailyStats.add(this, DailyStats.PAUSES)
                 // Come back at the low quality, not straight back to full heat.
                 if (!thermalLow) {
                     thermalLow = true
@@ -1294,6 +1358,7 @@ class SurveillanceForegroundService : LifecycleService() {
                 }
             } else if (!thermalLow && (currentTempC >= limitC || (q && thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE))) {
                 thermalLow = true
+                DailyStats.add(this, DailyStats.HOT)
                 sendTelegramAlert("🌡️ $label سخن ($t°C): كمّل تسجيل بجودة أقل (480p) لحد ما يبرد")
                 if (!usingLowestQuality()) startHeadlessCameraAfterStop()
             } else if (thermalLow && !isCoolingPause && currentTempC <= limitC - 3.5 &&

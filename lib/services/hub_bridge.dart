@@ -399,6 +399,18 @@ class HubBridge {
     return Map<String, dynamic>.from(res ?? {});
   }
 
+  /// Gemini key state: {hasKey, used, cap}.
+  Future<Map<String, dynamic>> geminiInfo() async {
+    final res = await _methods.invokeMethod<Map>('geminiInfo');
+    return Map<String, dynamic>.from(res ?? {});
+  }
+
+  /// Tests and saves a Gemini key ('' removes it): {ok, msg}.
+  Future<Map<String, dynamic>> geminiSaveKey(String key) async {
+    final res = await _methods.invokeMethod<Map>('geminiSaveKey', {'key': key});
+    return Map<String, dynamic>.from(res ?? {});
+  }
+
   /// Saved best-face crops, newest first: [{uri, name, date}].
   Future<List<Map<String, dynamic>>> facesList() async {
     final res = await _methods.invokeMethod<List>('facesList') ?? [];

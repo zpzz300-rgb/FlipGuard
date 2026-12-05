@@ -588,6 +588,25 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                    "geminiInfo" -> result.success(
+                        mapOf(
+                            "hasKey" to GeminiClient.key(this).isNotEmpty(),
+                            "used" to GeminiClient.used(this),
+                            "cap" to CctvPrefs.geminiCap(this)
+                        )
+                    )
+                    "geminiSaveKey" -> {
+                        val key = (call.argument<String>("key") ?: "").trim()
+                        bgExecutor.execute {
+                            // Empty = remove the key. Otherwise only keep a key that works.
+                            val res = if (key.isEmpty()) true to "اتشال المفتاح" else GeminiClient.test(key)
+                            if (res.first) {
+                                GeminiClient.setKey(this, key)
+                                CameraEngine.configure(mapOf("geminiApiKey" to key))
+                            }
+                            runOnUiThread { result.success(mapOf("ok" to res.first, "msg" to res.second)) }
+                        }
+                    }
                     "facesList" -> bgExecutor.execute {
                         val list = listFaceShots()
                         runOnUiThread { result.success(list) }
