@@ -228,10 +228,62 @@ object CctvPrefs {
         return topic to key
     }
 
-    /** Makes a new link: the old one (and anyone who had it) stops working. */
+    /**
+     * Makes a new public link: the old one (and anyone who had it) stops working. The topic
+     * stays, so phones linked with their own key (pairing code) keep watching.
+     */
     fun resetLiveSecrets(ctx: Context) {
-        prefs(ctx).edit().remove(KEY_LIVE_TOPIC).remove(KEY_LIVE_KEY).apply()
         liveSecrets(ctx)
+        prefs(ctx).edit().putString(KEY_LIVE_KEY, LiveCrypto.newKey()).apply()
+    }
+
+    // ── Phones allowed to watch, each with its own key (v2.3.1) ──
+    private const val KEY_VIEWERS = "live_viewers"
+
+    /** [{id, name, key, added, last}] */
+    @Synchronized
+    fun viewers(ctx: Context): List<JSONObject> = try {
+        val arr = JSONArray(prefs(ctx).getString(KEY_VIEWERS, "[]"))
+        (0 until arr.length()).map { arr.getJSONObject(it) }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    @Synchronized
+    private fun storeViewers(ctx: Context, list: List<JSONObject>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
+        prefs(ctx).edit().putString(KEY_VIEWERS, arr.toString()).apply()
+    }
+
+    /** A new phone allowed to watch: returns it with its own key. Keeps at most 20. */
+    @Synchronized
+    fun addViewer(ctx: Context, name: String): JSONObject {
+        val v = JSONObject()
+            .put("id", LiveCrypto.newTopic().takeLast(10))
+            .put("name", name.take(40).ifBlank { "موبايل" })
+            .put("key", LiveCrypto.newKey())
+            .put("added", System.currentTimeMillis())
+            .put("last", 0L)
+        storeViewers(ctx, (viewers(ctx) + v).takeLast(20))
+        return v
+    }
+
+    @Synchronized
+    fun removeViewer(ctx: Context, id: String) = storeViewers(ctx, viewers(ctx).filter { it.optString("id") != id })
+
+    @Synchronized
+    fun touchViewer(ctx: Context, id: String) {
+        val list = viewers(ctx)
+        list.find { it.optString("id") == id }?.put("last", System.currentTimeMillis()) ?: return
+        storeViewers(ctx, list)
+    }
+
+    /** The live link for one phone: same topic, that phone's own key. */
+    fun viewerUrl(ctx: Context, key: String): String {
+        val (topic, _) = liveSecrets(ctx)
+        val name = java.net.URLEncoder.encode(camLabel(ctx).ifBlank { "FlipGuard" }, "UTF-8").replace("+", "%20")
+        return "$LIVE_VIEWER_URL#t=$topic&k=$key&n=$name"
     }
 
     fun liveUrl(ctx: Context): String {

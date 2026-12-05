@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0b0f14">
+<title>FlipGuard — كل الكاميرات</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: #0b0f14; color: #eef3f8; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Tahoma, "Noto Sans Arabic", sans-serif;
+    height: 100dvh; display: flex; flex-direction: column; overflow: hidden;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  header { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
+  h1 { margin: 0; font-size: 19px; flex: 1; }
+  .back { height: 44px; min-width: 52px; padding: 0 12px; border-radius: 12px; border: 1px solid #243041; background: #141b22; color: #eef3f8; font-size: 17px; font-weight: 700; cursor: pointer; }
+  .hint { font-size: 13px; color: #93a1b3; }
+  #grid { flex: 1; min-height: 0; display: grid; gap: 6px; padding: 0 6px 6px; }
+  .cell { position: relative; min-height: 0; background: #000; border: 1px solid #243041; border-radius: 14px; overflow: hidden; }
+  .cell iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #000; }
+  .cell.big { position: fixed; inset: 0; z-index: 5; border: 0; border-radius: 0; }
+  .empty { margin: auto; padding: 24px; text-align: center; font-size: 18px; line-height: 1.7; color: #93a1b3; }
+</style>
+</head>
+<body>
+<header>
+  <button id="back" class="back" aria-label="رجوع للتطبيق">→ رجوع</button>
+  <h1>📺 كل الكاميرات</h1>
+  <span class="hint">دوس على كاميرا تكبّرها</span>
+</header>
+<div id="grid"></div>
+<script>
+'use strict';
+// Each tile is the normal viewer page (index.html?mini=1): its own encrypted connection.
+// The list comes from the app in the #hash: base64url(JSON [{h: "t=..&k=..&n=..", n: name}]).
+const qs = new URLSearchParams(location.search);
+const inApp = qs.get('app') === '1' && !!window.FlipGuardApp;
+const grid = document.getElementById('grid');
+const cells = [];
+let big = null;
+
+function readList() {
+  try {
+    let s = (new URLSearchParams(location.hash.slice(1)).get('c') || '').replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) s += '=';
+    const bin = atob(s);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const list = JSON.parse(new TextDecoder().decode(bytes));
+    return Array.isArray(list) ? list.filter((c) => c && typeof c.h === 'string' && /(^|&)t=/.test(c.h)).slice(0, 6) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function layout() {
+  const n = cells.length;
+  const wide = innerWidth > innerHeight * 1.1;
+  const cols = n <= 1 ? 1 : n === 2 ? (wide ? 2 : 1) : n <= 4 ? 2 : (wide ? 3 : 2);
+  grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+  grid.style.gridTemplateRows = `repeat(${Math.ceil(n / cols)}, minmax(0, 1fr))`;
+}
+
+function expand(c) {
+  if (big === c) return;
+  collapse();
+  big = c;
+  c.el.classList.add('big');
+  c.frame.contentWindow.postMessage({ fg: 'expand' }, location.origin);
+}
+function collapse() {
+  if (!big) return false;
+  big.el.classList.remove('big');
+  big.frame.contentWindow.postMessage({ fg: 'collapse' }, location.origin);
+  big = null;
+  return true;
+}
+// The app's back key: a big camera goes back to the grid first.
+window.fgBack = () => collapse();
+
+window.addEventListener('message', (e) => {
+  if (e.origin !== location.origin || !e.data) return;
+  const c = cells.find((x) => x.frame.contentWindow === e.source);
+  if (!c) return;
+  if (e.data.fg === 'full') expand(c);
+  else if (e.data.fg === 'collapse') collapse();
+});
+
+document.getElementById('back').onclick = () => {
+  if (inApp) { try { FlipGuardApp.close(); } catch (e) {} } else history.back();
+};
+
+const list = readList();
+if (!list.length) {
+  grid.append(Object.assign(document.createElement('div'), { className: 'empty', textContent: 'مفيش كاميرات. ارجع للتطبيق وضيف كاميرا الأول.' }));
+} else {
+  const app = qs.get('app') === '1' ? '&app=1' : '';
+  for (const item of list) {
+    const el = document.createElement('div');
+    el.className = 'cell';
+    const frame = document.createElement('iframe');
+    frame.title = item.n || 'FlipGuard';
+    frame.allow = 'microphone; autoplay; fullscreen; screen-wake-lock';
+    frame.src = `./index.html?mini=1${app}#${item.h}`;
+    el.append(frame);
+    grid.append(el);
+    cells.push({ el, frame });
+  }
+  layout();
+  addEventListener('resize', layout);
+  // Leaving the app keeps the grid in a small floating window.
+  if (inApp) try { FlipGuardApp.setLive(true, 16, 10); } catch (e) {}
+}
+</script>
+</body>
+</html>

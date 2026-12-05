@@ -48,6 +48,29 @@ class ViewerActivity : Activity() {
             ctx.startActivity(i)
             return true
         }
+
+        /** All saved cameras side by side (docs/live/multi.html, one small player each). */
+        fun openAll(ctx: Context, ids: List<String>?): Boolean {
+            val all = PairingManager.list(ctx)
+            val pick = all.filter { ids.isNullOrEmpty() || ids.contains(it["id"]) }.take(6)
+            if (pick.isEmpty()) return false
+            val arr = org.json.JSONArray()
+            for (c in pick) {
+                val url = c["url"] as? String ?: continue
+                val hash = url.substringAfter('#', "")
+                if (hash.isEmpty()) continue
+                arr.put(org.json.JSONObject().put("h", hash).put("n", c["name"] as? String ?: ""))
+                PairingManager.markOpened(ctx, c["id"] as? String ?: "")
+            }
+            if (arr.length() == 0) return false
+            val b64 = Base64.encodeToString(arr.toString().toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            val i = Intent(ctx, ViewerActivity::class.java)
+                .putExtra("url", CctvPrefs.LIVE_VIEWER_URL + "multi.html#c=" + b64)
+                .putExtra("name", "كل الكاميرات")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(i)
+            return true
+        }
     }
 
     private lateinit var web: WebView
@@ -143,6 +166,7 @@ class ViewerActivity : Activity() {
         val url = intent.getStringExtra("url") ?: return
         setIntent(intent)
         live = false
+        leaving = false
         web.evaluateJavascript("try{cleanup()}catch(e){}", null)
         // Only the #hash differs between cameras: go through a blank page so it really reloads.
         web.postDelayed({ web.loadUrl("about:blank") }, 200)
@@ -199,16 +223,33 @@ class ViewerActivity : Activity() {
             fullCallback?.onCustomViewHidden()
             return
         }
-        leave()
+        // The page may handle back itself (one camera made big in the grid goes back to the grid).
+        web.evaluateJavascript("(function(){try{return !!(window.fgBack&&fgBack())}catch(e){return false}})()") { r ->
+            if (r != "true") leave()
+        }
     }
 
+    private var leaving = false
+
     private fun leave() {
+        if (leaving) return
+        leaving = true
         // Tell the camera we left (frees it right away instead of after a timeout).
         try {
             web.evaluateJavascript("try{cleanup()}catch(e){}", null)
         } catch (_: Exception) {
         }
-        web.postDelayed({ finish() }, 250)
+        web.postDelayed({
+            // The viewer lives in its own task: bring the app itself back, not the home screen.
+            try {
+                packageManager.getLaunchIntentForPackage(packageName)?.let {
+                    it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                    startActivity(it)
+                }
+            } catch (_: Exception) {
+            }
+            finish()
+        }, 250)
     }
 
     override fun onDestroy() {

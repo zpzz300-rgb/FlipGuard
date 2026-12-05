@@ -121,11 +121,32 @@
   body.pip .stage { border: 0; border-radius: 0; min-height: 100dvh; }
   body.pip .stage video { max-height: 100dvh; height: 100dvh; }
   body.app .foot .warn { display: none; }
+  /* v2.3.1: back to the app, small tile in the "all cameras" grid, pairing from a browser */
+  .hdl { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .back { flex: none; height: 44px; min-width: 52px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 17px; font-weight: 700; cursor: pointer; }
+  .minibar { display: none; position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 10px; background: linear-gradient(transparent, rgba(0,0,0,.8)); font-size: 14px; font-weight: 700; justify-content: space-between; align-items: center; gap: 6px; pointer-events: none; }
+  .minibar span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  body.mini { min-height: 100dvh; }
+  body.mini header, body.mini main > :not(#stage), body.mini .clock, body.mini .icon-btn, body.mini .zoomtag, body.mini .toast { display: none !important; }
+  body.mini main { padding: 0; max-width: none; }
+  body.mini .stage { border: 0; border-radius: 0; min-height: 100dvh; height: 100dvh; cursor: pointer; touch-action: manipulation; }
+  body.mini .stage video { max-height: 100dvh; height: 100dvh; }
+  body.mini .overlay { font-size: 14px; line-height: 1.5; padding: 10px 10px 34px; gap: 8px; }
+  body.mini .spinner { width: 26px; height: 26px; border-width: 3px; }
+  body.mini .overlay .btn.big { min-height: 40px; font-size: 14px; padding: 0 14px; }
+  body.mini .minibar { display: flex; }
+  body.pairing main > :not(#stage), body.pairing .clock, body.pairing .icon-btn { display: none !important; }
+  body.pairing .stage { min-height: 72dvh; }
+  .pairbox { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 340px; }
+  .pairbox input { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 12px; font: inherit; font-size: 18px; text-align: center; }
 </style>
 </head>
 <body>
 <header>
-  <div class="title"><span id="dot" class="dot"></span><span id="name">FlipGuard</span></div>
+  <div class="hdl">
+    <button id="back" class="back hidden" aria-label="رجوع للتطبيق">→ رجوع</button>
+    <div class="title"><span id="dot" class="dot"></span><span id="name">FlipGuard</span></div>
+  </div>
   <div id="pill" class="pill">بيتصل...</div>
 </header>
 <main>
@@ -134,8 +155,13 @@
     <div id="overlay" class="overlay">
       <div id="spin" class="spinner"></div>
       <div id="ovText">بيتصل بالكاميرا...</div>
+      <div id="pairBox" class="pairbox hidden">
+        <input id="devName" maxlength="40" aria-label="اسم الموبايل ده" placeholder="مثلاً: موبايل أحمد">
+        <button id="pairGo" class="btn big">📺 اربط الموبايل ده</button>
+      </div>
       <button id="retry" class="btn big hidden">اتصل تاني</button>
     </div>
+    <div class="minibar"><span id="mName"></span><span id="mState"></span></div>
     <div id="clock" class="clock"></div>
     <div id="zoomtag" class="zoomtag hidden"></div>
     <button id="fs" class="icon-btn" aria-label="ملء الشاشة">⛶</button>
@@ -219,6 +245,7 @@ const topic = hash.get('t') || '';
 const keyB64 = hash.get('k') || '';
 const camName = hash.get('n') || 'FlipGuard';
 $('name').textContent = camName;
+$('mName').textContent = camName;
 document.title = camName + ' — بث مباشر';
 
 let key = null, pc = null, dc = null, es = null, sid = '', audioTx = null, micTrack = null;
@@ -226,9 +253,17 @@ let remote = new MediaStream();
 let answerTimer = 0, hiddenTimer = 0, wakeLock = null;
 let talking = false, soundOn = false, torchOn = false, phoneMic = true, talkAllowed = true, flashAllowed = true, armed = true;
 // v2.3: inside the FlipGuard app (?app=1) photos go to the gallery and PiP is available.
-const inApp = new URLSearchParams(location.search).get('app') === '1' && !!window.FlipGuardApp;
+const qs = new URLSearchParams(location.search);
+const inApp = qs.get('app') === '1' && !!window.FlipGuardApp;
 if (inApp) document.body.classList.add('app');
 let feats = new Set(), sirenOn = false, clipList = [], clipsAsked = false, pbState = null, presence = null;
+// v2.3.1: one tile of the "all cameras" grid (multi.html) runs this page with ?mini=1.
+const embedded = window.parent !== window;
+let mini = embedded && qs.get('mini') === '1';
+if (mini) document.body.classList.add('mini');
+// Reconnect forever: after a drop the page tries again by itself (2 s, 4 s, 8 s ... up to 30 s).
+let wantLive = true, sleeping = false, retryTimer = 0, retryAt = 0, retryMsg = '', retryN = 0, discTimer = 0;
+let prevSid = '', lastDcAt = 0, lastFrames = -1, lastFramesAt = 0, coolingNow = false;
 
 // ───── helpers ─────
 function b64uEnc(bytes) {
@@ -271,6 +306,7 @@ function newId() {
 }
 let toastTimer = 0;
 function toast(text) {
+  if (mini) return;
   const t = $('toast');
   t.textContent = text;
   t.classList.add('show');
@@ -289,6 +325,8 @@ function show(kind, text, canRetry) {
   $('spin').classList.toggle('hidden', kind !== 'connecting');
   $('ovText').textContent = text || '';
   $('retry').classList.toggle('hidden', !canRetry);
+  $('retry').textContent = kind === 'connecting' ? 'اتصل دلوقتي' : 'اتصل تاني';
+  $('mState').textContent = rec ? '⏪ تسجيل' : kind === 'live' ? '🔴 مباشر' : kind === 'error' ? '⚠️' : '🔄';
 }
 function setControls(on) {
   $('ptt').disabled = !on || !talkAllowed;
@@ -475,6 +513,7 @@ function fmtLeft(s) {
 // ───── connection ─────
 function cleanup() {
   clearTimeout(answerTimer);
+  clearTimeout(discTimer);
   if (es) { es.close(); es = null; }
   if (dc) { try { if (dc.readyState === 'open') dc.send('bye'); dc.close(); } catch (e) {} dc = null; }
   if (pc) { try { pc.close(); } catch (e) {} pc = null; }
@@ -484,7 +523,39 @@ function cleanup() {
   releaseWake();
   if (pbState && pbState.on) { pbState = null; $('pb').classList.add('hidden'); }
   clipsAsked = false;
-  if (inApp) try { FlipGuardApp.setLive(false, 0, 0); } catch (e) {}
+  if (inApp && !embedded) try { FlipGuardApp.setLive(false, 0, 0); } catch (e) {}
+}
+
+// ───── coming back by itself ─────
+function scheduleRetry(msg, ms) {
+  clearTimeout(retryTimer);
+  retryAt = 0;
+  if (!wantLive || sleeping) return;
+  let delay = ms;
+  if (delay == null) {
+    delay = Math.min(30000, 2000 * Math.pow(2, retryN));
+    retryN = Math.min(retryN + 1, 6);
+  }
+  retryMsg = msg || 'الاتصال وقع.';
+  retryAt = Date.now() + delay;
+  renderRetry();
+  retryTimer = setTimeout(() => { retryAt = 0; connect(); }, delay);
+}
+function renderRetry() {
+  if (!retryAt) return;
+  const s = Math.ceil((retryAt - Date.now()) / 1000);
+  show('connecting', retryMsg + '\n\n🔄 بيرجع لوحده' + (s > 1 ? ' بعد ' + s + ' ثانية' : '...'), true);
+}
+function reconnect(msg, ms) {
+  cleanup();
+  scheduleRetry(msg, ms);
+}
+function stopForGood(msg) {
+  wantLive = false;
+  clearTimeout(retryTimer);
+  retryAt = 0;
+  cleanup();
+  show('error', msg, false);
 }
 
 // "Camera went off at 09:59, back at 12:00": the phone leaves this note on the relay (12 h).
@@ -557,16 +628,16 @@ function listen() {
         show('connecting', 'الكاميرا ردّت... بيفتح الفيديو');
         answerTimer = setTimeout(() => {
           if (pc && pc.connectionState !== 'connected') {
-            show('error', 'الكاميرا ردّت بس الفيديو ما وصلش. غالباً الشبكة على الناحيتين مقفولة: جرّب من نت تاني (واي فاي بدل الباقة أو العكس).', true);
+            reconnect('الكاميرا ردّت بس الفيديو ما وصلش. لو فضل كده: جرّب نت تاني (واي فاي بدل الباقة أو العكس).');
           }
         }, 25000);
       } catch (e) {
-        show('error', 'حصلت مشكلة في الاتصال. دوس "اتصل تاني".', true);
+        reconnect('حصلت مشكلة في الاتصال.');
       }
     } else if (o.t === 'busy') {
       clearTimeout(answerTimer);
-      show('error', o.msg || 'الكاميرا مش متاحة دلوقتي.', true);
-      cleanup();
+      // Too hot: wait a minute. Full (3 watching): try again in 20 s. Anything else: back off.
+      reconnect(o.msg || 'الكاميرا مش متاحة دلوقتي.', o.hot ? 60000 : o.full ? 20000 : null);
     }
   };
 }
@@ -577,8 +648,15 @@ async function post(obj) {
 }
 
 async function connect() {
+  clearTimeout(retryTimer);
+  retryAt = 0;
+  wantLive = true;
+  sleeping = false;
+  if (sid) prevSid = sid;
   cleanup();
   sid = newId();
+  lastDcAt = 0;
+  lastFrames = -1;
   show('connecting', 'بيتصل بالكاميرا...');
   try {
     pc = new RTCPeerConnection({ iceServers: ICE, bundlePolicy: 'max-bundle' });
@@ -586,9 +664,14 @@ async function connect() {
     audioTx = pc.addTransceiver('audio', { direction: 'sendrecv' });
     if (micTrack) await audioTx.sender.replaceTrack(micTrack);
     dc = pc.createDataChannel('ctl');
+    const myDc = dc;
     dc.onopen = () => setControls(true);
-    dc.onclose = () => setControls(false);
-    dc.onmessage = (e) => onControl(e.data);
+    dc.onclose = () => {
+      setControls(false);
+      // Closed by the camera or the network (not by us): come back.
+      if (myDc === dc) reconnect('الاتصال بالكاميرا وقف.', 1000);
+    };
+    dc.onmessage = (e) => { lastDcAt = Date.now(); onControl(e.data); };
     const myPc = pc;
     pc.ontrack = (e) => {
       remote.addTrack(e.track);
@@ -598,32 +681,42 @@ async function connect() {
     pc.onconnectionstatechange = () => {
       if (myPc !== pc) return;
       const s = pc.connectionState;
-      if (s === 'connected') onLive();
-      else if (s === 'disconnected') show('connecting', 'النت بيقطع... بيحاول يرجع');
-      else if (s === 'failed') { show('error', 'الاتصال وقع. دوس "اتصل تاني".', true); cleanup(); }
+      if (s === 'connected') { clearTimeout(discTimer); onLive(); }
+      else if (s === 'disconnected') {
+        // Often comes back by itself within seconds; if not, start a fresh connection.
+        show('connecting', 'النت بيقطع... بيحاول يرجع');
+        clearTimeout(discTimer);
+        discTimer = setTimeout(() => {
+          if (myPc === pc && pc.connectionState !== 'connected') reconnect('النت قطع.', 300);
+        }, 7000);
+      } else if (s === 'failed') reconnect('الاتصال وقع.', 800);
     };
     await pc.setLocalDescription(await pc.createOffer());
     await gathered(pc, 2500);
+    if (myPc !== pc) return;
     listen();
-    await post({ v: 'FG1', t: 'offer', sid, sdp: pc.localDescription.sdp, ts: Date.now() });
+    await post({ v: 'FG1', t: 'offer', sid, sdp: pc.localDescription.sdp, ts: Date.now(), dev: devName(), prev: prevSid });
     loadPresence().then(() => {
-      if (presence && !presence.on && pc && !pc.currentRemoteDescription) show('connecting', 'بيتصل بالكاميرا...' + presenceText());
+      if (presence && !presence.on && pc && !pc.currentRemoteDescription && !retryAt) show('connecting', 'بيتصل بالكاميرا...' + presenceText());
     });
     answerTimer = setTimeout(() => {
       if (pc && !pc.currentRemoteDescription) {
         const why = presenceText();
-        show('error', why ? 'الكاميرا مش بترد.' + why : 'الكاميرا مش بترد. اتأكد إن:\n• المراقبة شغالة على موبايل المحل\n• "البث المباشر من لينك" مفعّل\n• النت شغال هناك', true);
-        cleanup();
+        // Camera switched off on purpose: no need to knock every few seconds, once a minute is enough.
+        reconnect(why ? 'الكاميرا مش بترد.' + why : 'الكاميرا مش بترد. اتأكد إن المراقبة شغالة على موبايل الكاميرا والنت شغال هناك.', why ? 60000 : null);
       }
     }, 25000);
   } catch (e) {
-    show('error', 'مفيش اتصال بالنت، أو حصلت مشكلة. دوس "اتصل تاني".', true);
-    cleanup();
+    reconnect(navigator.onLine === false ? 'مفيش نت على الموبايل ده.' : 'حصلت مشكلة في الاتصال.');
   }
 }
 
 function onLive() {
   clearTimeout(answerTimer);
+  retryN = 0;
+  lastDcAt = Date.now();
+  lastFrames = -1;
+  lastFramesAt = Date.now();
   show('live');
   renderSound();
   renderTorch();
@@ -632,7 +725,43 @@ function onLive() {
   tellApp();
 }
 function tellApp() {
-  if (inApp) try { FlipGuardApp.setLive(true, v.videoWidth || 16, v.videoHeight || 9); } catch (e) {}
+  if (inApp && !embedded) try { FlipGuardApp.setLive(true, v.videoWidth || 16, v.videoHeight || 9); } catch (e) {}
+}
+
+// A picture that froze without any error (the connection still says "connected"): start over.
+setInterval(async () => {
+  if (!pc || pc.connectionState !== 'connected' || document.hidden) return;
+  const now = Date.now();
+  // The camera sends its status every 5 s: 16 s of silence means it's gone.
+  if (lastDcAt && now - lastDcAt > 16000) { reconnect('الكاميرا سكتت فجأة.', 500); return; }
+  const myPc = pc;
+  try {
+    const st = await pc.getStats();
+    if (myPc !== pc) return;
+    let f = -1;
+    st.forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'video') f = r.framesDecoded || 0; });
+    if (f < 0) return;
+    // A paused recording or a cooling break sends no frames on purpose.
+    const still = coolingNow || (pbState && pbState.on && (!pbState.playing || pbState.ended));
+    if (f !== lastFrames || still) { lastFrames = f; lastFramesAt = now; return; }
+    if (now - lastFramesAt > 20000) reconnect('الصورة وقفت.', 500);
+  } catch (e) {}
+}, 4000);
+
+function devGuess() {
+  const ua = navigator.userAgent;
+  if (/iPhone/.test(ua)) return 'iPhone';
+  if (/iPad/.test(ua)) return 'iPad';
+  if (/Android/.test(ua)) {
+    const m = ua.match(/Android [\d.]+; ([^;)]+)/);
+    return m && m[1].trim().length > 2 ? m[1].trim().slice(0, 30) : 'Android';
+  }
+  if (/Windows/.test(ua)) return 'كمبيوتر Windows';
+  if (/Mac/.test(ua)) return 'Mac';
+  return 'متصفح';
+}
+function devName() {
+  try { return localStorage.getItem('fg_dev') || devGuess(); } catch (e) { return devGuess(); }
 }
 v.addEventListener('resize', () => { if (pc && pc.connectionState === 'connected') tellApp(); });
 
@@ -660,8 +789,14 @@ function onControl(data) {
     if (typeof o.temp === 'number' && o.temp > 0) parts.push(`🌡️ ${o.temp.toFixed(0)}°`);
     parts.push(o.rec ? '🔴 بيسجل' : '⏸️ مش بيسجل');
     if (typeof o.left === 'number') parts.push(`⏱️ باقي ${fmtLeft(o.left)}`);
-    $('stats').innerHTML = parts.map((p) => `<span>${p}</span>`).join('');
+    // Who else is watching this camera right now (names the camera owner gave the phones).
+    if (Array.isArray(o.viewers) && o.viewers.length) {
+      const names = o.viewers.map((x) => String(x).slice(0, 40));
+      parts.push(names.length > 1 ? `👁️ بيتفرجوا (${names.length}): ${names.join('، ')}` : '👁️ إنت بس اللي بتتفرج');
+    }
+    $('stats').replaceChildren(...parts.map((p) => el('span', '', p)));
   } else if (o.type === 'dash') {
+    coolingNow = !!o.cooling;
     renderDash(o);
   } else if (o.type === 'faces_reset') {
     $('faces').replaceChildren(el('span', 'empty', 'لسه مفيش وشوش النهارده'));
@@ -675,8 +810,9 @@ function onControl(data) {
   } else if (o.type === 'note') {
     toast(o.msg || '');
   } else if (o.type === 'end') {
-    show('error', o.msg || 'البث خلص.', true);
-    cleanup();
+    if (o.revoked) { stopForGood((o.msg || 'الإذن اتشال.') + '\n\nلو عايز تتفرج تاني: اربط الموبايل ده من جديد بكود من موبايل الكاميرا.'); return; }
+    // "again" = the camera renews the session (time limit): back in a second and a half.
+    reconnect(o.msg || 'البث وقف.', o.again ? 1500 : o.hot ? 60000 : null);
   }
 }
 
@@ -861,7 +997,7 @@ function zoomAt(cx, cy, ns) {
 }
 const stageEl = $('stage');
 stageEl.addEventListener('pointerdown', (e) => {
-  if (e.target.closest('button')) return;
+  if (mini || e.target.closest('button')) return;
   pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pts.size === 2) {
     const [a, b] = [...pts.values()];
@@ -890,10 +1026,13 @@ stageEl.addEventListener('pointermove', (e) => {
   pts.delete(e.pointerId);
   if (pts.size < 2) pinch = null;
 }));
-stageEl.addEventListener('wheel', (e) => { e.preventDefault(); zoomAt(e.clientX, e.clientY, zs * (e.deltaY < 0 ? 1.2 : 1 / 1.2)); }, { passive: false });
+stageEl.addEventListener('wheel', (e) => { if (mini) return; e.preventDefault(); zoomAt(e.clientX, e.clientY, zs * (e.deltaY < 0 ? 1.2 : 1 / 1.2)); }, { passive: false });
 
 // ───── clock, screen wake, background ─────
-setInterval(() => { $('clock').textContent = new Date().toLocaleTimeString('en-GB', { hour12: false }); }, 1000);
+setInterval(() => {
+  $('clock').textContent = new Date().toLocaleTimeString('en-GB', { hour12: false });
+  renderRetry();
+}, 1000);
 async function holdWake() {
   try { if ('wakeLock' in navigator && !wakeLock) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
 }
@@ -906,31 +1045,158 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     // Nobody is looking: stop after a minute so the camera phone saves battery.
     hiddenTimer = setTimeout(() => {
-      if (pc) { cleanup(); show('error', 'وقفنا البث عشان الصفحة كانت مقفولة. دوس "اتصل تاني".', true); }
+      if (!wantLive) return;
+      sleeping = true;
+      clearTimeout(retryTimer);
+      retryAt = 0;
+      cleanup();
+      show('error', 'وقفنا البث عشان الصفحة ماكانتش ظاهرة (توفير بطارية).\nهيرجع لوحده أول ما تفتحها.', true);
     }, 60000);
+  } else if (wantLive && (sleeping || retryAt)) {
+    // Back on the page: connect now instead of waiting for the next try.
+    connect();
   } else if (pc && pc.connectionState === 'connected') {
     wakeLock = null;
     holdWake();
   }
 });
+// The phone's own internet came back: don't wait for the timer.
+window.addEventListener('online', () => {
+  if (wantLive && !sleeping && (retryAt || !pc || ['disconnected', 'failed'].includes(pc.connectionState))) connect();
+});
+window.addEventListener('offline', () => { if (wantLive && pc) show('connecting', 'مفيش نت على الموبايل ده... أول ما النت يرجع هيتصل لوحده'); });
 window.addEventListener('pagehide', () => cleanup());
+
+// ───── back to the app / the grid of all cameras ─────
+if (inApp || embedded) $('back').classList.remove('hidden');
+$('back').onclick = () => {
+  if (embedded) { parent.postMessage({ fg: 'collapse' }, location.origin); return; }
+  if (inApp) try { FlipGuardApp.close(); } catch (e) {}
+};
+// The app's back key asks the page first: close an open sheet before leaving.
+window.fgBack = () => {
+  if (!$('saySheet').classList.contains('hidden')) { $('saySheet').classList.add('hidden'); return true; }
+  return false;
+};
+function setMini(on) {
+  mini = on;
+  document.body.classList.toggle('mini', on);
+  if (on) {
+    zs = 1;
+    applyZoom();
+    if (talking) stopTalk();
+    // Four cameras talking at once is noise: a tile is always silent.
+    if (soundOn) { soundOn = false; v.muted = true; renderSound(); }
+    $('saySheet').classList.add('hidden');
+  } else {
+    window.scrollTo(0, 0);
+  }
+}
+stageEl.addEventListener('click', (e) => {
+  if (mini && embedded && !e.target.closest('button')) parent.postMessage({ fg: 'full' }, location.origin);
+});
+window.addEventListener('message', (e) => {
+  if (!embedded || e.origin !== location.origin || !e.data) return;
+  if (e.data.fg === 'expand') setMini(false);
+  else if (e.data.fg === 'collapse') setMini(true);
+});
+
+// ───── pairing from a browser: the camera's QR carries a 6-digit code (#pc=...) ─────
+async function derivePair(code) {
+  const enc = new TextEncoder();
+  const base = await crypto.subtle.importKey('raw', enc.encode(code), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: enc.encode('FlipGuard-pair-v1'), iterations: 60000, hash: 'SHA-256' }, base, 256);
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode('FlipGuard-pair-v1|topic|' + code)));
+  const t = 'fgpair' + [...h.slice(0, 12)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return { topic: t, key: await crypto.subtle.importKey('raw', bits, 'AES-GCM', false, ['encrypt', 'decrypt']) };
+}
+function pairJoin(code, dev) {
+  return new Promise(async (resolve) => {
+    let d;
+    try { d = await derivePair(code); } catch (e) { resolve({ ok: false, msg: 'المتصفح ده مش بيدعم الربط. افتح الكود من Chrome أو Safari حديث.' }); return; }
+    key = d.key;
+    const nonce = newId().slice(0, 12);
+    let done = false, helloTimer = 0;
+    const src = new EventSource(`${NTFY}/${d.topic}r/sse`);
+    const finish = (r) => {
+      if (done) return;
+      done = true;
+      clearInterval(helloTimer);
+      clearTimeout(giveUp);
+      src.close();
+      resolve(r);
+    };
+    const giveUp = setTimeout(() => finish({ ok: false, msg: 'الكاميرا ما ردّتش.\nاتأكد إن الكود لسه ظاهر على موبايل الكاميرا (بيشتغل 10 دقايق بس) وإن النت شغال هناك.' }), 30000);
+    const hello = async () => {
+      try { await fetch(`${NTFY}/${d.topic}`, { method: 'POST', body: await seal({ t: 'hello', n: nonce, dev, ts: Date.now() }) }); } catch (e) {}
+    };
+    // Listen first, then knock: the camera's answer is never stored on the relay.
+    src.onopen = () => { if (!helloTimer) { hello(); helloTimer = setInterval(hello, 6000); } };
+    src.onmessage = async (ev) => {
+      let m;
+      try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.event && m.event !== 'message') return;
+      const o = await unseal(await messageText(m));
+      if (o && o.t === 'pair' && o.n === nonce) finish({ ok: true, url: o.url });
+    };
+  });
+}
+function pairUi(code) {
+  wantLive = false;
+  document.body.classList.add('pairing');
+  show('error', '📺 ربط الموبايل ده بالكاميرا «' + camName + '»\nاكتب اسم للموبايل ده، عشان صاحب الكاميرا يعرف مين بيتفرج:', false);
+  $('pill').textContent = 'ربط';
+  $('back').classList.add('hidden');
+  const box = $('pairBox');
+  box.classList.remove('hidden');
+  $('devName').value = devName();
+  $('pairGo').onclick = async () => {
+    const dev = $('devName').value.trim().slice(0, 40) || devGuess();
+    try { localStorage.setItem('fg_dev', dev); } catch (e) {}
+    box.classList.add('hidden');
+    show('connecting', 'بيطلب الإذن من الكاميرا...');
+    const r = await pairJoin(code, dev);
+    let u = null;
+    try { u = r.ok ? new URL(r.url) : null; } catch (e) {}
+    const h = u ? new URLSearchParams(u.hash.slice(1)) : null;
+    if (!u || u.origin !== location.origin || !h.get('t') || !h.get('k')) {
+      show('error', r.msg || 'الرد من الكاميرا مش سليم. جرّب تاني.', false);
+      $('pairGo').textContent = 'جرّب تاني';
+      box.classList.remove('hidden');
+      return;
+    }
+    try { sessionStorage.setItem('fg_paired', '1'); } catch (e) {}
+    // The page's own address becomes this phone's permanent link: bookmark it.
+    history.replaceState(null, '', location.pathname + location.search + u.hash);
+    location.reload();
+  };
+}
 
 // ───── start ─────
 (async () => {
-  if (!topic || !keyB64) {
-    show('error', 'اللينك ناقص. افتحه كامل من تطبيق FlipGuard أو من زرار 📺 في تليجرام.', false);
+  if (!window.isSecureContext || !window.crypto || !crypto.subtle || typeof CompressionStream === 'undefined' || !window.RTCPeerConnection) {
+    stopForGood('المتصفح ده قديم. افتح اللينك من Chrome أو Safari حديث.');
     return;
   }
-  if (!window.isSecureContext || !window.crypto || !crypto.subtle || typeof CompressionStream === 'undefined' || !window.RTCPeerConnection) {
-    show('error', 'المتصفح ده قديم. افتح اللينك من Chrome أو Safari حديث.', false);
+  if (!topic || !keyB64) {
+    const code = (hash.get('pc') || '').replace(/\D/g, '');
+    if (code.length === 6) { pairUi(code); return; }
+    stopForGood('اللينك ناقص. افتحه كامل من تطبيق FlipGuard أو من زرار 📺 في تليجرام.');
     return;
   }
   try {
     key = await crypto.subtle.importKey('raw', b64uDec(keyB64), 'AES-GCM', false, ['encrypt', 'decrypt']);
   } catch (e) {
-    show('error', 'اللينك مش سليم. خد اللينك تاني من التطبيق.', false);
+    stopForGood('اللينك مش سليم. خد اللينك تاني من التطبيق.');
     return;
   }
+  try {
+    if (sessionStorage.getItem('fg_paired')) {
+      sessionStorage.removeItem('fg_paired');
+      setTimeout(() => toast('✅ اتربط. احفظ الصفحة دي في المفضلة عشان ترجعلها على طول'), 1500);
+    }
+  } catch (e) {}
   connect();
 })();
 </script>

@@ -604,6 +604,13 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "watchOpen" -> result.success(ViewerActivity.open(this, call.argument<String>("id") ?: ""))
+                    "watchOpenAll" -> result.success(ViewerActivity.openAll(this, call.argument<List<String>>("ids")))
+                    // A phone that linked to this camera loses its key: it can't watch any more.
+                    "viewerRemove" -> {
+                        // The running stream re-reads its keys every few seconds and cuts that phone off.
+                        CctvPrefs.removeViewer(this, call.argument<String>("id") ?: "")
+                        result.success(true)
+                    }
                     "cctvZoneSnapshot" -> {
                         // A fresh photo from the running CCTV camera, else the last one we saw.
                         bgExecutor.execute {
@@ -734,7 +741,18 @@ class MainActivity : FlutterActivity() {
         if (requestCode == ScanActivity.REQ) {
             val r = pendingScan ?: return
             pendingScan = null
-            val cam = if (resultCode == RESULT_OK) PairingManager.parseLink(data?.getStringExtra("text")) else null
+            val text = if (resultCode == RESULT_OK) data?.getStringExtra("text") else null
+            // The camera's pairing QR carries the 6-digit code: link with it like a typed code.
+            val code = PairingManager.parsePairCode(text)
+            if (code != null) {
+                android.widget.Toast.makeText(this, "بيربط بالكاميرا... ثواني", android.widget.Toast.LENGTH_LONG).show()
+                bgExecutor.execute {
+                    val res = PairingManager.join(this, code)
+                    runOnUiThread { r.success(res) }
+                }
+                return
+            }
+            val cam = PairingManager.parseLink(text)
             if (cam == null) {
                 r.success(mapOf("ok" to false))
             } else {

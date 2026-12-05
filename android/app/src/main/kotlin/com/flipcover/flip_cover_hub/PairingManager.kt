@@ -24,8 +24,9 @@ import kotlin.math.abs
  * (PBKDF2), the reply is never cached by the relay, and the code works only while the
  * camera phone shows it, so someone who sees the code later cannot use it.
  *
- * The QR code on the same screen is simply the live-view link: any phone camera opens it in
- * the browser, and the in-app scanner saves it as a camera.
+ * The QR code on the same screen carries the same code (".../live/#pc=123456"): the in-app
+ * scanner links with it, and any phone camera opens it in the browser, which links the same
+ * way. Every linked phone gets its own key, so the owner sees who watches and can cut one off.
  */
 object PairingManager {
     private const val NTFY = "https://ntfy.sh"
@@ -83,16 +84,36 @@ object PairingManager {
 
     fun hostStatus(ctx: Context): Map<String, Any?> {
         val left = (hostUntil - System.currentTimeMillis()).coerceAtLeast(0)
+        val code = if (left > 0) hostCode else ""
+        val name = CctvPrefs.camLabel(ctx).ifBlank { "FlipGuard" }
+        val watching = LiveStreamer.watchingNow
         return mapOf(
-            "code" to if (left > 0) hostCode else "",
+            "code" to code,
             "leftSec" to left / 1000,
             "paired" to hostPaired,
+            // The QR carries the code, not a key: it works only while this screen shows it,
+            // and the phone that scans it gets its own key (app or browser alike).
+            "qr" to if (code.isEmpty()) "" else CctvPrefs.LIVE_VIEWER_URL + "#pc=$code&n=" + Uri.encode(name),
             "url" to CctvPrefs.liveUrl(ctx),
-            "name" to CctvPrefs.camLabel(ctx).ifBlank { "FlipGuard" },
+            "name" to name,
             "running" to SurveillanceForegroundService.isServiceRunning,
-            "liveEnabled" to CctvPrefs.liveEnabled(ctx)
+            "liveEnabled" to CctvPrefs.liveEnabled(ctx),
+            "linkWatching" to watching.count { it == "link" },
+            "viewers" to CctvPrefs.viewers(ctx).map {
+                mapOf(
+                    "id" to it.optString("id"),
+                    "name" to it.optString("name"),
+                    "added" to it.optLong("added"),
+                    "last" to it.optLong("last"),
+                    "watching" to watching.contains(it.optString("id"))
+                )
+            }
         )
     }
+
+    /** "…/live/#pc=123456" from the camera's QR → "123456", else null. */
+    fun parsePairCode(text: String?): String? =
+        Regex("#pc=(\\d{6})").find(text ?: "")?.groupValues?.get(1)?.takeIf { (text ?: "").startsWith(CctvPrefs.LIVE_VIEWER_URL) }
 
     @Synchronized
     fun stopHost() {
@@ -113,10 +134,10 @@ object PairingManager {
             return
         }
         log("host listening")
-        var firstPairAt = 0L
+        val issued = HashMap<String, String>()
+        // Several phones can link with the same code while the screen shows it; each one is
+        // listed on that screen with a button to take its permission away.
         while (hostCode == code && System.currentTimeMillis() < hostUntil) {
-            // After the first phone got the link, keep answering a little (a reply can get lost).
-            if (firstPairAt > 0 && System.currentTimeMillis() - firstPairAt > 30_000L) break
             try {
                 val c = URL("$NTFY/${d.topic}/json?since=60s").openConnection() as HttpURLConnection
                 c.connectTimeout = 15_000
@@ -135,19 +156,25 @@ object PairingManager {
                         val m = LiveCrypto.open(d.key, j.optString("message")) ?: continue
                         if (m.optString("t") != "hello" || abs(System.currentTimeMillis() - m.optLong("ts")) > 120_000L) continue
                         val dev = m.optString("dev").take(40).ifBlank { "موبايل" }
+                        // Each phone gets its own key, so it can be told apart and removed alone.
+                        // The same hello repeated (a lost reply) gets the same key, not a second one.
+                        val nonce = m.optString("n").take(24)
+                        if (nonce.isEmpty() || nonce.startsWith("done:")) continue
+                        // One code links a few phones, not an endless stream of them.
+                        if (!issued.containsKey(nonce) && issued.keys.count { !it.startsWith("done:") } >= 8) continue
+                        val key = issued.getOrPut(nonce) { CctvPrefs.addViewer(app, dev).optString("key") }
                         val reply = JSONObject()
                             .put("t", "pair")
                             .put("ts", System.currentTimeMillis())
-                            .put("n", m.optString("n"))
-                            .put("url", CctvPrefs.liveUrl(app))
+                            .put("n", nonce)
+                            .put("url", CctvPrefs.viewerUrl(app, key))
                             .put("name", CctvPrefs.camLabel(app).ifBlank { "FlipGuard" })
-                        if (post("${d.topic}r", LiveCrypto.seal(d.key, reply), cache = false)) {
-                            if (firstPairAt == 0L) {
-                                firstPairAt = System.currentTimeMillis()
-                                hostPaired = dev
-                                log("paired with $dev")
-                                DailyStats.event(app, "📺", "اتربط موبايل للمشاهدة: $dev")
-                            }
+                        val fresh = !issued.containsKey("done:$nonce")
+                        if (post("${d.topic}r", LiveCrypto.seal(d.key, reply), cache = false) && fresh) {
+                            issued["done:$nonce"] = key
+                            hostPaired = dev
+                            log("paired with $dev")
+                            DailyStats.event(app, "📺", "اتربط موبايل للمشاهدة: $dev")
                         }
                     }
                 }
@@ -185,7 +212,7 @@ object PairingManager {
             return mapOf("ok" to false, "msg" to "حصلت مشكلة، جرّب تاني")
         }
         val nonce = (1..12).map { "abcdefghijkmnpqrstuvwxyz23456789"[rng.nextInt(32)] }.joinToString("")
-        val hello = JSONObject().put("t", "hello").put("n", nonce).put("dev", deviceName())
+        val hello = JSONObject().put("t", "hello").put("n", nonce).put("dev", deviceName(ctx))
         val result = arrayOfNulls<JSONObject>(1)
         val lock = Object()
         var conn: HttpURLConnection? = null
@@ -269,7 +296,13 @@ object PairingManager {
         }
     }
 
-    private fun deviceName(): String {
+    /** The phone's own name from its settings ("Galaxy Z Fold6 بتاع أحمد"), else a model name. */
+    fun deviceName(ctx: Context): String {
+        try {
+            android.provider.Settings.Global.getString(ctx.contentResolver, "device_name")
+                ?.trim()?.takeIf { it.isNotEmpty() }?.let { return it.take(40) }
+        } catch (_: Exception) {
+        }
         val m = Build.MODEL ?: ""
         return when {
             m.startsWith("SM-F9") -> "Galaxy Z Fold"

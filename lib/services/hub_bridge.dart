@@ -428,6 +428,13 @@ class HubBridge {
 
   Future<bool> watchOpen(String id) async => await _methods.invokeMethod<bool>('watchOpen', {'id': id}) ?? false;
 
+  /// All saved cameras side by side (or only [ids]).
+  Future<bool> watchOpenAll([List<String>? ids]) async =>
+      await _methods.invokeMethod<bool>('watchOpenAll', {'ids': ids}) ?? false;
+
+  /// Camera phone: take the permission away from one linked phone.
+  Future<void> viewerRemove(String id) async => _methods.invokeMethod('viewerRemove', {'id': id});
+
   /// Photo for the zone editor: {jpeg (bytes or null), fresh, running}.
   Future<Map<String, dynamic>> zoneSnapshot() async {
     final res = await _methods.invokeMethod<Map>('cctvZoneSnapshot');

@@ -145,6 +145,19 @@ class _WatchTabState extends State<WatchTab> {
                   style: TextStyle(fontSize: 14, height: 1.6),
                 ),
               ),
+            if (cams.length >= 2)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: FilledButton.icon(
+                  onPressed: () async {
+                    await bridge.watchOpenAll();
+                    await _load();
+                  },
+                  style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(54)),
+                  icon: const Icon(Icons.grid_view),
+                  label: Text('شوف الكل جنب بعض (${cams.length > 6 ? 6 : cams.length})', style: const TextStyle(fontSize: 16)),
+                ),
+              ),
             for (final c in cams) _camCard(c),
             const SizedBox(height: 10),
             const Text('ضيف كاميرا', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
@@ -358,6 +371,8 @@ class _PairScreenState extends State<PairScreen> {
   @override
   void dispose() {
     timer?.cancel();
+    // The code only works while this screen shows it.
+    bridge.pairHostStop();
     super.dispose();
   }
 
@@ -373,12 +388,115 @@ class _PairScreenState extends State<PairScreen> {
   }
 
   Future<void> _apply(Map<String, dynamic> s) async {
-    final url = '${s['url'] ?? ''}';
-    if (url.isNotEmpty && url != qrFor) {
-      qrFor = url;
-      qr = await bridge.qrPng(url);
+    // The QR carries the code (not a key): it stops working with the code.
+    final q = '${s['qr'] ?? ''}';
+    if (q != qrFor) {
+      qrFor = q;
+      qr = q.isEmpty ? null : await bridge.qrPng(q);
     }
     if (mounted) setState(() => st = s);
+  }
+
+  void _snack(String t) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
+
+  Future<void> _removeViewer(Map<String, dynamic> v) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('تفصل «${v['name']}»؟'),
+        content: const Text('الموبايل ده مش هيقدر يتفرج تاني، ولو بيتفرج دلوقتي البث هيقف عنده. لو عايزه يرجع: اربطه من جديد بكود.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('لأ')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Fg.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('افصله'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await bridge.viewerRemove('${v['id']}');
+    await _poll();
+    _snack('اتفصل: ${v['name']}');
+  }
+
+  Future<void> _resetLink() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تغيّر لينك البث؟'),
+        content: const Text('أي حد معاه اللينك القديم (تليجرام أو اتبعتله) مش هيقدر يتفرج تاني.\nالموبايلات المربوطة بالكود مش هتتأثر.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('لأ')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('غيّره')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await bridge.liveReset();
+    await _poll();
+    _snack('اتغيّر. اللينك القديم مبقاش شغال.');
+  }
+
+  String _ago(int ms) {
+    if (ms <= 0) return 'لسه ما اتفرجش';
+    final d = DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ms));
+    if (d.inMinutes < 1) return 'آخر مرة: دلوقتي';
+    if (d.inMinutes < 60) return 'آخر مرة: من ${d.inMinutes} دقيقة';
+    if (d.inHours < 24) return 'آخر مرة: من ${d.inHours} ساعة';
+    return 'آخر مرة: من ${d.inDays} يوم';
+  }
+
+  Widget _viewers() {
+    final list = ((st['viewers'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    final linkWatching = (st['linkWatching'] ?? 0) as int;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 6, 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('📱 الموبايلات اللي ليها إذن (${list.length})',
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 2),
+            const Text('كل موبايل اتربط بالكود يفضل يقدر يتفرج لحد ما تفصله.',
+                style: TextStyle(fontSize: 12, color: Fg.soft)),
+            if (list.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 10),
+                child: Text('لسه مفيش. اربط موبايل بالكود اللي فوق.', style: TextStyle(fontSize: 14)),
+              ),
+            for (final v in list)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.smartphone, color: v['watching'] == true ? Fg.ok : Fg.soft),
+                title: Text('${v['name']}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: Text(
+                  v['watching'] == true ? '🟢 بيتفرج دلوقتي' : _ago((v['last'] ?? 0) as int),
+                  style: TextStyle(fontSize: 12, color: v['watching'] == true ? Fg.ok : Fg.soft),
+                ),
+                trailing: TextButton(
+                  onPressed: () => _removeViewer(v),
+                  style: TextButton.styleFrom(foregroundColor: Fg.danger),
+                  child: const Text('افصله'),
+                ),
+              ),
+            const Divider(),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.link, color: linkWatching > 0 ? Fg.ok : Fg.soft),
+              title: const Text('لينك البث (تليجرام / اللي اتبعت)', style: TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: Text(
+                linkWatching > 0 ? '🟢 $linkWatching بيتفرج باللينك دلوقتي' : 'محدش بيتفرج باللينك دلوقتي',
+                style: TextStyle(fontSize: 12, color: linkWatching > 0 ? Fg.ok : Fg.soft),
+              ),
+              trailing: TextButton(onPressed: _resetLink, child: const Text('غيّر اللينك')),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _startMonitoring() async {
@@ -418,11 +536,11 @@ class _PairScreenState extends State<PairScreen> {
             style: const TextStyle(fontSize: 46, fontWeight: FontWeight.w900, letterSpacing: 6, color: Fg.accent),
           ),
           Text(
-            code.isEmpty ? 'الرقم خلص' : 'شغال ${left ~/ 60}:${(left % 60).toString().padLeft(2, '0')} دقيقة · مرة واحدة',
+            code.isEmpty ? 'الرقم خلص' : 'شغال ${left ~/ 60}:${(left % 60).toString().padLeft(2, '0')} دقيقة وإنت فاتح الشاشة دي',
             textAlign: TextAlign.center,
             style: const TextStyle(fontSize: 12, color: Fg.soft),
           ),
-          if (code.isEmpty || paired.isNotEmpty)
+          if (code.isEmpty)
             Center(
               child: TextButton.icon(onPressed: _start, icon: const Icon(Icons.refresh), label: const Text('رقم جديد')),
             ),
@@ -436,15 +554,21 @@ class _PairScreenState extends State<PairScreen> {
               padding: const EdgeInsets.all(8),
               color: Colors.white,
               alignment: Alignment.center,
-              child: qr == null ? const CircularProgressIndicator() : Image.memory(qr!, filterQuality: FilterQuality.none),
+              child: qr != null
+                  ? Image.memory(qr!, filterQuality: FilterQuality.none)
+                  : code.isEmpty
+                      ? const Text('دوس «رقم جديد»', style: TextStyle(color: Colors.black54))
+                      : const CircularProgressIndicator(),
             ),
           ),
           const SizedBox(height: 6),
           const Text(
-            'الكود ده بيفتح البث من أي موبايل حتى من غير التطبيق. ما تصوّروش وما تبعتوش لحد.',
+            'بالتطبيق أو بكاميرا أي موبايل (يفتح في المتصفح). الموبايل اللي يربط بياخد إذن دايم وبيظهر تحت باسمه.',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 12, color: Fg.soft),
           ),
+          const SizedBox(height: 14),
+          _viewers(),
           const SizedBox(height: 16),
           if (!running)
             Container(

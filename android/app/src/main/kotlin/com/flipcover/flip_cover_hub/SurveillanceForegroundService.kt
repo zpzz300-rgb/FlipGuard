@@ -493,6 +493,8 @@ class SurveillanceForegroundService : LifecycleService() {
         live = LiveStreamer(applicationContext, liveHost).also { it.start() }
     }
 
+    private val viewerSeen = HashMap<String, Long>()
+
     private val liveHost = object : LiveStreamer.Host {
         override fun setTorch(on: Boolean): Boolean = remoteHandler.setTorch(on)
 
@@ -536,10 +538,23 @@ class SurveillanceForegroundService : LifecycleService() {
                 viewerWatching = watching
                 if (isServiceRunning) updateNotification(currentStatusText)
             }
-            // The owner should know whenever someone opens the live view.
-            if (watching) DailyStats.add(this@SurveillanceForegroundService, DailyStats.VIEWERS)
-            if (watching) DailyStats.event(this@SurveillanceForegroundService, "👁️", "حد فتح البث المباشر")
-            if (watching) bot?.send("👁️ حد فتح البث المباشر دلوقتي. لو مش إنت، غيّر اللينك من الإعدادات.")
+        }
+
+        // The owner should know whenever someone opens the live view, and who.
+        override fun onViewerJoined(who: String) {
+            val ctx = this@SurveillanceForegroundService
+            // Viewers reconnect by themselves after a drop: tell the owner once per half hour per phone.
+            val now = System.currentTimeMillis()
+            synchronized(viewerSeen) {
+                if (now - (viewerSeen[who] ?: 0L) < 30 * 60_000L) {
+                    viewerSeen[who] = now
+                    return
+                }
+                viewerSeen[who] = now
+            }
+            DailyStats.add(ctx, DailyStats.VIEWERS)
+            DailyStats.event(ctx, "👁️", "$who فتح البث المباشر")
+            bot?.send("👁️ $who فتح البث المباشر دلوقتي. لو مش إنت، افصله من \"مشاهدة\" ← \"الموبايل ده هو الكاميرا؟\".")
         }
     }
 

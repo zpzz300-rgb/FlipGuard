@@ -3,6 +3,7 @@ package com.flipcover.flip_cover_hub
 import android.content.Context
 import android.media.AudioAttributes
 import androidx.camera.core.ImageProxy
+import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.AudioSource
 import org.webrtc.DataChannel
@@ -32,17 +33,17 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
- * Live view from any browser, like a consumer Wi-Fi camera, with no server of our own:
+ * Live view from any browser or the FlipGuard app, like a consumer Wi-Fi camera, with no
+ * server of our own:
  *
  *  - The viewer page (docs/live, on GitHub Pages) and this phone meet through two public
- *    ntfy.sh topics. Every message is sealed with [LiveCrypto] using the key from the link.
- *  - Video and sound then flow directly phone ↔ browser over WebRTC (DTLS-SRTP encrypted).
+ *    ntfy.sh topics. Every message is sealed with [LiveCrypto].
+ *  - Who may watch: every phone linked with a pairing code has its own key (named, can be
+ *    removed one by one), plus the public link key (QR in settings, Telegram 📺).
+ *  - Video and sound then flow directly phone ↔ viewer over WebRTC (DTLS-SRTP encrypted).
  *  - Frames come from the CCTV service's ImageAnalysis stream, so recording never stops.
- *  - The viewer can hold a button to talk (played loud on this phone), ring the bell and
- *    switch the torch through a data channel.
- *
- * One viewer at a time: a new viewer replaces the old one. Sessions end on their own after
- * the configured time or when the phone gets hot.
+ *  - Up to [MAX_VIEWERS] watch at the same time. Each one can talk, ring the bell, sound the
+ *    siren, switch the torch and play back recordings (only in their own stream).
  */
 class LiveStreamer(ctx: Context, private val host: Host) {
 
@@ -51,7 +52,12 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         fun setTorch(on: Boolean): Boolean
         fun temperatureC(): Float
         fun status(): JSONObject
+
+        /** Someone / nobody is watching (for the notification). */
         fun onViewerChanged(watching: Boolean)
+
+        /** [who] just started watching. */
+        fun onViewerJoined(who: String) {}
 
         /** Today's numbers and events for the dashboard under the video. */
         fun dash(): JSONObject = JSONObject()
@@ -66,20 +72,28 @@ class LiveStreamer(ctx: Context, private val host: Host) {
     companion object {
         private const val NTFY = "https://ntfy.sh"
         private const val V = "FG1"
+        const val MAX_VIEWERS = 3
+        private const val LINK_ID = "link"
 
         @Volatile
         private var webrtcLoaded = false
+
+        /** Ids of the viewers watching right now ("link" for the public link), for the app's list. */
+        @Volatile
+        var watchingNow: List<String> = emptyList()
+            private set
     }
 
     private val app = ctx.applicationContext
-    private val topic: String
-    private val key: String
+    private val topic: String = CctvPrefs.liveSecrets(app).first
 
-    init {
-        val (t, k) = CctvPrefs.liveSecrets(app)
-        topic = t
-        key = k
-    }
+    /** One allowed phone: its id, name and own key. */
+    private class Viewer(val id: String, val name: String, val key: String)
+
+    /** Everyone allowed right now; read fresh so a removed phone stops at once. */
+    private fun keyring(): List<Viewer> =
+        CctvPrefs.viewers(app).map { Viewer(it.optString("id"), it.optString("name"), it.optString("key")) } +
+            Viewer(LINK_ID, "لينك البث", CctvPrefs.liveSecrets(app).second)
 
     /** Every WebRTC object is created, used and released on this one thread. */
     private val worker = Executors.newSingleThreadScheduledExecutor { r ->
@@ -124,8 +138,9 @@ class LiveStreamer(ctx: Context, private val host: Host) {
     private var audioSource: AudioSource? = null
     private var micTrack: org.webrtc.AudioTrack? = null
     private var idleRelease: ScheduledFuture<*>? = null
+    private var trackSeq = 0
 
-    private class Session(val sid: String, val pc: PeerConnection) {
+    private class Session(val sid: String, val pc: PeerConnection, val viewer: Viewer, val who: String) {
         var dc: DataChannel? = null
         var remoteAudio: org.webrtc.AudioTrack? = null
         var answerSent = false
@@ -136,14 +151,15 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         var ticks = 0
         var facesSent = ""
         var player: ClipPlayer? = null
+        var pbSource: VideoSource? = null // guarded by frameLock
+        var pbTrack: VideoTrack? = null
         val tasks = ArrayList<ScheduledFuture<*>?>()
     }
 
-    /** True while a recording plays into the stream instead of the camera picture. */
-    @Volatile
-    private var playback = false
+    /** Only touched on the worker thread. */
+    private val sessions = LinkedHashMap<String, Session>()
 
-    private var session: Session? = null
+    private fun live(s: Session) = sessions[s.sid] === s
 
     private val frameLock = Any()
 
@@ -170,13 +186,14 @@ class LiveStreamer(ctx: Context, private val host: Host) {
 
     /**
      * "The camera is on / went off at 09:59, back at 12:00": kept by the relay for 12 h, so a
-     * viewer that finds nobody answering can say why instead of just "no answer".
+     * viewer that finds nobody answering can say why instead of just "no answer". Sealed once
+     * per allowed key, since each phone can only open its own.
      */
     private fun publishPresence(on: Boolean) {
         val m = JSONObject().put("v", V).put("t", "presence").put("on", on).put("ts", System.currentTimeMillis())
         if (!on) m.put("next", CctvPrefs.nextWindowStartMs(app))
         m.put("name", CctvPrefs.camLabel(app).ifBlank { "FlipGuard" })
-        publish(m)
+        keyring().forEach { publish(m, it.key) }
     }
 
     fun stop() {
@@ -190,13 +207,14 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         listenThread = null
         try {
             post {
-                closeSession(null)
+                sessions.values.toList().forEach { closeSession(it, null) }
                 disposeFactory()
             }
             worker.shutdown()
         } catch (_: Exception) {
         }
         net.shutdown()
+        watchingNow = emptyList()
     }
 
     // ───────────────────────── signalling (ntfy.sh) ─────────────────────────
@@ -251,7 +269,18 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         } else {
             j.optString("message")
         }
-        val m = LiveCrypto.open(key, body) ?: return
+        // Whose key opens it says who it is; nobody's key → not allowed (or removed).
+        var viewer: Viewer? = null
+        var m: JSONObject? = null
+        for (v in keyring()) {
+            if (v.key.isEmpty()) continue
+            m = LiveCrypto.open(v.key, body)
+            if (m != null) {
+                viewer = v
+                break
+            }
+        }
+        if (m == null || viewer == null) return
         val sid = m.optString("sid")
         if (sid.isEmpty() || sid.length > 64) return
         // Replayed old offers are useless anyway, but don't even start on them.
@@ -260,12 +289,19 @@ class LiveStreamer(ctx: Context, private val host: Host) {
             "offer" -> {
                 synchronized(seen) {
                     if (!seen.add(sid)) return
-                    while (seen.size > 50) seen.remove(seen.iterator().next())
+                    while (seen.size > 80) seen.remove(seen.iterator().next())
                 }
                 val sdp = m.optString("sdp")
-                post { onOffer(sid, sdp) }
+                val dev = m.optString("dev").take(40)
+                // A page coming back after a drop names its old session: free that place first.
+                val prev = m.optString("prev")
+                val v = viewer
+                post {
+                    sessions[prev]?.takeIf { it.viewer.id == v.id }?.let { closeSession(it, null) }
+                    onOffer(sid, sdp, v, dev)
+                }
             }
-            "bye" -> post { if (session?.sid == sid) closeSession(null) }
+            "bye" -> post { sessions[sid]?.let { closeSession(it, null) } }
         }
     }
 
@@ -287,30 +323,27 @@ class LiveStreamer(ctx: Context, private val host: Host) {
     private fun msg(t: String, sid: String) =
         JSONObject().put("v", V).put("t", t).put("sid", sid).put("ts", System.currentTimeMillis())
 
-    /** Phone → viewer messages go to the "<topic>r" topic, which the viewer page listens on. */
-    private fun publish(obj: JSONObject) {
+    /** Phone → viewer messages go to the "<topic>r" topic, sealed with that viewer's key. */
+    private fun publish(obj: JSONObject, key: String) {
         val body = try {
             LiveCrypto.seal(key, obj)
         } catch (_: Exception) {
             return
         }
-        try {
-            io {
-                try {
-                    val c = URL("$NTFY/${topic}r").openConnection() as HttpURLConnection
-                    c.requestMethod = "POST"
-                    c.doOutput = true
-                    c.connectTimeout = 15_000
-                    c.readTimeout = 15_000
-                    c.setRequestProperty("Content-Type", "text/plain")
-                    c.setRequestProperty("User-Agent", "FlipGuard")
-                    c.outputStream.use { it.write(body.toByteArray(Charsets.US_ASCII)) }
-                    c.responseCode
-                    c.disconnect()
-                } catch (_: Exception) {
-                }
+        io {
+            try {
+                val c = URL("$NTFY/${topic}r").openConnection() as HttpURLConnection
+                c.requestMethod = "POST"
+                c.doOutput = true
+                c.connectTimeout = 15_000
+                c.readTimeout = 15_000
+                c.setRequestProperty("Content-Type", "text/plain")
+                c.setRequestProperty("User-Agent", "FlipGuard")
+                c.outputStream.use { it.write(body.toByteArray(Charsets.US_ASCII)) }
+                c.responseCode
+                c.disconnect()
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
         }
     }
 
@@ -319,30 +352,44 @@ class LiveStreamer(ctx: Context, private val host: Host) {
     // Above the point where recording drops to 480p, below the point where it pauses.
     private fun hotLimit() = CctvPrefs.thermalLimit(app) + 1.5f
 
-    private fun onOffer(sid: String, sdp: String) {
+    private fun onOffer(sid: String, sdp: String, viewer: Viewer, dev: String) {
         if (!running || sdp.isEmpty()) return
+        val who = if (viewer.id == LINK_ID) "لينك البث" + (if (dev.isNotBlank()) " ($dev)" else "") else viewer.name
         val temp = host.temperatureC()
         if (temp >= hotLimit()) {
-            publish(msg("busy", sid).put("msg", "الموبايل سخن (${"%.0f".format(temp)}°C). البث هيرجع لما يبرد."))
+            publish(
+                msg("busy", sid).put("hot", true).put("msg", "الموبايل سخن (${"%.0f".format(temp)}°C). البث هيرجع لما يبرد."),
+                viewer.key
+            )
             return
         }
-        android.util.Log.i("FlipGuard", "live: new viewer" + if (session != null) " (replaces the one watching)" else "")
-        closeSession("فيه حد تاني فتح البث دلوقتي")
+        if (sessions.size >= MAX_VIEWERS) {
+            // A viewer that never connected (or dropped) makes room first.
+            val stale = sessions.values.firstOrNull { !it.connected }
+            if (stale != null) {
+                closeSession(stale, null)
+            } else {
+                val names = sessions.values.joinToString("، ") { it.who }
+                publish(msg("busy", sid).put("full", true).put("msg", "فيه $MAX_VIEWERS بيتفرجوا دلوقتي ($names). جرّب كمان شوية."), viewer.key)
+                return
+            }
+        }
+        android.util.Log.i("FlipGuard", "live: offer from $who (${sessions.size} watching)")
         if (!ensureFactory()) {
-            publish(msg("busy", sid).put("msg", "البث المباشر مش شغال على الموبايل ده"))
+            publish(msg("busy", sid).put("msg", "البث المباشر مش شغال على الموبايل ده"), viewer.key)
             return
         }
         idleRelease?.cancel(false)
         val pc = factory?.createPeerConnection(rtcConfig(), observerFor(sid)) ?: run {
-            publish(msg("busy", sid).put("msg", "تعذر بدء البث، جرّب تاني"))
+            publish(msg("busy", sid).put("msg", "تعذر بدء البث، جرّب تاني"), viewer.key)
             return
         }
-        val s = Session(sid, pc)
-        session = s
-        // A viewer that never manages to connect must not hold the session forever.
-        s.tasks += later({ if (session === s && !s.connected) closeSession(null) }, 45, TimeUnit.SECONDS)
+        val s = Session(sid, pc, viewer, who)
+        sessions[sid] = s
+        // A viewer that never manages to connect must not hold a place forever.
+        s.tasks += later({ if (live(s) && !s.connected) closeSession(s, null) }, 45, TimeUnit.SECONDS)
         pc.setRemoteDescription(
-            sdpObs(onSet = { post { if (session === s) onRemoteSet(s) } }, onFail = { fail(s, it) }),
+            sdpObs(onSet = { post { if (live(s)) onRemoteSet(s) } }, onFail = { fail(s, it) }),
             SessionDescription(SessionDescription.Type.OFFER, sdp)
         )
     }
@@ -375,11 +422,11 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         s.pc.createAnswer(
             sdpObs(onCreate = { desc ->
                 post {
-                    if (session !== s) return@post
+                    if (!live(s)) return@post
                     s.pc.setLocalDescription(
                         sdpObs(onSet = {
                             post {
-                                if (session !== s) return@post
+                                if (!live(s)) return@post
                                 applyEncoding(s)
                                 // Normally ICE gathering completes first; this is the safety net.
                                 s.tasks += later({ sendAnswer(s) }, 3, TimeUnit.SECONDS)
@@ -394,18 +441,20 @@ class LiveStreamer(ctx: Context, private val host: Host) {
     }
 
     private fun sendAnswer(s: Session) {
-        if (session !== s || s.answerSent) return
+        if (!live(s) || s.answerSent) return
         val sdp = s.pc.localDescription?.description ?: return
         s.answerSent = true
-        publish(msg("answer", s.sid).put("sdp", sdp))
+        publish(msg("answer", s.sid).put("sdp", sdp), s.viewer.key)
     }
+
+    private fun videoSender(s: Session) =
+        s.pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }?.sender
 
     /** Bitrate/frame-rate caps: plenty for watching a shop, light on data, battery and heat. */
     private fun applyEncoding(s: Session) {
         val saver = CctvPrefs.liveSaver(app)
         frameIntervalNs = if (saver) 100_000_000L else 66_000_000L
-        val sender = s.pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }?.sender
-            ?: return
+        val sender = videoSender(s) ?: return
         try {
             val p = sender.parameters
             p.encodings.firstOrNull()?.let { e ->
@@ -423,34 +472,42 @@ class LiveStreamer(ctx: Context, private val host: Host) {
 
     private fun fail(s: Session, why: String) {
         post {
-            if (session !== s) return@post
-            if (!s.answerSent) publish(msg("busy", s.sid).put("msg", "تعذر الاتصال بالكاميرا، جرّب تاني"))
-            closeSession(null)
+            if (!live(s)) return@post
+            if (!s.answerSent) publish(msg("busy", s.sid).put("msg", "تعذر الاتصال بالكاميرا، جرّب تاني"), s.viewer.key)
+            closeSession(s, null)
+        }
+    }
+
+    private fun updateWatching() {
+        val ids = sessions.values.filter { it.connected }.map { it.viewer.id }
+        watchingNow = ids
+        val now = ids.isNotEmpty()
+        if (now != streaming) {
+            streaming = now
+            host.onViewerChanged(now)
         }
     }
 
     private fun onState(sid: String, st: PeerConnection.PeerConnectionState?) {
-        val s = session?.takeIf { it.sid == sid } ?: return
+        val s = sessions[sid] ?: return
         when (st) {
             PeerConnection.PeerConnectionState.CONNECTED -> {
                 if (s.connected) return
                 s.connected = true
                 s.connectedAt = System.currentTimeMillis()
-                android.util.Log.i("FlipGuard", "live: viewer connected")
-                streaming = true
-                host.onViewerChanged(true)
+                android.util.Log.i("FlipGuard", "live: ${s.who} connected (${sessions.values.count { it.connected }} watching)")
+                updateWatching()
+                host.onViewerJoined(s.who)
+                if (s.viewer.id != LINK_ID) io { CctvPrefs.touchViewer(app, s.viewer.id) }
                 val max = CctvPrefs.liveMaxMs(app)
                 s.tasks += later({
-                    if (session !== s) return@later
-                    sendDc(
-                        s,
-                        JSONObject().put("type", "end")
-                            .put("msg", "خلصت مدة البث (${max / 60_000} دقيقة) عشان البطارية والحرارة. دوس \"اتصل تاني\" لو عايز تكمّل.")
-                    )
-                    s.tasks += later({ if (session === s) closeSession(null) }, 1, TimeUnit.SECONDS)
+                    if (!live(s)) return@later
+                    // The page reconnects by itself ("again"): a short blip, then a fresh session.
+                    sendDc(s, JSONObject().put("type", "end").put("again", true).put("msg", "بيجدد الاتصال..."))
+                    s.tasks += later({ if (live(s)) closeSession(s, null) }, 1, TimeUnit.SECONDS)
                 }, max, TimeUnit.MILLISECONDS)
                 s.tasks += try {
-                    worker.scheduleWithFixedDelay({ if (session === s) tick(s) }, 1, 5, TimeUnit.SECONDS)
+                    worker.scheduleWithFixedDelay({ if (live(s)) tick(s) }, 1, 5, TimeUnit.SECONDS)
                 } catch (_: Exception) {
                     null
                 }
@@ -458,23 +515,29 @@ class LiveStreamer(ctx: Context, private val host: Host) {
             PeerConnection.PeerConnectionState.DISCONNECTED -> {
                 // Brief network hiccups recover on their own; give it a few seconds.
                 s.tasks += later({
-                    if (session === s && s.pc.connectionState() != PeerConnection.PeerConnectionState.CONNECTED) {
-                        closeSession(null)
+                    if (live(s) && s.pc.connectionState() != PeerConnection.PeerConnectionState.CONNECTED) {
+                        closeSession(s, null)
                     }
-                }, 12, TimeUnit.SECONDS)
+                }, 10, TimeUnit.SECONDS)
             }
-            PeerConnection.PeerConnectionState.FAILED, PeerConnection.PeerConnectionState.CLOSED -> closeSession(null)
+            PeerConnection.PeerConnectionState.FAILED, PeerConnection.PeerConnectionState.CLOSED -> closeSession(s, null)
             else -> {}
         }
     }
 
-    /** Every 5 s: status to the viewer, heat check, and a stuck talk button is let go. */
+    /** Every 5 s: status to the viewer, heat and permission checks, a stuck talk button is let go. */
     private fun tick(s: Session) {
         val now = System.currentTimeMillis()
+        // Removed from the allowed phones (or the public link was changed): stop right away.
+        if (keyring().none { it.id == s.viewer.id && it.key == s.viewer.key }) {
+            sendDc(s, JSONObject().put("type", "end").put("revoked", true).put("msg", "صاحب الكاميرا شال الإذن من الموبايل ده."))
+            s.tasks += later({ if (live(s)) closeSession(s, null) }, 1, TimeUnit.SECONDS)
+            return
+        }
         val temp = host.temperatureC()
         if (temp >= hotLimit()) {
-            sendDc(s, JSONObject().put("type", "end").put("msg", "البث وقف عشان الموبايل سخن (${"%.0f".format(temp)}°C). التسجيل مكمّل عادي."))
-            s.tasks += later({ if (session === s) closeSession(null) }, 1, TimeUnit.SECONDS)
+            sendDc(s, JSONObject().put("type", "end").put("hot", true).put("msg", "البث وقف عشان الموبايل سخن (${"%.0f".format(temp)}°C). التسجيل مكمّل عادي، والبث هيرجع لوحده لما يبرد."))
+            s.tasks += later({ if (live(s)) closeSession(s, null) }, 1, TimeUnit.SECONDS)
             return
         }
         if (s.pttHeld && now - s.pttSince > 90_000L) releasePtt(s)
@@ -484,16 +547,15 @@ class LiveStreamer(ctx: Context, private val host: Host) {
             JSONObject()
         }
         st.put("type", "status")
-        if (s.connected) {
-            st.put("left", ((CctvPrefs.liveMaxMs(app) - (now - s.connectedAt)) / 1000).coerceAtLeast(0))
-        }
         st.put("talk", CctvPrefs.allowTalk(app))
         st.put("flash", CctvPrefs.allowFlash(app))
         st.put("mic", CctvPrefs.liveAudio(app))
         st.put("armed", CctvPrefs.alertsArmed(app))
         // What this camera version can do, so a newer viewer page only shows working buttons.
-        st.put("feat", "siren,say,clips")
+        st.put("feat", "siren,say,clips,viewers,again")
         st.put("siren", ShopSpeaker.sirenOn)
+        st.put("me", s.who)
+        st.put("viewers", JSONArray(sessions.values.filter { it.connected }.map { it.who }))
         sendDc(s, st)
         s.player?.let { sendDc(s, it.state()) }
         // Dashboard: right away, then every 30 s.
@@ -514,7 +576,7 @@ class LiveStreamer(ctx: Context, private val host: Host) {
                 emptyList()
             }
             post {
-                if (session !== s) return@post
+                if (!live(s)) return@post
                 sendDc(s, d.put("type", "dash"))
                 val sig = faces.joinToString(",") { it.first.toString() }
                 if (sig == s.facesSent) return@post
@@ -530,7 +592,7 @@ class LiveStreamer(ctx: Context, private val host: Host) {
     }
 
     private fun attachChannel(sid: String, dc: DataChannel) {
-        val s = session?.takeIf { it.sid == sid } ?: run {
+        val s = sessions[sid] ?: run {
             dc.dispose()
             return
         }
@@ -545,9 +607,9 @@ class LiveStreamer(ctx: Context, private val host: Host) {
                     return
                 }
                 post {
-                    if (session !== s) return@post
+                    if (!live(s)) return@post
                     if (state == DataChannel.State.OPEN) tick(s)
-                    else if (state == DataChannel.State.CLOSED) closeSession(null)
+                    else if (state == DataChannel.State.CLOSED) closeSession(s, null)
                 }
             }
 
@@ -555,7 +617,7 @@ class LiveStreamer(ctx: Context, private val host: Host) {
                 val bytes = ByteArray(buffer.data.remaining()).also { buffer.data.get(it) }
                 if (bytes.size > 512) return
                 val text = String(bytes, Charsets.UTF_8)
-                post { if (session === s) onControl(s, text) }
+                post { if (live(s)) onControl(s, text) }
             }
         })
     }
@@ -596,7 +658,7 @@ class LiveStreamer(ctx: Context, private val host: Host) {
                 io {
                     val ok = host.setTorch(on)
                     post {
-                        if (session === s) {
+                        if (live(s)) {
                             sendDc(s, note(if (!ok) "الكاميرا مش جاهزة للفلاش" else if (on) "💡 النور شغال" else "⚫ النور اتطفى"))
                             tick(s)
                         }
@@ -609,21 +671,21 @@ class LiveStreamer(ctx: Context, private val host: Host) {
                 io {
                     host.setArmed(on)
                     post {
-                        if (session === s) {
+                        if (live(s)) {
                             sendDc(s, note(if (on) "🛡️ الإنذارات اشتغلت" else "🙋 الإنذارات اتقفلت (إنت موجود)"))
                             tick(s)
                         }
                     }
                 }
             }
-            "bye" -> closeSession(null)
+            "bye" -> closeSession(s, null)
             "siren" -> {
                 if (!CctvPrefs.allowTalk(app)) {
                     sendDc(s, note("الصوت من بعيد مقفول من إعدادات التطبيق"))
                     return
                 }
                 ShopSpeaker.siren(app, 15)
-                DailyStats.event(app, "🚨", "الصفارة اشتغلت من البث المباشر")
+                DailyStats.event(app, "🚨", "الصفارة اشتغلت من البث (${s.who})")
                 sendDc(s, note("🚨 الصفارة شغالة 15 ثانية"))
                 tick(s)
             }
@@ -634,7 +696,7 @@ class LiveStreamer(ctx: Context, private val host: Host) {
             }
             "clips" -> io {
                 val items = ClipPlayer.list(app)
-                post { if (session === s) sendDc(s, JSONObject().put("type", "clips").put("items", items)) }
+                post { if (live(s)) sendDc(s, JSONObject().put("type", "clips").put("items", items)) }
             }
             "pb:stop" -> {
                 stopPlayback(s)
@@ -665,6 +727,12 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         }
     }
 
+    // ───────────────────────── playback (per viewer) ─────────────────────────
+
+    /**
+     * The recording goes into this viewer's stream only: their sender switches to a video
+     * source of its own, the others keep the live camera picture.
+     */
     private fun startPlayback(s: Session, id: Long, atMs: Long) {
         s.player?.let { p ->
             if (p.clipId == id) {
@@ -674,12 +742,23 @@ class LiveStreamer(ctx: Context, private val host: Host) {
             }
         }
         stopPlayback(s)
+        val f = factory ?: return
+        val sender = videoSender(s) ?: return
+        val src = try {
+            f.createVideoSource(false).also { it.capturerObserver.onCapturerStarted(true) }
+        } catch (_: Exception) {
+            return
+        }
+        val track = f.createVideoTrack("fgpb${++trackSeq}", src)
+        synchronized(frameLock) { s.pbSource = src }
+        s.pbTrack = track
+        sender.setTrack(track, false)
         val p = ClipPlayer(
             app, id, atMs,
-            sink = { img, rot -> pushImage(img, rot) },
+            sink = { img, rot -> pushPlayback(s, img, rot) },
             onState = { st ->
                 post {
-                    if (session === s && s.player?.clipId == id) {
+                    if (live(s) && s.player?.clipId == id) {
                         if (!st.optBoolean("on", true)) stopPlayback(s) // could not open: back to live
                         sendDc(s, st)
                     }
@@ -687,15 +766,32 @@ class LiveStreamer(ctx: Context, private val host: Host) {
             }
         )
         s.player = p
-        playback = true
         p.start()
     }
 
     private fun stopPlayback(s: Session) {
         val p = s.player ?: return
         s.player = null
-        playback = false
         p.stop()
+        val src = synchronized(frameLock) {
+            val x = s.pbSource
+            s.pbSource = null
+            x
+        }
+        try {
+            videoSender(s)?.setTrack(videoTrack, false)
+        } catch (_: Exception) {
+        }
+        try {
+            s.pbTrack?.dispose()
+        } catch (_: Exception) {
+        }
+        s.pbTrack = null
+        try {
+            src?.capturerObserver?.onCapturerStopped()
+            src?.dispose()
+        } catch (_: Exception) {
+        }
     }
 
     private fun releasePtt(s: Session) {
@@ -713,11 +809,10 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         }
     }
 
-    private fun closeSession(reason: String?) {
-        val s = session ?: return
+    private fun closeSession(s: Session, reason: String?) {
+        if (!live(s)) return
         if (reason != null) sendDc(s, JSONObject().put("type", "end").put("msg", reason))
-        session = null
-        streaming = false
+        sessions.remove(s.sid)
         s.tasks.forEach { it?.cancel(false) }
         stopPlayback(s)
         releasePtt(s)
@@ -731,11 +826,12 @@ class LiveStreamer(ctx: Context, private val host: Host) {
             s.pc.dispose()
         } catch (_: Exception) {
         }
-        if (s.connected) host.onViewerChanged(false)
+        if (s.connected) android.util.Log.i("FlipGuard", "live: ${s.who} left")
+        updateWatching()
         // Free the encoder/audio threads if nobody comes back soon.
-        idleRelease?.cancel(false)
-        if (running) {
-            idleRelease = later({ if (session == null) disposeFactory() }, 3, TimeUnit.MINUTES)
+        if (sessions.isEmpty()) {
+            idleRelease?.cancel(false)
+            if (running) idleRelease = later({ if (sessions.isEmpty()) disposeFactory() }, 3, TimeUnit.MINUTES)
         }
     }
 
@@ -749,7 +845,7 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         override fun onIceConnectionReceivingChange(receiving: Boolean) {}
         override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {
             if (state == PeerConnection.IceGatheringState.COMPLETE) {
-                post { session?.takeIf { it.sid == sid }?.let { sendAnswer(it) } }
+                post { sessions[sid]?.let { sendAnswer(it) } }
             }
         }
 
@@ -873,16 +969,17 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         adm = null
     }
 
-    // ───────────────────────── frames from CameraX ─────────────────────────
+    // ───────────────────────── frames ─────────────────────────
 
     /** Called on the camera analysis thread for every frame; must not close [image]. */
     fun onFrame(image: ImageProxy) {
-        if (!streaming || playback) return
+        if (!streaming) return
         val now = System.nanoTime()
         if (now - lastFrameNs < frameIntervalNs) return
         lastFrameNs = now
         val p = image.planes
         pushI420(
+            { videoSource },
             image.width, image.height, image.imageInfo.rotationDegrees, now,
             arrayOf(p[0].buffer, p[1].buffer, p[2].buffer),
             intArrayOf(p[0].rowStride, p[1].rowStride, p[2].rowStride),
@@ -891,12 +988,12 @@ class LiveStreamer(ctx: Context, private val host: Host) {
     }
 
     /** A picture of a recording being played back (decoder thread). Must not close [image]. */
-    private fun pushImage(image: android.media.Image, rotation: Int) {
-        if (!streaming || !playback) return
+    private fun pushPlayback(s: Session, image: android.media.Image, rotation: Int) {
         val crop = image.cropRect
         val p = image.planes
         if (p.size < 3) return
         pushI420(
+            { s.pbSource },
             crop.width(), crop.height(), rotation, System.nanoTime(),
             arrayOf(p[0].buffer, p[1].buffer, p[2].buffer),
             intArrayOf(p[0].rowStride, p[1].rowStride, p[2].rowStride),
@@ -904,9 +1001,13 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         )
     }
 
-    private fun pushI420(w: Int, h: Int, rotation: Int, tsNs: Long, planes: Array<ByteBuffer>, rs: IntArray, ps: IntArray) {
+    /** [target] is read under the frame lock, so a source being disposed is never fed. */
+    private fun pushI420(
+        target: () -> VideoSource?, w: Int, h: Int, rotation: Int, tsNs: Long,
+        planes: Array<ByteBuffer>, rs: IntArray, ps: IntArray
+    ) {
         synchronized(frameLock) {
-            val src = videoSource ?: return
+            val src = target() ?: return
             val buf = JavaI420Buffer.allocate(w, h)
             var handed = false
             try {
