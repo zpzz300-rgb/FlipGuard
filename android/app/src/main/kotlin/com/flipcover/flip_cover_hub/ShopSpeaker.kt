@@ -49,6 +49,29 @@ object ShopSpeaker {
         activeJobs++
     }
 
+    /** The level the bell / voice / talk play at, as (step, max steps) of the media volume. */
+    fun talkLevel(ctx: Context): Pair<Int, Int> {
+        val max = am(ctx).getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val lvl = Math.round(max * CctvPrefs.talkVolume(ctx) / 100f).coerceIn(1, max)
+        return lvl to max
+    }
+
+    /** Sets the talk level from the viewer; applies at once if something is playing now. */
+    @Synchronized
+    fun setTalkLevel(ctx: Context, level: Int): Int {
+        val a = am(ctx)
+        val max = a.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val lvl = level.coerceIn(1, max)
+        CctvPrefs.setTalkVolume(ctx, Math.ceil(lvl * 100.0 / max).toInt())
+        if (activeJobs > 0) {
+            try {
+                a.setStreamVolume(AudioManager.STREAM_MUSIC, lvl, 0)
+            } catch (_: Exception) {
+            }
+        }
+        return lvl
+    }
+
     @Synchronized
     fun endLoud(ctx: Context) {
         activeJobs = (activeJobs - 1).coerceAtLeast(0)
@@ -260,9 +283,73 @@ object ShopSpeaker {
         }
     }
 
-    /** Reads [text] out loud with the phone's Arabic text-to-speech voice. */
-    fun say(ctx: Context, text: String) {
+    /**
+     * Reads [text] out loud after a chime: with Gemini's clear Egyptian man's voice when the
+     * owner has a Gemini key (kept on the phone after the first time), else with the phone's
+     * own Arabic voice. [onDone] gets null for Gemini, or why the phone's voice was used.
+     */
+    fun say(ctx: Context, text: String, onDone: ((String?) -> Unit)? = null) {
         val app = ctx.applicationContext
+        Thread {
+            var pcm: GeminiVoice.Pcm? = null
+            val gen = Thread { pcm = try { GeminiVoice.get(app, text) } catch (_: Exception) { null } }
+            gen.start()
+            // The chime plays while Gemini makes the voice, so people look up first.
+            val chimed = java.util.concurrent.CountDownLatch(1)
+            ringBell(app, times = 1) { chimed.countDown() }
+            chimed.await(6, java.util.concurrent.TimeUnit.SECONDS)
+            gen.join(30_000)
+            val p = pcm
+            if (p != null) {
+                android.util.Log.i("FlipGuard", "say: Gemini voice (${p.data.size / 1024} KB)")
+                playPcm(app, p)
+                onDone?.invoke(null)
+            } else {
+                val why = GeminiVoice.lastError ?: "مفيش رد"
+                android.util.Log.i("FlipGuard", "say: phone voice ($why)")
+                phoneSay(app, text, bell = false)
+                onDone?.invoke(why)
+            }
+        }.start()
+    }
+
+    /** Plays 16-bit mono PCM out loud at the talk volume, in one piece (no stutter). */
+    private fun playPcm(app: Context, p: GeminiVoice.Pcm) {
+        // A little silence first: some speakers clip the start of a sound.
+        val lead = (p.rate * 0.15).toInt() * 2
+        val bytes = ByteArray(lead + p.data.size + (p.rate * 0.1).toInt() * 2)
+        System.arraycopy(p.data, 0, bytes, lead, p.data.size)
+        beginLoud(app)
+        var track: AudioTrack? = null
+        try {
+            track = AudioTrack.Builder()
+                .setAudioAttributes(mediaAttrs)
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(p.rate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(bytes.size)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+            track.write(bytes, 0, bytes.size)
+            track.play()
+            Thread.sleep(bytes.size / 2 * 1000L / p.rate + 200)
+        } catch (_: Exception) {
+        } finally {
+            try {
+                track?.stop()
+                track?.release()
+            } catch (_: Exception) {
+            }
+            endLoud(app)
+        }
+    }
+
+    /** The phone's own Arabic text-to-speech voice (no Gemini key, or no internet). */
+    private fun phoneSay(app: Context, text: String, bell: Boolean) {
         main.post {
             val engine = tts
             if (engine == null) {
@@ -279,23 +366,24 @@ object ShopSpeaker {
                         })
                         val queued = ArrayList(pendingSay)
                         pendingSay.clear()
-                        queued.forEach { speakNow(app, it) }
+                        queued.forEach { speakNow(app, it, bell) }
                     }
                 }
             } else if (ttsReady) {
-                speakNow(app, text)
+                speakNow(app, text, bell)
             } else {
                 pendingSay.add(text)
             }
         }
     }
 
-    private fun speakNow(app: Context, text: String) {
-        ringBell(app, times = 1) {
+    private fun speakNow(app: Context, text: String, bell: Boolean) {
+        val speak = {
             beginLoud(app)
             val ok = tts?.speak(text.take(400), TextToSpeech.QUEUE_ADD, null, "say_${System.nanoTime()}")
             if (ok != TextToSpeech.SUCCESS) endLoud(app)
         }
+        if (bell) ringBell(app, times = 1) { speak() } else main.post { speak() }
     }
 
     fun shutdown() {

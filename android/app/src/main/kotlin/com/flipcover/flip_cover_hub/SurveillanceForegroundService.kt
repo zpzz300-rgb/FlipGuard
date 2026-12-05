@@ -243,6 +243,13 @@ class SurveillanceForegroundService : LifecycleService() {
     private var autoLightOffUntil = 0L
     private val camRevert = Runnable { revertCameraIfIdle() }
 
+    // v2.5: light patterns from the viewer (main thread only).
+    @Volatile private var lightMode = "off"
+    private var lightStep = 0
+    private var lightUntil = 0L
+    private var holdUntil = 0L
+    private val lightTick = Runnable { lightPatternStep() }
+
     // On-device AI (v1.10). Detector state lives on the analysis thread; face work on aiExecutor.
     private var personDetector: PersonDetector? = null
     private var personDetectorFailed = false
@@ -268,7 +275,33 @@ class SurveillanceForegroundService : LifecycleService() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // Samsung's camera refuses the flash while the Flip stands half open: watch the hinge
+        // so the viewer can say why the light stays dark. On-change sensor: no battery cost.
+        try {
+            val sm = getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                sm.getDefaultSensor(android.hardware.Sensor.TYPE_HINGE_ANGLE)?.let {
+                    sm.registerListener(hingeListener, it, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
+                }
+            }
+        } catch (_: Exception) {
+        }
     }
+
+    @Volatile private var hingeDeg = -1f
+    private val hingeListener = object : android.hardware.SensorEventListener {
+        override fun onSensorChanged(e: android.hardware.SensorEvent) {
+            hingeDeg = e.values.firstOrNull() ?: -1f
+        }
+
+        override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) {}
+    }
+
+    /**
+     * Not fully open (closed or standing half open): Samsung's camera skips the flash then
+     * ("skip flash mode when folding state" in the camera log, checked on the Flip 5).
+     */
+    private fun halfOpen() = hingeDeg >= 0f && hingeDeg < 160f
 
     private val chunkRollRunnable = Runnable { rotateChunk() }
     private val recoveryRunnable = Runnable { startHeadlessCamera() }
@@ -516,15 +549,17 @@ class SurveillanceForegroundService : LifecycleService() {
     private val viewerSeen = HashMap<String, Long>()
 
     private val liveHost = object : LiveStreamer.Host {
-        override fun setTorch(on: Boolean): Boolean {
-            // The owner's own choice wins over the auto light; "off" keeps it off for 10 minutes.
-            autoTorchOn = false
-            if (!on) autoLightOffUntil = System.currentTimeMillis() + 10 * 60_000L
-            val ok = remoteHandler.setTorch(on)
-            if (ok) {
-                torchByViewer = on
-                torchChangedMs = System.currentTimeMillis()
+        override fun setTorch(on: Boolean): Boolean = setLight(if (on) "on" else "off")
+
+        override fun setLight(mode: String): Boolean {
+            val cam = boundCamera ?: return false
+            val latch = CountDownLatch(1)
+            var ok = false
+            handler.post {
+                ok = startLight(cam, mode)
+                latch.countDown()
             }
+            latch.await(3, TimeUnit.SECONDS)
             return ok
         }
 
@@ -556,6 +591,9 @@ class SurveillanceForegroundService : LifecycleService() {
                 .put("autoOn", autoTorchOn)
                 .put("dark", sceneLuma in 0 until DARK_LUMA)
                 .put("camTemp", remoteFront != null || remoteZoom != null)
+                .put("light", lightMode)
+                .put("halfOpen", halfOpen())
+                .put("hinge", hingeDeg.roundToInt())
         }
 
         override fun setZoom(z: Float): Boolean {
@@ -575,6 +613,7 @@ class SurveillanceForegroundService : LifecycleService() {
                 remoteZoom = null
                 // The front camera has no light.
                 if (front) {
+                    stopLightPattern()
                     torchOn = false
                     autoTorchOn = false
                 }
@@ -633,7 +672,12 @@ class SurveillanceForegroundService : LifecycleService() {
                 viewerWatching = watching
                 if (isServiceRunning) updateNotification(currentStatusText)
                 handler.removeCallbacks(camRevert)
-                if (!watching) handler.postDelayed(camRevert, 60_000L)
+                if (!watching) {
+                    handler.postDelayed(camRevert, 60_000L)
+                    // Blinking with nobody watching only drains the battery: stop it. A steady
+                    // light stays until the camera goes back to normal a minute later.
+                    if (lightMode != "off" && lightMode != "on") boundCamera?.let { startLight(it, "off", quiet = true) }
+                }
                 autoLightStep()
             }
         }
@@ -675,6 +719,8 @@ class SurveillanceForegroundService : LifecycleService() {
     /** A minute after the last viewer left: back to the saved lens and zoom, viewer's torch off. */
     private fun revertCameraIfIdle() {
         if (viewerWatching || !isServiceRunning) return
+        stopLightPattern()
+        lightMode = "off"
         if (torchByViewer && torchOn && !autoTorchOn) {
             try {
                 boundCamera?.cameraControl?.enableTorch(false)
@@ -726,6 +772,8 @@ class SurveillanceForegroundService : LifecycleService() {
      */
     private fun autoLightStep() {
         val cam = boundCamera ?: return
+        // The owner is driving the light by hand: leave it alone.
+        if (lightMode != "off") return
         val now = System.currentTimeMillis()
         val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
         val batteryOk = bm.isCharging || bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) >= 30
@@ -750,6 +798,106 @@ class SurveillanceForegroundService : LifecycleService() {
             }
         } catch (_: Exception) {
         }
+    }
+
+    // ───── v2.5 light patterns ─────
+    // Even entries: light on for that many ms; odd entries: off.
+    private val lightPatterns = mapOf(
+        "traffic" to longArrayOf(1000, 1000),
+        "fast" to longArrayOf(250, 250),
+        "strobe" to longArrayOf(60, 110),
+        "once" to longArrayOf(1500),
+        "double" to longArrayOf(180, 180, 180, 1500),
+        "sos" to longArrayOf(
+            200, 200, 200, 200, 200, 600,
+            650, 200, 650, 200, 650, 600,
+            200, 200, 200, 200, 200, 1800
+        ),
+    )
+
+    private fun torchRaw(cam: Camera, on: Boolean) {
+        if (torchOn == on) return
+        try {
+            cam.cameraControl.enableTorch(on)
+            torchOn = on
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun stopLightPattern() {
+        handler.removeCallbacks(lightTick)
+    }
+
+    /** Main thread. Starts [mode]; false when this camera has no light. */
+    private fun startLight(cam: Camera, mode: String, quiet: Boolean = false): Boolean {
+        val now = System.currentTimeMillis()
+        if (mode != "off" && !(try { cam.cameraInfo.hasFlashUnit() } catch (_: Exception) { false })) return false
+        // The owner's own choice wins over the auto light; "off" keeps it off for 10 minutes.
+        autoTorchOn = false
+        torchChangedMs = now
+        if (mode == "hold" && lightMode == "hold") {
+            holdUntil = now + 1_200L
+            return true
+        }
+        stopLightPattern()
+        lightMode = mode
+        when (mode) {
+            "off" -> {
+                torchRaw(cam, false)
+                torchByViewer = false
+                if (!quiet) autoLightOffUntil = now + 10 * 60_000L
+            }
+            "on" -> {
+                torchRaw(cam, true)
+                torchByViewer = true
+            }
+            "hold" -> {
+                // On while the viewer keeps saying "still pressed"; off by itself if they vanish.
+                holdUntil = now + 1_200L
+                torchRaw(cam, true)
+                torchByViewer = true
+                handler.postDelayed(lightTick, 300L)
+            }
+            else -> {
+                lightStep = 0
+                lightUntil = now + if (mode == "strobe") 60_000L else 120_000L
+                torchByViewer = true
+                lightPatternStep()
+            }
+        }
+        if (!quiet) log("light: $mode from the viewer")
+        return true
+    }
+
+    private fun lightPatternStep() {
+        val cam = boundCamera
+        val now = System.currentTimeMillis()
+        if (cam == null || !isServiceRunning) {
+            lightMode = "off"
+            return
+        }
+        if (lightMode == "hold") {
+            if (now > holdUntil) {
+                torchRaw(cam, false)
+                torchByViewer = false
+                lightMode = "off"
+            } else {
+                handler.postDelayed(lightTick, 300L)
+            }
+            return
+        }
+        val p = lightPatterns[lightMode] ?: return
+        if (now > lightUntil || (lightMode == "once" && lightStep >= p.size)) {
+            torchRaw(cam, false)
+            torchByViewer = false
+            lightMode = "off"
+            return
+        }
+        if (lightStep >= p.size) lightStep = 0
+        torchRaw(cam, lightStep % 2 == 0)
+        val wait = p[lightStep]
+        lightStep++
+        handler.postDelayed(lightTick, wait)
     }
 
     /** Stops the current clip cleanly, then rebinds the camera with the new use cases. */
@@ -1919,6 +2067,10 @@ class SurveillanceForegroundService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        try {
+            (getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager).unregisterListener(hingeListener)
+        } catch (_: Exception) {
+        }
         // Must be set before stopping the recording: the Finalize callback would otherwise
         // schedule a new chunk on a destroyed service and start a retry loop.
         isStopping = true

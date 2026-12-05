@@ -301,7 +301,8 @@ object CctvPrefs {
     fun alertCooldownMs(ctx: Context) = prefs(ctx).getInt(KEY_ALERT_COOLDOWN, 120).coerceIn(30, 3600) * 1000L
     fun alertPower(ctx: Context) = prefs(ctx).getBoolean(KEY_ALERT_POWER, true)
     fun allowTalk(ctx: Context) = prefs(ctx).getBoolean(KEY_ALLOW_TALK, true)
-    fun talkVolume(ctx: Context) = prefs(ctx).getInt(KEY_TALK_VOLUME, 85).coerceIn(20, 100)
+    fun talkVolume(ctx: Context) = prefs(ctx).getInt(KEY_TALK_VOLUME, 85).coerceIn(5, 100)
+    fun setTalkVolume(ctx: Context, pct: Int) = prefs(ctx).edit().putInt(KEY_TALK_VOLUME, pct.coerceIn(5, 100)).apply()
     fun allowFlash(ctx: Context) = prefs(ctx).getBoolean(KEY_ALLOW_FLASH, true)
     fun alertsArmed(ctx: Context) = prefs(ctx).getBoolean(KEY_ARMED, true)
 

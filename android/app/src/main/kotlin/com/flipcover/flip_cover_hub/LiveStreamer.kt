@@ -76,6 +76,12 @@ class LiveStreamer(ctx: Context, private val host: Host) {
 
         /** A full-quality photo (JPEG, stamped), or null. Blocks up to ~8 s. */
         fun snapshot(): ByteArray? = null
+
+        /**
+         * v2.5: a light pattern so the people in the shop understand what the owner wants:
+         * off, on, traffic, fast, strobe, once, double, sos, hold (on while refreshed).
+         */
+        fun setLight(mode: String): Boolean = setTorch(mode != "off")
     }
 
     companion object {
@@ -83,6 +89,18 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         private const val V = "FG1"
         const val MAX_VIEWERS = 3
         private const val LINK_ID = "link"
+
+        private val LIGHT_NOTES = mapOf(
+            "off" to "⚫ النور اتطفى",
+            "on" to "💡 النور شغال لحد ما تقفله",
+            "traffic" to "🚦 النور بيفتح ويقفل ببطء (دقيقتين)",
+            "fast" to "⚡ النور بيفتح ويقفل بسرعة (دقيقتين)",
+            "strobe" to "✨ وميض متواصل (دقيقة)",
+            "once" to "👋 نوّر مرة واحدة",
+            "double" to "👀 نبضتين ورا بعض (انتبه)",
+            "sos" to "🆘 إشارة استغاثة SOS (دقيقتين)",
+            "hold" to "🔦 منوّر طول ما إنت دايس",
+        )
 
         @Volatile
         private var webrtcLoaded = false
@@ -152,6 +170,7 @@ class LiveStreamer(ctx: Context, private val host: Host) {
     private class Session(val sid: String, val pc: PeerConnection, val viewer: Viewer, val who: String) {
         var dc: DataChannel? = null
         var photoBusy = false
+        var lastLight = ""
         var remoteAudio: org.webrtc.AudioTrack? = null
         var answerSent = false
         var connected = false
@@ -508,6 +527,8 @@ class LiveStreamer(ctx: Context, private val host: Host) {
                 android.util.Log.i("FlipGuard", "live: ${s.who} connected (${sessions.values.count { it.connected }} watching)")
                 updateWatching()
                 host.onViewerJoined(s.who)
+                // Someone who watches may want the phone to speak: have the ready-made phrases ready.
+                GeminiVoice.prewarm(app)
                 if (s.viewer.id != LINK_ID) io { CctvPrefs.touchViewer(app, s.viewer.id) }
                 val max = CctvPrefs.liveMaxMs(app)
                 s.tasks += later({
@@ -562,8 +583,11 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         st.put("mic", CctvPrefs.liveAudio(app))
         st.put("armed", CctvPrefs.alertsArmed(app))
         // What this camera version can do, so a newer viewer page only shows working buttons.
-        st.put("feat", "siren,say,clips,viewers,again,cam,hqsnap,speed16")
+        st.put("feat", "siren,say,clips,viewers,again,cam,hqsnap,speed16,lightfx,vol,gvoice")
         st.put("siren", ShopSpeaker.sirenOn)
+        val (vol, volMax) = ShopSpeaker.talkLevel(app)
+        st.put("vol", vol).put("volMax", volMax)
+        st.put("voice", if (GeminiClient.key(app).isNotEmpty()) "gemini" else "phone")
         st.put("me", s.who)
         st.put("viewers", JSONArray(sessions.values.filter { it.connected }.map { it.who }))
         sendDc(s, st)
@@ -702,7 +726,7 @@ class LiveStreamer(ctx: Context, private val host: Host) {
                 }
                 // setTorch waits for the main thread; keep it off the WebRTC worker.
                 io {
-                    val ok = host.setTorch(on)
+                    val ok = host.setLight(if (on) "on" else "off")
                     post {
                         if (live(s)) {
                             sendDc(s, note(if (!ok) "الكاميرا مش جاهزة للفلاش" else if (on) "💡 النور شغال" else "⚫ النور اتطفى"))
@@ -779,7 +803,42 @@ class LiveStreamer(ctx: Context, private val host: Host) {
                 s.tasks += later({ if (live(s)) tick(s) }, 2, TimeUnit.SECONDS)
             }
             "snap:hq" -> sendPhoto(s)
+            // ── v2.5: the camera phone's loudness (bell, voice, talk) ──
+            "vol:up", "vol:down", "vol:max" -> {
+                val (cur, max) = ShopSpeaker.talkLevel(app)
+                val want = when (text) {
+                    "vol:up" -> cur + 1
+                    "vol:down" -> cur - 1
+                    else -> max
+                }
+                val now = ShopSpeaker.setTalkLevel(app, want)
+                sendDc(s, note("🔊 الصوت هناك: $now من $max"))
+                tick(s)
+            }
             else -> when {
+                text.startsWith("light:") -> {
+                    val mode = text.removePrefix("light:")
+                    if (mode !in LIGHT_NOTES) return
+                    if (mode != "off" && !CctvPrefs.allowFlash(app)) {
+                        sendDc(s, note("الفلاش من بعيد مقفول من إعدادات التطبيق"))
+                        return
+                    }
+                    // "hold" repeats every ~0.4 s while the button is pressed: no note each time.
+                    val quiet = mode == "hold" && s.lastLight == "hold"
+                    s.lastLight = mode
+                    io {
+                        val ok = host.setLight(mode)
+                        post {
+                            if (!live(s)) return@post
+                            if (!ok) sendDc(s, note(if (mode == "off") "الكاميرا مش جاهزة" else "الكاميرا دي مالهاش فلاش (الأمامية؟) أو مش جاهزة"))
+                            else if (!quiet) {
+                                val half = mode != "off" && try { host.status().optBoolean("halfOpen") } catch (_: Exception) { false }
+                                sendDc(s, note(if (half) "⚠️ الفليب مش مفتوح على الآخر، وسامسونج مش بتشغّل الفلاش غير وهو مفتوح خالص. افتحه على الآخر والنور هيشتغل" else LIGHT_NOTES.getValue(mode)))
+                            }
+                            if (!quiet) tick(s)
+                        }
+                    }
+                }
                 text.startsWith("zoom:") -> {
                     val z = text.removePrefix("zoom:").toFloatOrNull() ?: return
                     if (!z.isFinite()) return
@@ -793,8 +852,14 @@ class LiveStreamer(ctx: Context, private val host: Host) {
                         sendDc(s, note("الصوت من بعيد مقفول من إعدادات التطبيق"))
                         return
                     }
-                    ShopSpeaker.say(app, words)
-                    sendDc(s, note("🗣️ الموبايل بيقول: $words"))
+                    val ready = GeminiVoice.isCached(app, words) || GeminiClient.key(app).isEmpty()
+                    ShopSpeaker.say(app, words) { why ->
+                        post {
+                            if (!live(s)) return@post
+                            sendDc(s, note(if (why == null) "🗣️ اتقال بصوت Gemini" else "🗣️ اتقال بصوت الموبايل العادي ($why)"))
+                        }
+                    }
+                    sendDc(s, note(if (ready) "🗣️ الموبايل بيقول: $words" else "🗣️ بيجهّز الصوت... ثواني ويتقال"))
                 }
                 text.startsWith("play:") -> {
                     val parts = text.split(':')

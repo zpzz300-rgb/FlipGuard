@@ -144,6 +144,16 @@
   .row3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .row3 .btn { min-height: 58px; font-size: 15px; }
   @media (max-width: 420px) { .row3 { grid-template-columns: minmax(0, 1fr); } }
+  /* v2.5: light patterns, camera phone volume */
+  .lights { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .lights .btn { min-height: 56px; font-size: 15px; }
+  .lights .btn.off { grid-column: 1 / -1; }
+  #lightHold { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: none; }
+  #lightHold.active, .lights .btn.active { background: var(--accent); color: #fff; }
+  .volrow { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; margin-bottom: 8px; }
+  .volrow .btn { min-height: 56px; font-size: 16px; padding: 0 16px; }
+  .volbar { height: 14px; border-radius: 7px; background: var(--line); overflow: hidden; }
+  .volbar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
   select.btn { appearance: none; -webkit-appearance: none; text-align: center; text-align-last: center; }
   .pairbox { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 340px; }
   .pairbox input { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 12px; font: inherit; font-size: 18px; text-align: center; }
@@ -213,6 +223,32 @@
       <button id="camSave" class="btn" disabled>📌 خليه الأساسي</button>
     </div>
     <p class="note">الزوم هنا بيحرّك الكاميرا نفسها (أوضح من تكبير الصباعين)، فالتسجيل كمان بيتزوّم. اللي تغيّره بيرجع للأساسي لوحده بعد دقيقة من ما تقفل المشاهدة، إلا لو دوست «خليه الأساسي».<br>🌙 النور التلقائي: لما المكان يبقى ضلمة، النور بيشتغل وإنت بتتفرج أو لما حاجة تتحرك، وبيطفي لوحده بعدها.</p>
+  </section>
+  <section id="lightBox" class="dash hidden" aria-label="النور">
+    <h2>💡 النور <small id="lightNow"></small></h2>
+    <div class="lights">
+      <button class="btn" data-l="on">💡 مفتوح على طول</button>
+      <button class="btn" data-l="traffic">🚦 يفتح ويقفل ببطء</button>
+      <button class="btn" data-l="fast">⚡ يفتح ويقفل بسرعة</button>
+      <button class="btn" data-l="strobe">✨ وميض متواصل</button>
+      <button class="btn" data-l="once">👋 مرة واحدة (تنبيه)</button>
+      <button class="btn" data-l="double">👀 نبضتين (انتبه)</button>
+      <button class="btn" data-l="sos">🆘 استغاثة SOS</button>
+      <button class="btn" id="lightHold">🔦 دوس ونوّر</button>
+      <button class="btn off" data-l="off">⚫ اقفل النور</button>
+    </div>
+    <p id="lightWarn" class="note hidden" style="color:#e6261f;font-weight:700">⚠️ الفليب مقفول أو واقف نص مفتوح، وسامسونج مش بتشغّل الفلاش غير والموبايل مفتوح على الآخر. افتحه خالص والنور هيشتغل.</p>
+    <p class="note">🔦 «دوس ونوّر»: سيب صباعك عليه والنور مفتوح، شيله يقفل. اللي بيفتح ويقفل بيقف لوحده بعد دقيقتين (الوميض بعد دقيقة)، وبيقف لو قفلت البث.</p>
+  </section>
+  <section id="volBox" class="dash hidden" aria-label="صوت موبايل الكاميرا">
+    <h2>🔊 صوت موبايل الكاميرا <small id="volNow"></small></h2>
+    <div class="volrow">
+      <button id="volDown" class="btn">🔉 وطّي</button>
+      <div class="volbar" aria-hidden="true"><i id="volFill"></i></div>
+      <button id="volUp" class="btn">🔊 علّي</button>
+    </div>
+    <button id="volMax" class="btn" style="width:100%">📢 أعلى صوت</button>
+    <p class="note">ده صوت الجرس والكلام والصوت اللي بتقوله لهم هناك. الصفارة دايماً على أعلى صوت. <span id="voiceNote"></span></p>
   </section>
   <button id="arm" class="btn arm hidden" disabled></button>
   <section id="clipsBox" class="dash hidden">
@@ -363,7 +399,15 @@ function setControls(on) {
   $('say').disabled = !on || !talkAllowed;
   $('clipsBtn').disabled = !on;
   $('pip').disabled = !on;
+  for (const b of $('lightBox').querySelectorAll('button')) b.disabled = !on || (!flashAllowed && b.dataset.l !== 'off');
+  for (const id of ['volDown', 'volUp', 'volMax']) $(id).disabled = !on || !talkAllowed;
+  if (volState) {
+    $('volUp').disabled ||= volState.vol >= volState.volMax;
+    $('volMax').disabled ||= volState.vol >= volState.volMax;
+    $('volDown').disabled ||= volState.vol <= 1;
+  }
   if (!on && talking) stopTalk();
+  if (!on) stopHold();
 }
 function renderFeats() {
   $('siren').classList.toggle('hidden', !feats.has('siren'));
@@ -371,6 +415,8 @@ function renderFeats() {
   $('clipsBtn').classList.toggle('hidden', !feats.has('clips'));
   $('pip').classList.toggle('hidden', !inApp);
   $('camBox').classList.toggle('hidden', !feats.has('cam'));
+  $('lightBox').classList.toggle('hidden', !feats.has('lightfx'));
+  $('volBox').classList.toggle('hidden', !feats.has('vol'));
   // An older camera stops at 0.5x-8x.
   for (const op of $('pbSpeed').options) op.disabled = !feats.has('speed16') && (op.value > 8 || op.value < 0.5);
   $('siren').classList.toggle('active', sirenOn);
@@ -532,6 +578,46 @@ function renderTorch() {
   $('torch').textContent = torchOn ? '⚫ طفّي النور' : '💡 نوّر';
   $('torch').classList.toggle('active', torchOn);
 }
+// ───── v2.5: light patterns and the camera phone's volume ─────
+var volState = null;
+const LIGHT_NAMES = { on: 'مفتوح', traffic: 'بيفتح ويقفل ببطء', fast: 'بيفتح ويقفل بسرعة', strobe: 'وميض', once: 'مرة واحدة', double: 'نبضتين', sos: 'SOS', hold: 'طول ما إنت دايس' };
+function renderLight(o) {
+  const m = o.light || (o.torch ? 'on' : 'off');
+  $('lightNow').textContent = !flashAllowed ? (o.flashUnit === false ? '· الكاميرا دي مالهاش فلاش' : '· مقفول من الإعدادات') : m === 'off' ? '' : '· ' + (LIGHT_NAMES[m] || m);
+  for (const b of $('lightBox').querySelectorAll('button[data-l]')) b.classList.toggle('active', b.dataset.l === m && m !== 'off');
+  $('lightWarn').classList.toggle('hidden', !(o.halfOpen && flashAllowed));
+}
+function renderVol(o) {
+  if (typeof o.vol !== 'number' || !o.volMax) return;
+  $('volNow').textContent = o.vol + ' من ' + o.volMax;
+  $('volFill').style.width = Math.round((o.vol / o.volMax) * 100) + '%';
+  volState = o;
+  $('voiceNote').textContent = o.voice === 'gemini' ? '🗣️ «قول» بصوت Gemini (راجل، مصري).' : o.voice === 'phone' ? '🗣️ «قول» بصوت الموبايل: حط مفتاح Gemini في التطبيق عشان صوت أوضح.' : '';
+}
+for (const b of $('lightBox').querySelectorAll('button[data-l]')) b.onclick = () => send('light:' + b.dataset.l);
+$('volUp').onclick = () => send('vol:up');
+$('volDown').onclick = () => send('vol:down');
+$('volMax').onclick = () => send('vol:max');
+// Hold to light: "still pressed" every 0.4 s; the camera turns it off by itself if these stop.
+var holdTimer = 0;
+function startHold(e) {
+  if (e) e.preventDefault();
+  if (holdTimer || $('lightHold').disabled) return;
+  $('lightHold').classList.add('active');
+  send('light:hold');
+  holdTimer = setInterval(() => send('light:hold'), 400);
+}
+function stopHold() {
+  if (!holdTimer) return;
+  clearInterval(holdTimer);
+  holdTimer = 0;
+  $('lightHold').classList.remove('active');
+  send('light:off');
+}
+$('lightHold').addEventListener('pointerdown', startHold);
+for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) $('lightHold').addEventListener(ev, stopHold);
+$('lightHold').addEventListener('contextmenu', (e) => e.preventDefault());
+window.addEventListener('blur', stopHold);
 function fmtLeft(s) {
   const m = Math.floor(s / 60), r = s % 60;
   return m + ':' + String(r).padStart(2, '0');
@@ -806,6 +892,8 @@ function onControl(data) {
     sirenOn = !!o.siren;
     renderFeats();
     if (feats.has('cam')) renderCam(o);
+    if (feats.has('lightfx')) renderLight(o);
+    if (feats.has('vol')) renderVol(o);
     if (feats.has('clips') && !clipsAsked) { clipsAsked = true; try { dc.send('clips'); } catch (e) {} }
     if (!phoneMic && soundOn) { soundOn = false; v.muted = true; }
     setControls(dc && dc.readyState === 'open');
