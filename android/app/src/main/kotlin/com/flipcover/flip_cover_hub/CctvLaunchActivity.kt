@@ -10,6 +10,14 @@ import android.app.Activity
 class CctvLaunchActivity : Activity() {
     private var started = false
 
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Shown above the lock screen, so it really comes to the front (and the camera
+        // start counts as "in use") when the phone is locked but the screen is on.
+        // It never turns the screen on by itself.
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) setShowWhenLocked(true)
+    }
+
     override fun onResume() {
         super.onResume()
         if (started) return

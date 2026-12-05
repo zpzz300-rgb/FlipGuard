@@ -279,7 +279,8 @@ class SurveillanceForegroundService : LifecycleService() {
             isKeepAliveOnly = true
             isEngineRecording = true
             createChannel()
-            startForeground(NOTIF_ID, buildNotification("يسجل فيديو متواصل (إيقاف يدوي فقط)"))
+            val text = "يسجل فيديو متواصل (إيقاف يدوي فقط)"
+            if (!enterForeground(text)) fallbackForeground(buildNotification(text))
             acquireWakeLock()
             registerCallStateWatcher()
             CameraEngine.onForegroundServiceReady(this)
@@ -320,13 +321,20 @@ class SurveillanceForegroundService : LifecycleService() {
         }
 
         if (!isServiceRunning) {
+            createChannel()
+            // Android 14+ refuses the camera to a service started from the background (a
+            // scheduled start with the screen off, a restart after the system killed us).
+            // That used to crash the app; now we wait for the owner instead.
+            if (!enterForeground("جاري تشغيل كاميرا المراقبة الخلفية...")) {
+                waitForUser()
+                return START_STICKY
+            }
+            stopWaitingForUser()
             isStopping = false
             isKeepAliveOnly = false
             isServiceRunning = true
             chunksRecorded = 0
             CameraEngine.releaseForBackgroundService()
-            createChannel()
-            startForeground(NOTIF_ID, buildNotification("جاري تشغيل كاميرا المراقبة الخلفية..."))
             acquireWakeLock()
             registerCallStateWatcher()
             handler.postDelayed({ startHeadlessCamera() }, 350L)
@@ -338,6 +346,113 @@ class SurveillanceForegroundService : LifecycleService() {
                 ?: sendTelegramAlert("🎥 بدأت خدمة المراقبة الخلفية على FlipGuard")
         }
         return START_STICKY
+    }
+
+    // ───────────────────────── foreground start (camera / microphone) ─────────────────────────
+
+    /** False when Android gave the service the camera but not the microphone: record video only. */
+    @Volatile
+    private var micInForeground = true
+    private var waitingForUser = false
+    private var userPresentReceiver: android.content.BroadcastReceiver? = null
+
+    /**
+     * Becomes a camera (+ microphone) foreground service. Returns false when Android refuses
+     * the camera, which happens on Android 14+ when we were started from the background.
+     */
+    private fun enterForeground(text: String): Boolean {
+        val n = buildNotification(text)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, n)
+            micInForeground = true
+            return true
+        }
+        val cam = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        val mic = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        for (type in if (hasMic) listOf(cam or mic, cam) else listOf(cam)) {
+            try {
+                startForeground(NOTIF_ID, n, type)
+                micInForeground = type and mic != 0
+                return true
+            } catch (_: Exception) {
+            }
+        }
+        return false
+    }
+
+    /** A foreground start that never needs the camera, so the system doesn't kill the app. */
+    private fun fallbackForeground(n: Notification): Boolean = try {
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIF_ID, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIF_ID, n)
+        }
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * The camera was refused: keep a small "waiting" notification, tell the owner, and
+     * start for real the moment the phone is unlocked (or the notification is tapped).
+     */
+    private fun waitForUser() {
+        val first = !waitingForUser
+        waitingForUser = true
+        currentStatusText = "مستني تفتح الموبايل عشان المراقبة تبدأ"
+        val tap = PendingIntent.getActivity(
+            this, 2,
+            Intent(this, CctvLaunchActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("FlipGuard — المراقبة مستنياك")
+            .setContentText("أندرويد مش سامح بفتح الكاميرا والموبايل مقفول. افتح الموبايل أو دوس هنا وهتبدأ لوحدها.")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("أندرويد مش سامح بفتح الكاميرا والموبايل مقفول. افتح الموبايل أو دوس هنا وهتبدأ لوحدها."))
+            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setColor(0xFFE53935.toInt())
+            .setContentIntent(tap)
+            .setOngoing(true)
+            .build()
+        if (!fallbackForeground(n)) {
+            stopSelf()
+            return
+        }
+        if (userPresentReceiver == null) {
+            val r = object : android.content.BroadcastReceiver() {
+                override fun onReceive(c: Context, i: Intent) {
+                    if (waitingForUser && !isServiceRunning) ScheduleAlarmReceiver.startCctvReliably(applicationContext)
+                }
+            }
+            val f = IntentFilter().apply {
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            try {
+                ContextCompat.registerReceiver(this, r, f, ContextCompat.RECEIVER_NOT_EXPORTED)
+                userPresentReceiver = r
+            } catch (_: Exception) {
+            }
+        }
+        if (first) {
+            sendTelegramAlert(
+                "⚠️ المراقبة على ${CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }} ما قدرتش تبدأ لوحدها: " +
+                    "أندرويد مش سامح بفتح الكاميرا والموبايل مقفول. هتبدأ أول ما حد يفتح الموبايل."
+            )
+        }
+    }
+
+    private fun stopWaitingForUser() {
+        waitingForUser = false
+        userPresentReceiver?.let {
+            try {
+                unregisterReceiver(it)
+            } catch (_: Exception) {
+            }
+        }
+        userPresentReceiver = null
     }
 
     private var analysisBound = false
@@ -742,6 +857,7 @@ class SurveillanceForegroundService : LifecycleService() {
     }
 
     private fun shutdownService() {
+        stopWaitingForUser()
         isStopping = true
         isServiceRunning = false
         currentStatusText = "متوقف"
@@ -984,7 +1100,8 @@ class SurveillanceForegroundService : LifecycleService() {
             // service in an endless recovery loop. Record video-only instead.
             val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
-            if (hasMic) pending = pending.withAudioEnabled()
+            // ...and without the microphone foreground type the audio would be silent anyway.
+            if (hasMic && micInForeground) pending = pending.withAudioEnabled()
             activeRecording = pending
                 .start(serviceExecutor) { event ->
                     when (event) {
@@ -1395,6 +1512,7 @@ class SurveillanceForegroundService : LifecycleService() {
         // Must be set before stopping the recording: the Finalize callback would otherwise
         // schedule a new chunk on a destroyed service and start a retry loop.
         isStopping = true
+        stopWaitingForUser()
         unregisterCallStateWatcher()
         bot?.stop()
         bot = null
