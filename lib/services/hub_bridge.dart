@@ -399,6 +399,15 @@ class HubBridge {
     return Map<String, dynamic>.from(res ?? {});
   }
 
+  /// Has the first-run wizard been finished (or skipped) on this phone?
+  Future<bool> onboardingDone() async {
+    return await _methods.invokeMethod<bool>('onboardingDone') ?? true;
+  }
+
+  Future<void> setOnboardingDone() async {
+    await _methods.invokeMethod('setOnboardingDone');
+  }
+
   /// Gemini key state: {hasKey, used, cap}.
   Future<Map<String, dynamic>> geminiInfo() async {
     final res = await _methods.invokeMethod<Map>('geminiInfo');

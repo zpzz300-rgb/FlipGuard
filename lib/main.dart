@@ -5,6 +5,7 @@ import 'theme.dart';
 import 'screens/camera_tab.dart';
 import 'screens/controls_tab.dart';
 import 'screens/gallery_tab.dart';
+import 'screens/onboarding_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/scheduler_tab.dart';
 import 'screens/voice_tab.dart';
@@ -50,6 +51,7 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
   int _tabIndex = 0;
   bool _hasPermissions = false;
   bool _checked = false;
+  bool? _onboarded;
   bool _blackoutActive = false;
   bool _touchLocked = false;
 
@@ -182,6 +184,12 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
   }
 
   Future<void> _initPermissions() async {
+    // First run: the wizard explains and asks for the permissions itself.
+    _onboarded ??= await _bridge.onboardingDone().catchError((_) => true);
+    if (_onboarded == false) {
+      if (mounted) setState(() => _checked = true);
+      return;
+    }
     var ok = await _bridge.checkPermissions();
     if (!ok) {
       ok = await _bridge.requestPermissions();
@@ -263,6 +271,20 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
   Widget build(BuildContext context) {
     if (!_checked) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+
+    if (_onboarded == false) {
+      return OnboardingScreen(
+        onDone: () async {
+          await _bridge.setOnboardingDone();
+          if (!mounted) return;
+          setState(() {
+            _onboarded = true;
+            _checked = false;
+          });
+          _initPermissions();
+        },
+      );
     }
 
     if (!_hasPermissions) {

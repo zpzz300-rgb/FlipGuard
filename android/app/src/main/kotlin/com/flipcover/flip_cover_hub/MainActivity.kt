@@ -588,6 +588,15 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                    // First-run wizard: shown once. Phones already set up (Telegram) skip it.
+                    "onboardingDone" -> result.success(
+                        getSharedPreferences("flip_ui", MODE_PRIVATE).getBoolean("onboarded", false) ||
+                            CctvPrefs.telegramReady(this)
+                    )
+                    "setOnboardingDone" -> {
+                        getSharedPreferences("flip_ui", MODE_PRIVATE).edit().putBoolean("onboarded", true).apply()
+                        result.success(true)
+                    }
                     "geminiInfo" -> result.success(
                         mapOf(
                             "hasKey" to GeminiClient.key(this).isNotEmpty(),

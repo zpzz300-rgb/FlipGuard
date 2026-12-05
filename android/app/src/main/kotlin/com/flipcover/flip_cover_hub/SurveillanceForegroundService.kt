@@ -346,6 +346,7 @@ class SurveillanceForegroundService : LifecycleService() {
             handler.postDelayed(thermalMonitorRunnable, 15_000L)
             restartBot()
             restartLive()
+            DailyStats.event(this, "🎥", "المراقبة اشتغلت")
             bot?.send("🎥 المراقبة اشتغلت على ${CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }}", keyboard = true)
                 ?: sendTelegramAlert("🎥 بدأت خدمة المراقبة الخلفية على FlipGuard")
         }
@@ -500,6 +501,28 @@ class SurveillanceForegroundService : LifecycleService() {
                 .put("torch", torchOn)
         }
 
+        override fun dash(): JSONObject {
+            val ctx = this@SurveillanceForegroundService
+            val st = LoopStorageManager.getStats(ctx)
+            return DailyStats.dash(ctx)
+                .put("freeGb", Math.round(st.freeGb * 10) / 10.0)
+                .put("personOnly", personAlertsActive())
+                .put("telegram", CctvPrefs.telegramReady(ctx))
+                .put("gemini", CctvPrefs.geminiDescribe(ctx) && GeminiClient.key(ctx).isNotEmpty())
+                .put("hotNow", thermalLow)
+                .put("cooling", isCoolingPause)
+        }
+
+        override fun faceThumbs(): List<Pair<Long, ByteArray>> = DailyStats.faceThumbs(this@SurveillanceForegroundService)
+
+        override fun setArmed(on: Boolean) {
+            val ctx = this@SurveillanceForegroundService
+            CctvPrefs.setAlertsArmed(ctx, on)
+            lastAlertMs = 0L
+            DailyStats.event(ctx, if (on) "🛡️" else "🙋", if (on) "الإنذارات اشتغلت من المتصفح" else "الإنذارات اتقفلت من المتصفح")
+            bot?.send(if (on) "🛡️ الإنذارات اشتغلت من صفحة البث" else "🙋 الإنذارات اتقفلت من صفحة البث (التسجيل مكمّل)")
+        }
+
         override fun onViewerChanged(watching: Boolean) {
             handler.post {
                 viewerWatching = watching
@@ -507,6 +530,7 @@ class SurveillanceForegroundService : LifecycleService() {
             }
             // The owner should know whenever someone opens the live view.
             if (watching) DailyStats.add(this@SurveillanceForegroundService, DailyStats.VIEWERS)
+            if (watching) DailyStats.event(this@SurveillanceForegroundService, "👁️", "حد فتح البث المباشر")
             if (watching) bot?.send("👁️ حد فتح البث المباشر دلوقتي. لو مش إنت، غيّر اللينك من الإعدادات.")
         }
     }
@@ -743,9 +767,13 @@ class SurveillanceForegroundService : LifecycleService() {
                 TelegramBot.sendText(token, chat, caption)
             }
             DailyStats.add(this, DailyStats.ALERTS)
+            if (!person) DailyStats.event(this, "🚨", "إنذار حركة اتبعت على تليجرام")
             // Gemini (owner's key): what's in the photo, in words, right under it.
             if (jpeg != null && CctvPrefs.geminiDescribe(this) && GeminiClient.key(this).isNotEmpty()) {
-                GeminiClient.describe(this, jpeg)?.let { TelegramBot.sendText(token, chat, "🤖 $it") }
+                GeminiClient.describe(this, jpeg)?.let {
+                    TelegramBot.sendText(token, chat, "🤖 $it")
+                    DailyStats.event(this, "🤖", it)
+                }
             }
         }
     }
@@ -857,7 +885,10 @@ class SurveillanceForegroundService : LifecycleService() {
         }
         val mask = currentZones()
         if (people.none { mask == null || boxInZone(it.box, mask) }) return
-        if (now - lastPersonMs > VISIT_GAP_MS) DailyStats.add(this, DailyStats.VISITS)
+        if (now - lastPersonMs > VISIT_GAP_MS) {
+            DailyStats.add(this, DailyStats.VISITS)
+            DailyStats.event(this, "🚶", "شخص دخل")
+        }
         lastPersonMs = now
         personCheckUntil = now + PERSON_WATCH_MS // keep looking while they're here
         if (personAlertsActive()) maybeSendMotionAlert(person = true)
@@ -909,6 +940,8 @@ class SurveillanceForegroundService : LifecycleService() {
             aiExecutor.execute {
                 val jpeg = fc.finishVisit() ?: return@execute
                 DailyStats.add(this, DailyStats.FACES)
+                DailyStats.saveFaceThumb(this, jpeg)
+                DailyStats.event(this, "👤", "اتحفظت لقطة وش")
                 if (!CctvPrefs.faceToTelegram(this) || !CctvPrefs.alertsArmed(this) || !CctvPrefs.telegramReady(this)) return@execute
                 val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
                 val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
@@ -927,6 +960,7 @@ class SurveillanceForegroundService : LifecycleService() {
         isServiceRunning = false
         currentStatusText = "متوقف"
         handler.removeCallbacksAndMessages(null)
+        DailyStats.event(this, "⏹️", "المراقبة اتقفلت")
         bot?.send("⏹️ المراقبة اتقفلت من الموبايل نفسه")
         bot?.stop()
         bot = null
@@ -1335,6 +1369,7 @@ class SurveillanceForegroundService : LifecycleService() {
             if (!isCoolingPause && (currentTempC >= hardC || (q && thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL))) {
                 isCoolingPause = true
                 DailyStats.add(this, DailyStats.PAUSES)
+                DailyStats.event(this, "⏸️", "وقفة تبريد ($t°C)")
                 // Come back at the low quality, not straight back to full heat.
                 if (!thermalLow) {
                     thermalLow = true
@@ -1359,6 +1394,7 @@ class SurveillanceForegroundService : LifecycleService() {
             } else if (!thermalLow && (currentTempC >= limitC || (q && thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE))) {
                 thermalLow = true
                 DailyStats.add(this, DailyStats.HOT)
+                DailyStats.event(this, "🌡️", "سخن ($t°C): بيسجل بجودة 480")
                 sendTelegramAlert("🌡️ $label سخن ($t°C): كمّل تسجيل بجودة أقل (480p) لحد ما يبرد")
                 if (!usingLowestQuality()) startHeadlessCameraAfterStop()
             } else if (thermalLow && !isCoolingPause && currentTempC <= limitC - 3.5 &&

@@ -360,12 +360,12 @@ List<SNode> buildSettingsTree() => [
       m.changed();
     }, visible: (m) => m.drive['connected'] == true),
   ]),
-  SNode.group('المشاهدة من موبايل تاني', Icons.devices, sub: 'بث مباشر بالصوت والصورة من لينك، من أي مكان', [
+  SNode.group('المشاهدة من موبايل تاني', Icons.devices, sub: 'بث مباشر + لوحة متابعة من لينك، من أي مكان', [
     SNode.toggle(
       'البث المباشر من لينك',
       'liveEnabled',
       false,
-      sub: 'تفتح اللينك من أي موبايل أو كمبيوتر: تشوف وتسمع المكان، وتدوس وتتكلم معاهم',
+      sub: 'تفتح اللينك من أي موبايل أو كمبيوتر: تشوف وتسمع المكان، وتدوس وتتكلم معاهم. وتحت الفيديو لوحة النهارده: كام حد دخل، اللي حصل، وآخر وشوش',
     ),
     SNode.custom('لينك البث', (c, m) => _LiveLinkCard(model: m)),
     SNode.group('إعدادات البث', Icons.tune, [

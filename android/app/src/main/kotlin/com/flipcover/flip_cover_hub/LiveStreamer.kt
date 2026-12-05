@@ -52,6 +52,15 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         fun temperatureC(): Float
         fun status(): JSONObject
         fun onViewerChanged(watching: Boolean)
+
+        /** Today's numbers and events for the dashboard under the video. */
+        fun dash(): JSONObject = JSONObject()
+
+        /** Today's newest face thumbnails (time ms, jpeg). */
+        fun faceThumbs(): List<Pair<Long, ByteArray>> = emptyList()
+
+        /** "I'm here / I'm away" from the browser. */
+        fun setArmed(on: Boolean) {}
     }
 
     companion object {
@@ -124,6 +133,8 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         var connectedAt = 0L
         var pttHeld = false
         var pttSince = 0L
+        var ticks = 0
+        var facesSent = ""
         val tasks = ArrayList<ScheduledFuture<*>?>()
     }
 
@@ -456,7 +467,39 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         st.put("talk", CctvPrefs.allowTalk(app))
         st.put("flash", CctvPrefs.allowFlash(app))
         st.put("mic", CctvPrefs.liveAudio(app))
+        st.put("armed", CctvPrefs.alertsArmed(app))
         sendDc(s, st)
+        // Dashboard: right away, then every 30 s.
+        if (s.ticks++ % 6 == 0) sendDash(s)
+    }
+
+    /** Today's numbers, events and (new) face thumbnails; built off the WebRTC thread. */
+    private fun sendDash(s: Session) {
+        io {
+            val d = try {
+                host.dash()
+            } catch (_: Exception) {
+                return@io
+            }
+            val faces = try {
+                host.faceThumbs()
+            } catch (_: Exception) {
+                emptyList()
+            }
+            post {
+                if (session !== s) return@post
+                sendDc(s, d.put("type", "dash"))
+                val sig = faces.joinToString(",") { it.first.toString() }
+                if (sig == s.facesSent) return@post
+                s.facesSent = sig
+                sendDc(s, JSONObject().put("type", "faces_reset"))
+                // Oldest first, so the newest ends up first in the browser.
+                for ((ts, jpeg) in faces.reversed()) {
+                    val b64 = android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP)
+                    sendDc(s, JSONObject().put("type", "face").put("ts", ts).put("jpg", b64))
+                }
+            }
+        }
     }
 
     private fun attachChannel(sid: String, dc: DataChannel) {
@@ -528,6 +571,19 @@ class LiveStreamer(ctx: Context, private val host: Host) {
                     post {
                         if (session === s) {
                             sendDc(s, note(if (!ok) "الكاميرا مش جاهزة للفلاش" else if (on) "💡 النور شغال" else "⚫ النور اتطفى"))
+                            tick(s)
+                        }
+                    }
+                }
+            }
+            "dash" -> sendDash(s)
+            "arm:1", "arm:0" -> {
+                val on = text.endsWith("1")
+                io {
+                    host.setArmed(on)
+                    post {
+                        if (session === s) {
+                            sendDc(s, note(if (on) "🛡️ الإنذارات اشتغلت" else "🙋 الإنذارات اتقفلت (إنت موجود)"))
                             tick(s)
                         }
                     }
