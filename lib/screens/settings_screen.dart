@@ -141,6 +141,8 @@ void _snack(BuildContext context, String text) {
 List<SNode> buildSettingsTree() => [
   SNode.group('المراقبة والتسجيل', Icons.videocam, sub: 'الكاميرا، الجودة، الحركة، المساحة', [
     SNode.choice('الكاميرا', 'lensKey', 'back_main', [('back_main', 'الخلفية'), ('front', 'الأمامية')]),
+    SNode.choice('الزاوية', 'camZoom', 1.0, [(0.5, '0.5× واسعة'), (1.0, '1× عادي'), (2.0, '2× أقرب')],
+        sub: 'الواسعة بتشوف المكان كله، بس الوشوش اللي بعيد بتبقى أصغر. تقدر تغيّرها كمان من البث'),
     SNode.choice('الجودة', 'quality', 'HD', [('SD', '480p أوفر'), ('HD', '720p موصى بيه'), ('FHD', '1080p')]),
     SNode.choice('عدد الصور في الثانية', 'fps', 15, [(15, '15 أوفر وأبرد'), (30, '30 أنعم')]),
     SNode.choice('طول كل مقطع', 'chunkMinutes', 30, [(5, '5 دقايق'), (10, '10'), (15, '15'), (30, '30 دقيقة')]),

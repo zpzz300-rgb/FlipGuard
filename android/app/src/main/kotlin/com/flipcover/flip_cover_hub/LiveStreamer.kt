@@ -67,6 +67,15 @@ class LiveStreamer(ctx: Context, private val host: Host) {
 
         /** "I'm here / I'm away" from the browser. */
         fun setArmed(on: Boolean) {}
+
+        // v2.4: the camera itself from the viewer.
+        fun setZoom(z: Float): Boolean = false
+        fun setFront(front: Boolean): Boolean = false
+        fun saveCamera(): Boolean = false
+        fun setAutoLight(on: Boolean) {}
+
+        /** A full-quality photo (JPEG, stamped), or null. Blocks up to ~8 s. */
+        fun snapshot(): ByteArray? = null
     }
 
     companion object {
@@ -142,6 +151,7 @@ class LiveStreamer(ctx: Context, private val host: Host) {
 
     private class Session(val sid: String, val pc: PeerConnection, val viewer: Viewer, val who: String) {
         var dc: DataChannel? = null
+        var photoBusy = false
         var remoteAudio: org.webrtc.AudioTrack? = null
         var answerSent = false
         var connected = false
@@ -552,7 +562,7 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         st.put("mic", CctvPrefs.liveAudio(app))
         st.put("armed", CctvPrefs.alertsArmed(app))
         // What this camera version can do, so a newer viewer page only shows working buttons.
-        st.put("feat", "siren,say,clips,viewers,again")
+        st.put("feat", "siren,say,clips,viewers,again,cam,hqsnap,speed16")
         st.put("siren", ShopSpeaker.sirenOn)
         st.put("me", s.who)
         st.put("viewers", JSONArray(sessions.values.filter { it.connected }.map { it.who }))
@@ -623,6 +633,42 @@ class LiveStreamer(ctx: Context, private val host: Host) {
     }
 
     private fun note(text: String) = JSONObject().put("type", "note").put("msg", text)
+
+    /**
+     * A full-quality photo from the camera itself (not a frame of the stream), sent in pieces
+     * over the data channel: {type:'photo', id, i, n, d} with d = a slice of the base64 JPEG.
+     */
+    private fun sendPhoto(s: Session) {
+        if (s.photoBusy) return
+        s.photoBusy = true
+        io {
+            val jpeg = try {
+                host.snapshot()
+            } catch (_: Exception) {
+                null
+            }
+            post {
+                s.photoBusy = false
+                if (!live(s)) return@post
+                if (jpeg == null) {
+                    sendDc(s, JSONObject().put("type", "photo").put("err", "الكاميرا ما صوّرتش دلوقتي، جرّب تاني"))
+                    return@post
+                }
+                val b64 = android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP)
+                val piece = 32_000
+                val n = (b64.length + piece - 1) / piece
+                val id = System.currentTimeMillis()
+                for (i in 0 until n) {
+                    sendDc(
+                        s,
+                        JSONObject().put("type", "photo").put("id", id).put("i", i).put("n", n)
+                            .put("d", b64.substring(i * piece, minOf(b64.length, (i + 1) * piece)))
+                    )
+                }
+                android.util.Log.i("FlipGuard", "live: full photo sent to ${s.who} (${jpeg.size / 1024} KB)")
+            }
+        }
+    }
 
     private fun onControl(s: Session, text: String) {
         when (text) {
@@ -704,7 +750,42 @@ class LiveStreamer(ctx: Context, private val host: Host) {
             }
             "pb:pause" -> s.player?.pause(true)
             "pb:play" -> s.player?.pause(false)
+            // ── v2.4: the camera itself ──
+            "lens:front", "lens:back" -> {
+                val front = text.endsWith("front")
+                if (host.setFront(front)) {
+                    sendDc(s, note(if (front) "🔄 بيقلب للكاميرا الأمامية... ثواني" else "🔄 بيقلب للكاميرا الخلفية... ثواني"))
+                } else {
+                    sendDc(s, note("الكاميرا مش جاهزة دلوقتي"))
+                }
+            }
+            "cam:save" -> io {
+                val ok = host.saveCamera()
+                post {
+                    if (live(s)) {
+                        sendDc(s, note(if (ok) "📌 اتحفظ: الكاميرا هتفضل كده على طول" else "ما قدرتش أحفظ دلوقتي"))
+                        tick(s)
+                    }
+                }
+            }
+            "autolight:1", "autolight:0" -> {
+                val on = text.endsWith("1")
+                if (on && !CctvPrefs.allowFlash(app)) {
+                    sendDc(s, note("الفلاش من بعيد مقفول من إعدادات التطبيق"))
+                    return
+                }
+                host.setAutoLight(on)
+                sendDc(s, note(if (on) "🌙 النور هيشتغل لوحده في الضلمة (وإنت بتتفرج أو لما حاجة تتحرك)" else "النور التلقائي اتقفل"))
+                s.tasks += later({ if (live(s)) tick(s) }, 2, TimeUnit.SECONDS)
+            }
+            "snap:hq" -> sendPhoto(s)
             else -> when {
+                text.startsWith("zoom:") -> {
+                    val z = text.removePrefix("zoom:").toFloatOrNull() ?: return
+                    if (!z.isFinite()) return
+                    host.setZoom(z.coerceIn(0.5f, 20f))
+                    s.tasks += later({ if (live(s)) tick(s) }, 700, TimeUnit.MILLISECONDS)
+                }
                 text.startsWith("say:") -> {
                     val words = text.removePrefix("say:").trim().take(200)
                     if (words.isEmpty()) return

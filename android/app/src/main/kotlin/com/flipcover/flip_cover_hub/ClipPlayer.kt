@@ -17,7 +17,8 @@ import java.util.Locale
  * Plays a recording that is stored on the camera phone into the live stream, so the owner
  * can look back from far away without downloading a 400 MB file. Video only: decoded with
  * the hardware decoder and handed to [sink] picture by picture, paced by the clip's own
- * timestamps (1x to 8x). Pause, seek and speed are just flags read by the decoding thread.
+ * timestamps (0.25x to 16x; from 10x only key frames). Pause, seek and speed are just flags
+ * read by the decoding thread.
  */
 class ClipPlayer(
     private val ctx: Context,
@@ -28,6 +29,7 @@ class ClipPlayer(
 ) {
     companion object {
         private val nameFmt = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+        private const val FAST_SKIP = 10.0
 
         /** The newest recordings: id, start time (ms), length (ms), size (bytes). Finished clips only. */
         fun list(ctx: Context, max: Int = 80): JSONArray {
@@ -93,7 +95,8 @@ class ClipPlayer(
     }
 
     fun setSpeed(x: Double) {
-        speed = x.coerceIn(0.5, 8.0)
+        if (!x.isFinite()) return
+        speed = x.coerceIn(0.25, 16.0)
         report()
     }
 
@@ -171,6 +174,14 @@ class ClipPlayer(
                         } else {
                             dec.queueInputBuffer(inIdx, 0, n, ex.sampleTime, 0)
                             ex.advance()
+                            // 10x and faster: only the key frames (about one per second of video).
+                            // Decoding every picture at 16x would heat the phone for nothing,
+                            // since the stream only carries ~15 pictures a second anyway.
+                            if (speed >= FAST_SKIP && targetUs < 0) {
+                                while (ex.sampleTime >= 0 && (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) == 0) {
+                                    if (!ex.advance()) break
+                                }
+                            }
                         }
                     }
                 }

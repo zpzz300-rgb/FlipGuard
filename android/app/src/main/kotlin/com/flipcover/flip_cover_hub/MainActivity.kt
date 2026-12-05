@@ -488,7 +488,7 @@ class MainActivity : FlutterActivity() {
                         val oldStamp = CctvPrefs.isStampEnabled(this) to CctvPrefs.camLabel(this)
                         fun remoteSig(): String {
                             val c = CctvPrefs.getConfig(this)
-                            return listOf("tgToken", "tgChatId", "remoteEnabled", "motionAlert", "motionOnly", "liveEnabled", "faceShots")
+                            return listOf("tgToken", "tgChatId", "remoteEnabled", "motionAlert", "motionOnly", "liveEnabled", "faceShots", "camZoom")
                                 .joinToString("|") { c[it].toString() }
                         }
                         val oldRemote = remoteSig()

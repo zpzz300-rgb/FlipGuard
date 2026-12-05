@@ -137,6 +137,14 @@
   body.mini .minibar { display: flex; }
   body.pairing main > :not(#stage), body.pairing .clock, body.pairing .icon-btn { display: none !important; }
   body.pairing .stage { min-height: 72dvh; }
+  /* v2.4: camera controls, speed list */
+  .zooms { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+  .zooms .btn { min-height: 54px; font-size: 16px; }
+  #zoomRange { width: 100%; accent-color: var(--accent); height: 30px; }
+  .row3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .row3 .btn { min-height: 58px; font-size: 15px; }
+  @media (max-width: 420px) { .row3 { grid-template-columns: minmax(0, 1fr); } }
+  select.btn { appearance: none; -webkit-appearance: none; text-align: center; text-align-last: center; }
   .pairbox { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 340px; }
   .pairbox input { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 12px; font: inherit; font-size: 18px; text-align: center; }
 </style>
@@ -174,7 +182,12 @@
       <button id="pbBack" class="btn">⏪ 30ث</button>
       <button id="pbPlay" class="btn">⏸️ وقّف</button>
       <button id="pbFwd" class="btn">30ث ⏩</button>
-      <button id="pbSpeed" class="btn">1×</button>
+      <select id="pbSpeed" class="btn" aria-label="السرعة">
+        <option value="0.25">0.25× 🐢</option><option value="0.5">0.5× 🐢</option><option value="1" selected>1×</option>
+        <option value="2">2×</option><option value="3">3×</option><option value="4">4×</option><option value="5">5×</option>
+        <option value="6">6×</option><option value="7">7×</option><option value="8">8×</option><option value="10">10×</option>
+        <option value="12">12×</option><option value="14">14×</option><option value="16">16×</option>
+      </select>
       <button id="pbLive" class="btn">🔴 مباشر</button>
     </div>
   </section>
@@ -190,6 +203,17 @@
     <button id="clipsBtn" class="btn hidden" disabled>🎬 التسجيلات</button>
     <button id="pip" class="btn hidden" disabled>🗔 شاشة صغيرة</button>
   </div>
+  <section id="camBox" class="dash hidden" aria-label="التحكم في الكاميرا">
+    <h2>📷 الكاميرا نفسها <small id="camNow"></small></h2>
+    <div id="zooms" class="zooms"></div>
+    <input id="zoomRange" type="range" min="0.5" max="10" step="0.1" value="1" aria-label="زوم الكاميرا">
+    <div class="row3">
+      <button id="lensBtn" class="btn">🔄 الكاميرا الأمامية</button>
+      <button id="autoLightBtn" class="btn">🌙 نور تلقائي: مقفول</button>
+      <button id="camSave" class="btn" disabled>📌 خليه الأساسي</button>
+    </div>
+    <p class="note">الزوم هنا بيحرّك الكاميرا نفسها (أوضح من تكبير الصباعين)، فالتسجيل كمان بيتزوّم. اللي تغيّره بيرجع للأساسي لوحده بعد دقيقة من ما تقفل المشاهدة، إلا لو دوست «خليه الأساسي».<br>🌙 النور التلقائي: لما المكان يبقى ضلمة، النور بيشتغل وإنت بتتفرج أو لما حاجة تتحرك، وبيطفي لوحده بعدها.</p>
+  </section>
   <button id="arm" class="btn arm hidden" disabled></button>
   <section id="clipsBox" class="dash hidden">
     <h2>🎬 التسجيلات اللي على الموبايل <small id="clipsAt"></small></h2>
@@ -346,6 +370,9 @@ function renderFeats() {
   $('say').classList.toggle('hidden', !feats.has('say'));
   $('clipsBtn').classList.toggle('hidden', !feats.has('clips'));
   $('pip').classList.toggle('hidden', !inApp);
+  $('camBox').classList.toggle('hidden', !feats.has('cam'));
+  // An older camera stops at 0.5x-8x.
+  for (const op of $('pbSpeed').options) op.disabled = !feats.has('speed16') && (op.value > 8 || op.value < 0.5);
   $('siren').classList.toggle('active', sirenOn);
   $('siren').textContent = sirenOn ? '🔕 وقّف الصفارة' : '🚨 صفارة';
 }
@@ -422,8 +449,8 @@ function renderPb(o) {
   $('pbDur').textContent = dur(o.dur);
   if (!seeking && o.dur > 0) $('pbSeek').value = String(Math.round((o.pos / o.dur) * 1000));
   $('pbPlay').textContent = o.ended ? '🔁 من الأول' : o.playing ? '⏸️ وقّف' : '▶️ كمّل';
-  $('pbSpeed').textContent = (o.speed || 1) + '×';
-  $('pbSpeedTag').textContent = o.speed > 1 ? '⏩ ' + o.speed + '×' : '';
+  if (document.activeElement !== $('pbSpeed')) $('pbSpeed').value = String(o.speed || 1);
+  $('pbSpeedTag').textContent = o.speed > 1 ? '⏩ ' + o.speed + '×' : o.speed < 1 ? '🐢 ' + o.speed + '×' : '';
   if (!wasOn) { show('live'); renderClips(); }
 }
 function renderArm() {
@@ -772,11 +799,13 @@ function onControl(data) {
     torchOn = !!o.torch;
     phoneMic = o.mic !== false;
     talkAllowed = o.talk !== false;
-    flashAllowed = o.flash !== false;
+    // The front camera has no light: the button goes grey.
+    flashAllowed = o.flash !== false && o.flashUnit !== false;
     if (typeof o.armed === 'boolean') { armed = o.armed; renderArm(); }
     feats = new Set(String(o.feat || '').split(',').filter(Boolean));
     sirenOn = !!o.siren;
     renderFeats();
+    if (feats.has('cam')) renderCam(o);
     if (feats.has('clips') && !clipsAsked) { clipsAsked = true; try { dc.send('clips'); } catch (e) {} }
     if (!phoneMic && soundOn) { soundOn = false; v.muted = true; }
     setControls(dc && dc.readyState === 'open');
@@ -807,6 +836,8 @@ function onControl(data) {
     renderClips();
   } else if (o.type === 'pb') {
     renderPb(o);
+  } else if (o.type === 'photo') {
+    onPhoto(o);
   } else if (o.type === 'note') {
     toast(o.msg || '');
   } else if (o.type === 'end') {
@@ -872,7 +903,99 @@ $('sound').onclick = () => {
 };
 $('bell').onclick = () => { try { dc.send('bell'); toast('🔔 بيرن...'); } catch (e) {} };
 $('torch').onclick = () => { try { dc.send(torchOn ? 'torch:0' : 'torch:1'); } catch (e) {} };
+// ───── v2.4: the camera itself (lens, zoom, light) ─────
+let camState = null, zoomDragging = false;
+function zf(z) { return (Math.round(z * 10) / 10).toString(); }
+function renderCam(o) {
+  camState = o;
+  const minZ = o.minZoom || 1, maxZ = o.maxZoom || 1, z = o.zoom || 1;
+  $('camNow').textContent = (o.front ? 'الأمامية' : 'الخلفية') + ' · ' + zf(z) + '×' + (o.dark ? ' · 🌑 المكان ضلمة' : '');
+  const steps = [0.5, 1, 2, 4, 8].filter((s) => s >= minZ - 0.01 && s <= maxZ + 0.01);
+  const box = $('zooms');
+  const sig = steps.join(',');
+  if (box.dataset.sig !== sig) {
+    box.dataset.sig = sig;
+    box.replaceChildren(...steps.map((s) => {
+      const b = el('button', 'btn', s === 0.5 ? '0.5× واسعة' : s + '×');
+      b.dataset.z = String(s);
+      b.onclick = () => { send('zoom:' + s); toast(s === 0.5 ? '📐 الكاميرا الواسعة' : '🔍 زوم ' + s + '×'); };
+      return b;
+    }));
+  }
+  for (const b of box.children) b.classList.toggle('active', Math.abs(Number(b.dataset.z) - z) < 0.05);
+  const r = $('zoomRange');
+  r.min = String(minZ);
+  r.max = String(maxZ);
+  r.disabled = maxZ - minZ < 0.05;
+  if (!zoomDragging) r.value = String(z);
+  $('lensBtn').textContent = o.front ? '🔄 الكاميرا الخلفية' : '🔄 الكاميرا الأمامية';
+  const al = $('autoLightBtn');
+  al.textContent = o.autoLight ? '🌙 نور تلقائي: شغال' + (o.autoOn ? ' (منوّر دلوقتي)' : '') : '🌙 نور تلقائي: مقفول';
+  al.classList.toggle('active', !!o.autoLight);
+  al.disabled = o.flash === false || o.flashUnit === false;
+  $('camSave').disabled = !o.camTemp;
+}
+$('zoomRange').addEventListener('input', () => {
+  zoomDragging = true;
+  $('camNow').textContent = '🔍 ' + zf(Number($('zoomRange').value)) + '×';
+});
+$('zoomRange').addEventListener('change', () => {
+  send('zoom:' + zf(Number($('zoomRange').value)));
+  setTimeout(() => { zoomDragging = false; }, 1500);
+});
+$('lensBtn').onclick = () => {
+  if (!camState) return;
+  if (!confirm(camState.front ? 'ترجع للكاميرا الخلفية؟ التسجيل هيقف ثانيتين وهو بيقلب.' : 'تقلب للكاميرا الأمامية؟ التسجيل هيقف ثانيتين وهو بيقلب.')) return;
+  send(camState.front ? 'lens:back' : 'lens:front');
+};
+$('autoLightBtn').onclick = () => { if (camState) send(camState.autoLight ? 'autolight:0' : 'autolight:1'); };
+$('camSave').onclick = () => send('cam:save');
+
+// Full-quality photo from the camera itself (not a frame of the video), arriving in pieces.
+let photoParts = null, photoTimer = 0;
+function photoName() {
+  const now = new Date(), p = (n) => String(n).padStart(2, '0');
+  return `FlipGuard-${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}.jpg`;
+}
+function saveJpegB64(b64, msg) {
+  const name = photoName();
+  if (inApp) {
+    const ok = FlipGuardApp.saveJpeg(b64, name);
+    toast(ok ? msg + ' اتحفظت في الاستوديو (FlipGuard)' : 'ما قدرتش أحفظ الصورة');
+    return;
+  }
+  const bin = atob(b64), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const a = document.createElement('a');
+  a.download = name;
+  a.href = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+  toast(msg + ' اتحفظت');
+}
+function onPhoto(o) {
+  if (o.err) { clearTimeout(photoTimer); photoParts = null; toast(o.err + ' (حفظت صورة من الفيديو بدالها)'); frameSnap(); return; }
+  if (!photoParts || photoParts.id !== o.id) photoParts = { id: o.id, n: o.n, got: 0, d: [] };
+  if (photoParts.d[o.i] == null) { photoParts.d[o.i] = o.d; photoParts.got++; }
+  if (photoParts.got < photoParts.n) return;
+  clearTimeout(photoTimer);
+  const b64 = photoParts.d.join('');
+  photoParts = null;
+  saveJpegB64(b64, '📸 الصورة بالجودة الكاملة');
+}
 $('snap').onclick = () => {
+  if (feats.has('hqsnap') && dc && dc.readyState === 'open') {
+    send('snap:hq');
+    toast('📸 الكاميرا بتصوّر بالجودة الكاملة...');
+    clearTimeout(photoTimer);
+    // No photo within 15 s: keep at least a frame of the video.
+    photoTimer = setTimeout(() => { photoParts = null; frameSnap(); }, 15000);
+    return;
+  }
+  frameSnap();
+};
+function frameSnap() {
   if (!v.videoWidth) return;
   const c = document.createElement('canvas');
   c.width = v.videoWidth;
@@ -955,11 +1078,7 @@ $('pbPlay').onclick = () => send(pbState && pbState.playing ? 'pb:pause' : 'pb:p
 $('pbLive').onclick = () => send('pb:stop');
 $('pbBack').onclick = () => { if (pbState) send('pb:seek:' + Math.max(0, pbState.pos - 30000)); };
 $('pbFwd').onclick = () => { if (pbState) send('pb:seek:' + Math.min(pbState.dur - 1000, pbState.pos + 30000)); };
-$('pbSpeed').onclick = () => {
-  const order = [1, 2, 4, 8];
-  const cur = (pbState && pbState.speed) || 1;
-  send('pb:speed:' + order[(order.indexOf(cur) + 1) % order.length]);
-};
+$('pbSpeed').onchange = () => { send('pb:speed:' + $('pbSpeed').value); $('pbSpeed').blur(); };
 const seekEl = $('pbSeek');
 seekEl.addEventListener('input', () => {
   seeking = true;

@@ -148,6 +148,7 @@ object CctvPrefs {
         val p = prefs(ctx)
         return mapOf(
             "lensKey" to (p.getString(KEY_LENS, "back_main") ?: "back_main"),
+            "camZoom" to p.getFloat("cctv_zoom", 1.0f).toDouble(),
             "quality" to (p.getString(KEY_QUALITY, "HD") ?: "HD"),
             "fps" to p.getInt(KEY_FPS, 15),
             "chunkMinutes" to p.getInt(KEY_CHUNK_MIN, 30),
@@ -303,6 +304,16 @@ object CctvPrefs {
     fun talkVolume(ctx: Context) = prefs(ctx).getInt(KEY_TALK_VOLUME, 85).coerceIn(20, 100)
     fun allowFlash(ctx: Context) = prefs(ctx).getBoolean(KEY_ALLOW_FLASH, true)
     fun alertsArmed(ctx: Context) = prefs(ctx).getBoolean(KEY_ARMED, true)
+
+    // v2.4: the camera's own zoom (0.5 = wide lens on phones that have one) and the light
+    // that switches on by itself in the dark while someone watches or something moves.
+    fun camZoom(ctx: Context) = prefs(ctx).getFloat("cctv_zoom", 1.0f)
+    fun autoLight(ctx: Context) = prefs(ctx).getBoolean("cctv_auto_light", false)
+    fun setAutoLight(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("cctv_auto_light", v).apply()
+    fun setCamDefaults(ctx: Context, zoom: Float, front: Boolean) = prefs(ctx).edit()
+        .putFloat("cctv_zoom", zoom)
+        .putString(KEY_LENS, if (front) "front" else "back_main")
+        .apply()
     fun setAlertsArmed(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean(KEY_ARMED, v).apply()
     fun tgOffset(ctx: Context) = prefs(ctx).getLong(KEY_TG_OFFSET, 0L)
     fun setTgOffset(ctx: Context, v: Long) = prefs(ctx).edit().putLong(KEY_TG_OFFSET, v).apply()
@@ -318,6 +329,7 @@ object CctvPrefs {
     fun saveConfig(ctx: Context, map: Map<String, Any?>) {
         val ed = prefs(ctx).edit()
         (map["lensKey"] as? String)?.let { ed.putString(KEY_LENS, it) }
+        (map["camZoom"] as? Number)?.let { ed.putFloat("cctv_zoom", it.toFloat().coerceIn(0.5f, 10f)) }
         (map["quality"] as? String)?.let { ed.putString(KEY_QUALITY, it) }
         (map["fps"] as? Number)?.let { ed.putInt(KEY_FPS, it.toInt()) }
         (map["chunkMinutes"] as? Number)?.let { ed.putInt(KEY_CHUNK_MIN, it.toInt()) }

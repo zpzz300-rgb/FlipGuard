@@ -65,6 +65,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 // On-device AI timing (v1.10)
 private const val PERSON_WATCH_MS = 4_000L   // look for people this long after motion
@@ -75,6 +76,9 @@ private const val SHOT_EVERY_MS = 2_500L
 class SurveillanceForegroundService : LifecycleService() {
 
     companion object {
+        /** Average frame brightness below this = dark enough for the auto light. */
+        private const val DARK_LUMA = 40
+
         private const val CHANNEL_ID = "flip_cctv_channel"
         private const val QUIET_CHANNEL_ID = "flip_cctv_quiet"
         private const val NOTIF_ID = 7788
@@ -225,6 +229,20 @@ class SurveillanceForegroundService : LifecycleService() {
     private var viewerWatching = false
     private var liveSig: String? = null
 
+    // v2.4: camera controls from the viewer. Changes made while watching are temporary: a minute
+    // after the last viewer leaves the camera goes back to its saved lens and zoom ("خليه الأساسي"
+    // saves them). The auto light switches the torch on in the dark while someone watches or
+    // something moves.
+    @Volatile private var remoteFront: Boolean? = null
+    @Volatile private var remoteZoom: Float? = null
+    @Volatile private var sceneLuma = -1
+    private var lastLumaMs = 0L
+    @Volatile private var autoTorchOn = false
+    private var torchByViewer = false
+    private var torchChangedMs = 0L
+    private var autoLightOffUntil = 0L
+    private val camRevert = Runnable { revertCameraIfIdle() }
+
     // On-device AI (v1.10). Detector state lives on the analysis thread; face work on aiExecutor.
     private var personDetector: PersonDetector? = null
     private var personDetectorFailed = false
@@ -297,6 +315,8 @@ class SurveillanceForegroundService : LifecycleService() {
                 // Only when the live link itself changed: a Telegram or alert setting must
                 // not cut off someone who is watching right now.
                 if (currentLiveSig() != liveSig) restartLive()
+                // A new saved angle (wide / normal) applies right away, without a new clip.
+                boundCamera?.let { if (remoteZoom == null) applyZoom(it) }
                 // Motion alerts and the live view need the analysis stream: rebind if that changed.
                 if (wantsAnalysis() != analysisBound || CctvPrefs.liveEnabled(this) != analysisForLive) {
                     startHeadlessCameraAfterStop()
@@ -496,20 +516,95 @@ class SurveillanceForegroundService : LifecycleService() {
     private val viewerSeen = HashMap<String, Long>()
 
     private val liveHost = object : LiveStreamer.Host {
-        override fun setTorch(on: Boolean): Boolean = remoteHandler.setTorch(on)
+        override fun setTorch(on: Boolean): Boolean {
+            // The owner's own choice wins over the auto light; "off" keeps it off for 10 minutes.
+            autoTorchOn = false
+            if (!on) autoLightOffUntil = System.currentTimeMillis() + 10 * 60_000L
+            val ok = remoteHandler.setTorch(on)
+            if (ok) {
+                torchByViewer = on
+                torchChangedMs = System.currentTimeMillis()
+            }
+            return ok
+        }
 
         override fun temperatureC(): Float = currentTempC.toFloat()
 
         override fun status(): JSONObject {
+            val ctx = this@SurveillanceForegroundService
             val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+            val cam = boundCamera
+            val zs = try {
+                cam?.cameraInfo?.zoomState?.value
+            } catch (_: Exception) {
+                null
+            }
             return JSONObject()
-                .put("label", CctvPrefs.camLabel(this@SurveillanceForegroundService).ifBlank { "FlipGuard" })
+                .put("label", CctvPrefs.camLabel(ctx).ifBlank { "FlipGuard" })
                 .put("battery", bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
                 .put("charging", bm.isCharging)
                 .put("temp", Math.round(currentTempC * 10) / 10.0)
                 .put("rec", activeRecording != null && !isRemotePause)
                 .put("torch", torchOn)
+                // Camera controls (v2.4)
+                .put("zoom", ((zs?.zoomRatio ?: 1f) * 10).roundToInt() / 10.0)
+                .put("minZoom", (zs?.minZoomRatio ?: 1f).toDouble())
+                .put("maxZoom", (zs?.maxZoomRatio ?: 1f).toDouble())
+                .put("front", effectiveFront())
+                .put("flashUnit", try { cam?.cameraInfo?.hasFlashUnit() == true } catch (_: Exception) { false })
+                .put("autoLight", CctvPrefs.autoLight(ctx))
+                .put("autoOn", autoTorchOn)
+                .put("dark", sceneLuma in 0 until DARK_LUMA)
+                .put("camTemp", remoteFront != null || remoteZoom != null)
         }
+
+        override fun setZoom(z: Float): Boolean {
+            if (boundCamera == null) return false
+            handler.post {
+                remoteZoom = z
+                boundCamera?.let { applyZoom(it) }
+            }
+            return true
+        }
+
+        override fun setFront(front: Boolean): Boolean {
+            if (boundCamera == null) return false
+            handler.post {
+                if (effectiveFront() == front) return@post
+                remoteFront = front
+                remoteZoom = null
+                // The front camera has no light.
+                if (front) {
+                    torchOn = false
+                    autoTorchOn = false
+                }
+                log("camera: switching to ${if (front) "front" else "back"} from the viewer")
+                startHeadlessCameraAfterStop()
+            }
+            return true
+        }
+
+        override fun saveCamera(): Boolean {
+            val ctx = this@SurveillanceForegroundService
+            val z = try {
+                boundCamera?.cameraInfo?.zoomState?.value?.zoomRatio
+            } catch (_: Exception) {
+                null
+            } ?: return false
+            CctvPrefs.setCamDefaults(ctx, (z * 10).roundToInt() / 10f, effectiveFront())
+            remoteFront = null
+            remoteZoom = null
+            DailyStats.event(ctx, "📷", "اتحفظ شكل الكاميرا الأساسي من البث (زوم ${"%.1f".format(Locale.US, z)}×)")
+            return true
+        }
+
+        override fun setAutoLight(on: Boolean) {
+            CctvPrefs.setAutoLight(this@SurveillanceForegroundService, on)
+            autoLightOffUntil = 0L
+            handler.post { autoLightStep() }
+        }
+
+        override fun snapshot(): ByteArray? = takeSnapshot(false, stamp = true)
 
         override fun dash(): JSONObject {
             val ctx = this@SurveillanceForegroundService
@@ -537,6 +632,9 @@ class SurveillanceForegroundService : LifecycleService() {
             handler.post {
                 viewerWatching = watching
                 if (isServiceRunning) updateNotification(currentStatusText)
+                handler.removeCallbacks(camRevert)
+                if (!watching) handler.postDelayed(camRevert, 60_000L)
+                autoLightStep()
             }
         }
 
@@ -555,6 +653,102 @@ class SurveillanceForegroundService : LifecycleService() {
             DailyStats.add(ctx, DailyStats.VIEWERS)
             DailyStats.event(ctx, "👁️", "$who فتح البث المباشر")
             bot?.send("👁️ $who فتح البث المباشر دلوقتي. لو مش إنت، افصله من \"مشاهدة\" ← \"الموبايل ده هو الكاميرا؟\".")
+        }
+    }
+
+    // ───── v2.4 camera controls: lens, zoom, auto light ─────
+
+    private fun effectiveFront(): Boolean =
+        remoteFront ?: ((CctvPrefs.getConfig(this)["lensKey"] as? String) == "front")
+
+    /** The viewer's zoom while watching, else the saved one (0.5 = the wide lens). */
+    private fun applyZoom(cam: Camera) {
+        val want = remoteZoom ?: CctvPrefs.camZoom(this)
+        try {
+            val zs = cam.cameraInfo.zoomState.value
+            val z = if (zs != null) want.coerceIn(zs.minZoomRatio, zs.maxZoomRatio) else want.coerceAtLeast(1f)
+            cam.cameraControl.setZoomRatio(z)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** A minute after the last viewer left: back to the saved lens and zoom, viewer's torch off. */
+    private fun revertCameraIfIdle() {
+        if (viewerWatching || !isServiceRunning) return
+        if (torchByViewer && torchOn && !autoTorchOn) {
+            try {
+                boundCamera?.cameraControl?.enableTorch(false)
+            } catch (_: Exception) {
+            }
+            torchOn = false
+        }
+        torchByViewer = false
+        val lensChanged = remoteFront != null && remoteFront != ((CctvPrefs.getConfig(this)["lensKey"] as? String) == "front")
+        val zoomChanged = remoteZoom != null
+        remoteFront = null
+        remoteZoom = null
+        if (lensChanged) {
+            log("camera: back to the saved lens")
+            startHeadlessCameraAfterStop()
+        } else if (zoomChanged) {
+            boundCamera?.let { applyZoom(it) }
+        }
+    }
+
+    /** Average brightness of a frame (0-255), sampled sparsely: cheap enough every 2 s. */
+    private fun meanLuma(img: ImageProxy): Int {
+        val plane = img.planes[0]
+        val buf = plane.buffer
+        val stride = plane.rowStride
+        val limit = buf.limit()
+        var sum = 0L
+        var n = 0
+        var y = 0
+        while (y < img.height) {
+            var x = 0
+            while (x < img.width) {
+                val i = y * stride + x
+                if (i < limit) {
+                    sum += buf.get(i).toInt() and 0xFF
+                    n++
+                }
+                x += 16
+            }
+            y += 16
+        }
+        return if (n == 0) -1 else (sum / n).toInt()
+    }
+
+    /**
+     * Auto light: in the dark, torch on while someone watches or for a minute after something
+     * moved. Motion right after the torch itself switched (the camera adjusting) doesn't count,
+     * or it would keep switching itself on and off.
+     */
+    private fun autoLightStep() {
+        val cam = boundCamera ?: return
+        val now = System.currentTimeMillis()
+        val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val batteryOk = bm.isCharging || bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) >= 30
+        val recentMotion = lastMotionMs > torchChangedMs + 4_000L && now - lastMotionMs < 60_000L
+        val want = CctvPrefs.autoLight(this) && CctvPrefs.allowFlash(this) && isServiceRunning &&
+            !isCoolingPause && batteryOk && now >= autoLightOffUntil && (viewerWatching || recentMotion)
+        try {
+            if (autoTorchOn) {
+                if (!want) {
+                    cam.cameraControl.enableTorch(false)
+                    torchOn = false
+                    autoTorchOn = false
+                    torchChangedMs = now
+                    log("auto light off")
+                }
+            } else if (want && !torchOn && sceneLuma in 0 until DARK_LUMA && cam.cameraInfo.hasFlashUnit()) {
+                cam.cameraControl.enableTorch(true)
+                torchOn = true
+                autoTorchOn = true
+                torchChangedMs = now
+                log("auto light on: luma=$sceneLuma watching=$viewerWatching")
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -1027,7 +1221,8 @@ class SurveillanceForegroundService : LifecycleService() {
     private fun startHeadlessCamera() {
         if (isStopping) return
         val cfg = CctvPrefs.getConfig(this)
-        val lensKey = cfg["lensKey"] as? String ?: "back_main"
+        // The viewer may have switched to the other camera for now (v2.4).
+        val lensKey = remoteFront?.let { if (it) "front" else "back_main" } ?: (cfg["lensKey"] as? String ?: "back_main")
         val (qualityStr, fps) = effectiveQuality()
         val motionOnly = cfg["motionOnly"] as? Boolean ?: false
 
@@ -1111,6 +1306,17 @@ class SurveillanceForegroundService : LifecycleService() {
                                     live?.onFrame(img)
                                 } catch (_: Throwable) {
                                 }
+                                // Brightness for the auto light, every 2 s (only while the torch is
+                                // off: with the torch on the picture is bright by definition).
+                                val nowMs = System.currentTimeMillis()
+                                if (nowMs - lastLumaMs > 2_000L) {
+                                    lastLumaMs = nowMs
+                                    try {
+                                        if (!torchOn) sceneLuma = meanLuma(img)
+                                    } catch (_: Throwable) {
+                                    }
+                                    handler.post { autoLightStep() }
+                                }
                                 try {
                                     if (motionOn) analyzeMotion(img)
                                 } catch (_: Throwable) {
@@ -1170,6 +1376,9 @@ class SurveillanceForegroundService : LifecycleService() {
                 analysisForLive = analysis != null && liveOn
                 cameraReadyMs = System.currentTimeMillis()
                 if (torchOn) try { cam.cameraControl.enableTorch(true) } catch (_: Exception) {}
+                // Saved zoom (0.5 = wide lens) or the viewer's; again once the zoom range is known.
+                applyZoom(cam)
+                handler.postDelayed({ if (boundCamera === cam) applyZoom(cam) }, 1_500L)
                 if (motionOnly) updateNotification("وضع كشف الحركة نشط ($qualityStr • ${fps}fps)")
 
                 startNewChunk()
