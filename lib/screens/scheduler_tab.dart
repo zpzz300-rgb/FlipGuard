@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../theme.dart';
 import '../services/hub_bridge.dart';
 
 class SchedulerTab extends StatefulWidget {
@@ -244,9 +245,9 @@ class _SchedulerTabState extends State<SchedulerTab> {
         Container(
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
-            color: _serviceRunning ? Colors.red.withValues(alpha: 0.22) : Colors.white10,
+            color: _serviceRunning ? Fg.danger.withValues(alpha: 0.10) : Fg.tint,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: _serviceRunning ? Colors.redAccent : Colors.white24),
+            border: Border.all(color: _serviceRunning ? Fg.danger : Fg.line),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -254,7 +255,7 @@ class _SchedulerTabState extends State<SchedulerTab> {
               Row(
                 children: [
                   Icon(_serviceRunning ? Icons.fiber_manual_record : Icons.security,
-                      color: _serviceRunning ? Colors.redAccent : Colors.tealAccent, size: 18),
+                      color: _serviceRunning ? Fg.danger : Fg.accent, size: 18),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
@@ -265,20 +266,20 @@ class _SchedulerTabState extends State<SchedulerTab> {
                   Text('${_tempC.toStringAsFixed(1)}°C',
                       style: TextStyle(
                         fontSize: 11,
-                        color: _tempC >= 42 ? Colors.redAccent : Colors.tealAccent,
+                        color: _tempC >= 42 ? Fg.danger : Fg.accent,
                         fontWeight: FontWeight.bold,
                       )),
                 ],
               ),
               const SizedBox(height: 4),
-              Text(_statusText, style: const TextStyle(fontSize: 10, color: Colors.white70)),
+              Text(_statusText, style: const TextStyle(fontSize: 10, color: Fg.soft)),
               const SizedBox(height: 8),
               SizedBox(
                 width: double.infinity,
                 child: FilledButton.icon(
                   style: FilledButton.styleFrom(
-                    backgroundColor: _serviceRunning ? Colors.redAccent : Colors.tealAccent,
-                    foregroundColor: Colors.black,
+                    backgroundColor: _serviceRunning ? Fg.danger : Fg.accent,
+                    foregroundColor: Fg.onAccent,
                   ),
                   onPressed: _toggleService,
                   icon: Icon(_serviceRunning ? Icons.stop : Icons.play_arrow),
@@ -426,10 +427,10 @@ class _SchedulerTabState extends State<SchedulerTab> {
                   Container(
                     margin: const EdgeInsets.only(top: 6),
                     padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(color: Colors.amber.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(8)),
+                    decoration: BoxDecoration(color: Fg.warn.withValues(alpha: 0.10), borderRadius: BorderRadius.circular(8)),
                     child: Row(
                       children: [
-                        const Icon(Icons.warning_amber, size: 16, color: Colors.amber),
+                        const Icon(Icons.warning_amber, size: 16, color: Fg.warn),
                         const SizedBox(width: 6),
                         const Expanded(
                           child: Text('"الوقت التلقائي" مقفول في الموبايل — الوقت على الفيديو ممكن يبقى غلط. فعّله من الإعدادات.',
@@ -468,7 +469,7 @@ class _SchedulerTabState extends State<SchedulerTab> {
                       : _indicatorMode == 'notification'
                           ? 'إشعار عادي في شريط الإشعارات بس.'
                           : 'إشعار مصغّر من غير أيقونة في الشريط. أندرويد نفسه هيفضل يظهر نقطة الكاميرا الخضرا.',
-                  style: const TextStyle(fontSize: 9, color: Colors.white60),
+                  style: const TextStyle(fontSize: 9, color: Fg.soft),
                 ),
                 if (_indicatorMode == 'overlay' && !_overlayAllowed)
                   TextButton(
@@ -545,7 +546,7 @@ class _SchedulerTabState extends State<SchedulerTab> {
                         ),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.delete_outline, size: 16, color: Colors.redAccent),
+                        icon: const Icon(Icons.delete_outline, size: 16, color: Fg.danger),
                         onPressed: () async {
                           _windows.removeAt(i);
                           setState(() {});
@@ -708,7 +709,7 @@ class _SchedulerTabState extends State<SchedulerTab> {
           children: [
             Row(
               children: [
-                const Icon(Icons.cloud_upload, size: 18, color: Colors.tealAccent),
+                const Icon(Icons.cloud_upload, size: 18, color: Fg.accent),
                 const SizedBox(width: 6),
                 const Expanded(
                   child: Text('رفع التسجيلات على Google Drive', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
@@ -724,7 +725,7 @@ class _SchedulerTabState extends State<SchedulerTab> {
               const Text(
                 'التسجيلات بتترفع على حساب جوجل بتاعك (15 جيجا مجاناً أو مساحتك المدفوعة) في فولدر FlipGuard مقسم بالأيام. '
                 'التطبيق بيشوف الملفات اللي هو رفعها بس، مش باقي الدرايف.',
-                style: TextStyle(fontSize: 10, color: Colors.white70),
+                style: TextStyle(fontSize: 10, color: Fg.soft),
               ),
               const SizedBox(height: 6),
               FilledButton.icon(
@@ -735,11 +736,11 @@ class _SchedulerTabState extends State<SchedulerTab> {
             ] else ...[
               Text(
                 '$email${limitGb > 0 ? '  •  مستخدم ${usedGb.toStringAsFixed(1)} من ${limitGb.toStringAsFixed(0)} جيجا' : ''}',
-                style: const TextStyle(fontSize: 10, color: Colors.white70),
+                style: const TextStyle(fontSize: 10, color: Fg.soft),
               ),
               Text('اترفع $uploadedCount تسجيل${lastRun.isNotEmpty ? ' • آخر محاولة $lastRun' : ''}',
-                  style: const TextStyle(fontSize: 10, color: Colors.white54)),
-              if (lastResult.isNotEmpty) Text(lastResult, style: const TextStyle(fontSize: 10, color: Colors.tealAccent)),
+                  style: const TextStyle(fontSize: 10, color: Fg.soft)),
+              if (lastResult.isNotEmpty) Text(lastResult, style: const TextStyle(fontSize: 10, color: Fg.accent)),
               if (enabled) ...[
                 sw('على الواي فاي بس', 'wifiOnly', true, sub: 'عشان ما يصرفش الباقة'),
                 sw('وهو بيشحن بس', 'chargingOnly', false, sub: 'أوفر للبطارية والحرارة'),
@@ -784,7 +785,7 @@ class _SchedulerTabState extends State<SchedulerTab> {
 
   Widget _permChip(String label, bool granted, Future<void> Function() onTap) {
     return ActionChip(
-      avatar: Icon(granted ? Icons.check_circle : Icons.warning_amber, size: 14, color: granted ? Colors.tealAccent : Colors.amber),
+      avatar: Icon(granted ? Icons.check_circle : Icons.warning_amber, size: 14, color: granted ? Fg.accent : Fg.warn),
       label: Text(label, style: const TextStyle(fontSize: 10)),
       onPressed: () async {
         await onTap();

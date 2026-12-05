@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import '../theme.dart';
 import '../services/hub_bridge.dart';
 
 /// Album of the best face shot from every visit, newest first, grouped by day.
@@ -123,7 +124,7 @@ class _FacesScreenState extends State<FacesScreen> {
                 child: Text(
                   'لسه مفيش وشوش.\n\nلما حد يدخل والمراقبة شغالة، الموبايل بياخد كذا صورة ويحتفظ بأوضح لقطة لوشه هنا.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 17, color: Colors.white70),
+                  style: TextStyle(fontSize: 17, color: Fg.soft),
                 ),
               )
             : RefreshIndicator(
@@ -158,7 +159,7 @@ class _FacesScreenState extends State<FacesScreen> {
                                     child: FutureBuilder<Uint8List?>(
                                       future: _img(f['uri'] as String),
                                       builder: (_, s) => s.data == null
-                                          ? Container(color: Colors.white10)
+                                          ? Container(color: Fg.tint)
                                           : Image.memory(s.data!, fit: BoxFit.cover, gaplessPlayback: true),
                                     ),
                                   ),

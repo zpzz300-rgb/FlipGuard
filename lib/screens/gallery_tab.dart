@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import '../theme.dart';
 import '../services/hub_bridge.dart';
 import 'media_viewer_screen.dart';
 
@@ -57,13 +58,16 @@ class _GalleryTabState extends State<GalleryTab> {
   Future<void> _openInApp(Map<String, dynamic> item) async {
     final deleted = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (_) => MediaViewerScreen(
-          uri: (item['uri'] as String?) ?? '',
-          path: (item['path'] as String?) ?? '',
-          name: (item['name'] as String?) ?? 'ملف',
-          isVideo: item['isVideo'] == true,
-          width: (item['width'] as int?) ?? 0,
-          height: (item['height'] as int?) ?? 0,
+        builder: (_) => Theme(
+          data: Fg.videoTheme(),
+          child: MediaViewerScreen(
+            uri: (item['uri'] as String?) ?? '',
+            path: (item['path'] as String?) ?? '',
+            name: (item['name'] as String?) ?? 'ملف',
+            isVideo: item['isVideo'] == true,
+            width: (item['width'] as int?) ?? 0,
+            height: (item['height'] as int?) ?? 0,
+          ),
         ),
       ),
     );
@@ -114,7 +118,7 @@ class _GalleryTabState extends State<GalleryTab> {
               fit: StackFit.expand,
               children: [
                 Container(
-                  color: Colors.white10,
+                  color: Fg.tint,
                   child: FutureBuilder<Uint8List?>(
                     future: _getThumb(uri),
                     builder: (context, snap) {
@@ -124,7 +128,7 @@ class _GalleryTabState extends State<GalleryTab> {
                       }
                       return Icon(
                         isVideo ? Icons.videocam : Icons.photo,
-                        color: Colors.white38,
+                        color: Fg.faint,
                         size: 28,
                       );
                     },

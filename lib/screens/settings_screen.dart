@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import '../theme.dart';
 import '../services/hub_bridge.dart';
 import 'faces_screen.dart';
 import 'protection_screen.dart';
@@ -166,7 +167,10 @@ List<SNode> buildSettingsTree() => [
       Icons.gesture,
       (c, m) async {
         final res = await Navigator.of(c).push<String>(
-          MaterialPageRoute(builder: (_) => ZonesScreen(initial: (m.cctv['zones'] as String?) ?? '')),
+          MaterialPageRoute(
+            builder: (_) =>
+                Theme(data: Fg.videoTheme(), child: ZonesScreen(initial: (m.cctv['zones'] as String?) ?? '')),
+          ),
         );
         if (res != null) {
           m.cctv['zones'] = res;
@@ -471,7 +475,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       children: [
                         Padding(
                           padding: const EdgeInsets.only(top: 6, right: 4),
-                          child: Text(r.$1.join(' › '), style: const TextStyle(fontSize: 11, color: Colors.tealAccent)),
+                          child: Text(r.$1.join(' › '), style: const TextStyle(fontSize: 11, color: Fg.accent)),
                         ),
                         SettingTile(node: r.$2, model: model, path: r.$1),
                       ],
@@ -502,12 +506,12 @@ class _StatusStrip extends StatelessWidget {
     Widget chip(String t, bool on) => Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
-        color: on ? Colors.teal.withValues(alpha: 0.25) : Colors.white10,
+        color: on ? Fg.accentSoft : Fg.tint,
         borderRadius: BorderRadius.circular(20),
       ),
       child: Text(
         '${on ? '✓' : '✗'} $t',
-        style: TextStyle(fontSize: 11, color: on ? Colors.tealAccent : Colors.white54),
+        style: TextStyle(fontSize: 11, color: on ? Fg.accent : Fg.soft),
       ),
     );
     return Wrap(
@@ -543,7 +547,7 @@ class SettingsPage extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(node.title, style: const TextStyle(fontSize: 16)),
-              Text(['الإعدادات', ...path].join(' › '), style: const TextStyle(fontSize: 11, color: Colors.white54)),
+              Text(['الإعدادات', ...path].join(' › '), style: const TextStyle(fontSize: 11, color: Fg.soft)),
             ],
           ),
         ),
@@ -572,7 +576,7 @@ class SettingTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final n = node;
-    final subStyle = const TextStyle(fontSize: 11, color: Colors.white60);
+    final subStyle = const TextStyle(fontSize: 11, color: Fg.soft);
     switch (n.kind) {
       case SKind.group:
         final count = n.children.where((c) => c.kind != SKind.info).length;
@@ -580,8 +584,8 @@ class SettingTile extends StatelessWidget {
           margin: const EdgeInsets.only(bottom: 8),
           child: ListTile(
             leading: CircleAvatar(
-              backgroundColor: Colors.teal.withValues(alpha: 0.25),
-              child: Icon(n.icon, color: Colors.tealAccent, size: 20),
+              backgroundColor: Fg.accentSoft,
+              child: Icon(n.icon, color: Fg.accent, size: 20),
             ),
             title: Text(n.title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
             subtitle: Text(n.sub ?? '$count إعداد', style: subStyle),
@@ -644,7 +648,7 @@ class SettingTile extends StatelessWidget {
         return Card(
           margin: const EdgeInsets.only(bottom: 6),
           child: ListTile(
-            leading: Icon(n.icon, color: Colors.tealAccent),
+            leading: Icon(n.icon, color: Fg.accent),
             title: Text(n.title, style: const TextStyle(fontSize: 13)),
             subtitle: n.sub == null ? null : Text(n.sub!, style: subStyle),
             trailing: const Icon(Icons.chevron_left, size: 18),
@@ -656,13 +660,13 @@ class SettingTile extends StatelessWidget {
         return Container(
           margin: const EdgeInsets.only(bottom: 6),
           padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(12)),
+          decoration: BoxDecoration(color: Fg.tint, borderRadius: BorderRadius.circular(12)),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
-                  const Icon(Icons.info_outline, size: 16, color: Colors.white54),
+                  const Icon(Icons.info_outline, size: 16, color: Fg.soft),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(n.title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
@@ -785,7 +789,7 @@ class _TelegramSetupState extends State<_TelegramSetup> {
   @override
   Widget build(BuildContext context) {
     final ready = widget.model.telegramReady && !editing;
-    final small = const TextStyle(fontSize: 12, color: Colors.white70);
+    final small = const TextStyle(fontSize: 12, color: Fg.soft);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -796,7 +800,7 @@ class _TelegramSetupState extends State<_TelegramSetup> {
               children: [
                 Icon(
                   ready ? Icons.check_circle : Icons.telegram,
-                  color: ready ? Colors.tealAccent : Colors.lightBlueAccent,
+                  color: ready ? Fg.accent : Fg.info,
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -867,7 +871,7 @@ class _TelegramSetupState extends State<_TelegramSetup> {
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
                   msg!,
-                  style: TextStyle(fontSize: 12, color: msg!.startsWith('✓') ? Colors.tealAccent : Colors.amber),
+                  style: TextStyle(fontSize: 12, color: msg!.startsWith('✓') ? Fg.accent : Fg.warn),
                 ),
               ),
           ],
@@ -964,7 +968,7 @@ class _LiveLinkCardState extends State<_LiveLinkCard> {
             const Text(
               'أو ابعت اللينك لنفسك. بيفتح في المتصفح من غير ما تنزّل حاجة.',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: Colors.white60),
+              style: TextStyle(fontSize: 12, color: Fg.soft),
             ),
             const SizedBox(height: 10),
             Center(
@@ -984,7 +988,7 @@ class _LiveLinkCardState extends State<_LiveLinkCard> {
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: Colors.amber.withValues(alpha: 0.12),
+                  color: Fg.warn.withValues(alpha: 0.10),
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: const Text(
@@ -1073,7 +1077,7 @@ class _GeminiKeyCardState extends State<_GeminiKeyCard> {
   @override
   Widget build(BuildContext context) {
     final has = info['hasKey'] == true;
-    final small = const TextStyle(fontSize: 12, color: Colors.white70);
+    final small = const TextStyle(fontSize: 12, color: Fg.soft);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -1082,7 +1086,7 @@ class _GeminiKeyCardState extends State<_GeminiKeyCard> {
           children: [
             Row(
               children: [
-                Icon(has ? Icons.check_circle : Icons.key, color: has ? Colors.tealAccent : Colors.amber),
+                Icon(has ? Icons.check_circle : Icons.key, color: has ? Fg.accent : Fg.warn),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -1132,7 +1136,7 @@ class _GeminiKeyCardState extends State<_GeminiKeyCard> {
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
                   msg!,
-                  style: TextStyle(fontSize: 12, color: msg!.startsWith('✓') ? Colors.tealAccent : Colors.amber),
+                  style: TextStyle(fontSize: 12, color: msg!.startsWith('✓') ? Fg.accent : Fg.warn),
                 ),
               ),
           ],
@@ -1153,10 +1157,10 @@ class _ZonesSummary extends StatelessWidget {
     final n = z.split('').where((ch) => ch == '1').length;
     return Container(
       padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(12)),
+      decoration: BoxDecoration(color: Fg.tint, borderRadius: BorderRadius.circular(12)),
       child: Row(
         children: [
-          Icon(n == 0 ? Icons.crop_free : Icons.grid_on, color: n == 0 ? Colors.white54 : Colors.greenAccent),
+          Icon(n == 0 ? Icons.crop_free : Icons.grid_on, color: n == 0 ? Fg.soft : Fg.ok),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -1186,7 +1190,7 @@ class _WifiServerTile extends StatelessWidget {
         title: const Text('افتح التسجيلات من المتصفح (نفس الواي فاي)', style: TextStyle(fontSize: 13)),
         subtitle: Text(
           model.serverRunning ? (model.serverUrl ?? '') : 'أي موبايل أو كمبيوتر على نفس الشبكة يفتح اللينك ويتفرج',
-          style: const TextStyle(fontSize: 11, color: Colors.white60),
+          style: const TextStyle(fontSize: 11, color: Fg.soft),
         ),
         value: model.serverRunning,
         onChanged: (v) async {

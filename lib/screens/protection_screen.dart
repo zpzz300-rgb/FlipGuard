@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../theme.dart';
 import '../services/hub_bridge.dart';
 
 /// "حماية البطارية والجهاز": every setting that keeps the phone cool and the battery
@@ -98,7 +99,7 @@ class _ProtectionScreenState extends State<ProtectionScreen> {
           children: [
             Row(
               children: [
-                Icon(icon, size: 18, color: Colors.tealAccent),
+                Icon(icon, size: 18, color: Fg.accent),
                 const SizedBox(width: 6),
                 Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
               ],
@@ -130,9 +131,9 @@ class _ProtectionScreenState extends State<ProtectionScreen> {
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('•  ', style: TextStyle(fontSize: 11, color: Colors.tealAccent)),
+        const Text('•  ', style: TextStyle(fontSize: 11, color: Fg.accent)),
         Expanded(
-          child: Text(text, style: const TextStyle(fontSize: 11, color: Colors.white70)),
+          child: Text(text, style: const TextStyle(fontSize: 11, color: Fg.soft)),
         ),
       ],
     ),
@@ -155,9 +156,9 @@ class _ProtectionScreenState extends State<ProtectionScreen> {
                     padding: const EdgeInsets.all(10),
                     margin: const EdgeInsets.only(bottom: 8),
                     decoration: BoxDecoration(
-                      color: (hot ? Colors.red : Colors.teal).withValues(alpha: 0.18),
+                      color: (hot ? Fg.danger : Fg.accent).withValues(alpha: 0.18),
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: hot ? Colors.redAccent : Colors.tealAccent),
+                      border: Border.all(color: hot ? Fg.danger : Fg.accent),
                     ),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceAround,
@@ -165,7 +166,7 @@ class _ProtectionScreenState extends State<ProtectionScreen> {
                         Text('🔋 $_battLevel%${_charging ? ' ⚡' : ''}', style: const TextStyle(fontSize: 13)),
                         Text(
                           '🌡️ ${_tempC.toStringAsFixed(1)}°C',
-                          style: TextStyle(fontSize: 13, color: hot ? Colors.redAccent : null),
+                          style: TextStyle(fontSize: 13, color: hot ? Fg.danger : null),
                         ),
                         IconButton(icon: const Icon(Icons.refresh, size: 18), onPressed: _load),
                       ],
@@ -181,7 +182,7 @@ class _ProtectionScreenState extends State<ProtectionScreen> {
                     child: Text(
                       'تعتيم بعد دقيقتين وبعدها تطفي الشاشة، والمراقبة 720p و15 FPS، وتبريد عند 42°C، '
                       'ووقف مؤقت لو البطارية أقل من 15% ومش على الشاحن.',
-                      style: TextStyle(fontSize: 10, color: Colors.white60),
+                      style: TextStyle(fontSize: 10, color: Fg.soft),
                     ),
                   ),
                   _section('الشاشة', Icons.brightness_low, [
@@ -205,7 +206,7 @@ class _ProtectionScreenState extends State<ProtectionScreen> {
                         _save({'screenOffAfterDim': v});
                       },
                     ),
-                    const Text('أي لمسة بترجّع الشاشة.', style: TextStyle(fontSize: 9, color: Colors.white54)),
+                    const Text('أي لمسة بترجّع الشاشة.', style: TextStyle(fontSize: 9, color: Fg.soft)),
                   ]),
                   _section('الحرارة', Icons.thermostat, [
                     SwitchListTile(
@@ -230,7 +231,7 @@ class _ProtectionScreenState extends State<ProtectionScreen> {
                       ),
                       Text(
                         'ويرجع يسجل لما توصل ${(_thermalLimit - 3.5).toStringAsFixed(1)}°C.',
-                        style: const TextStyle(fontSize: 9, color: Colors.white54),
+                        style: const TextStyle(fontSize: 9, color: Fg.soft),
                       ),
                     ],
                   ]),
@@ -268,7 +269,7 @@ class _ProtectionScreenState extends State<ProtectionScreen> {
                           avatar: Icon(
                             _batteryIgnored ? Icons.check_circle : Icons.warning_amber,
                             size: 14,
-                            color: _batteryIgnored ? Colors.tealAccent : Colors.amber,
+                            color: _batteryIgnored ? Fg.accent : Fg.warn,
                           ),
                           label: const Text('ما تقفلش التطبيق في الخلفية', style: TextStyle(fontSize: 10)),
                           onPressed: () async {
@@ -281,7 +282,7 @@ class _ProtectionScreenState extends State<ProtectionScreen> {
                     ),
                     const Text(
                       'لو الموبايل على الشاحن 24 ساعة: فعّل من إعدادات البطارية "حماية البطارية" (يوقف الشحن عند 85%) — ده بيطوّل عمر البطارية جداً.',
-                      style: TextStyle(fontSize: 9, color: Colors.white54),
+                      style: TextStyle(fontSize: 9, color: Fg.soft),
                     ),
                   ]),
                   _section('التسجيل الموفّر', Icons.videocam, [
@@ -303,7 +304,7 @@ class _ProtectionScreenState extends State<ProtectionScreen> {
                         _save({'quality': _quality, 'fps': _fps});
                       },
                     ),
-                    const Text('بيتطبق من المقطع الجاي.', style: TextStyle(fontSize: 9, color: Colors.white54)),
+                    const Text('بيتطبق من المقطع الجاي.', style: TextStyle(fontSize: 9, color: Fg.soft)),
                   ]),
                   _section('نصايح للتركيب (فرق 5–8 درجات)', Icons.tips_and_updates, [
                     _tip('شيل الجراب أثناء المراقبة، وحط الموبايل على حامل مهوّى مش على قماش أو مخدة.'),

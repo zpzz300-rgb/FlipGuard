@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../theme.dart';
 import 'package:flutter/services.dart';
 import '../services/hub_bridge.dart';
 import 'cover_browser_screen.dart';
@@ -367,7 +368,7 @@ class _CameraTabState extends State<CameraTab> {
                       child: Container(
                         width: 44,
                         height: 2,
-                        color: isLevel ? Colors.tealAccent : Colors.amberAccent.withValues(alpha: 0.7),
+                        color: isLevel ? Fg.pinkOnVideo : Colors.amberAccent.withValues(alpha: 0.7),
                       ),
                     ),
                   ),
@@ -381,14 +382,14 @@ class _CameraTabState extends State<CameraTab> {
                     width: 170,
                     height: 170,
                     decoration: BoxDecoration(
-                      border: Border.all(color: Colors.tealAccent, width: 2),
+                      border: Border.all(color: Fg.pinkOnVideo, width: 2),
                       borderRadius: BorderRadius.circular(14),
                     ),
                     alignment: Alignment.bottomCenter,
                     padding: const EdgeInsets.only(bottom: 6),
                     child: const Text(
                       'وجّه الكاميرا للباركود / QR',
-                      style: TextStyle(fontSize: 10, color: Colors.tealAccent, backgroundColor: Colors.black54),
+                      style: TextStyle(fontSize: 10, color: Fg.pinkOnVideo, backgroundColor: Colors.black54),
                     ),
                   ),
                 ),
@@ -526,7 +527,7 @@ class _CameraTabState extends State<CameraTab> {
                               height: 6,
                               child: LinearProgressIndicator(
                                 value: _isMuted ? 0.0 : _audioAmp.clamp(0.08, 1.0),
-                                color: Colors.tealAccent,
+                                color: Fg.pinkOnVideo,
                                 backgroundColor: Colors.black38,
                               ),
                             ),
@@ -540,9 +541,9 @@ class _CameraTabState extends State<CameraTab> {
                         decoration: BoxDecoration(
                           color: Colors.black87,
                           borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: Colors.tealAccent.withValues(alpha: 0.6)),
+                          border: Border.all(color: Fg.pinkOnVideo.withValues(alpha: 0.6)),
                         ),
-                        child: Text(_aiStatusText!, style: const TextStyle(fontSize: 10, color: Colors.tealAccent)),
+                        child: Text(_aiStatusText!, style: const TextStyle(fontSize: 10, color: Fg.pinkOnVideo)),
                       ),
                   ],
                 ),
@@ -581,7 +582,7 @@ class _CameraTabState extends State<CameraTab> {
                     decoration: BoxDecoration(
                       color: Colors.black87,
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.tealAccent.withValues(alpha: 0.5)),
+                      border: Border.all(color: Fg.pinkOnVideo.withValues(alpha: 0.5)),
                     ),
                     child: Text(_statusBanner!, style: const TextStyle(fontSize: 12, color: Colors.white), textAlign: TextAlign.center),
                   ),
@@ -599,7 +600,7 @@ class _CameraTabState extends State<CameraTab> {
                   decoration: BoxDecoration(
                     color: const Color(0xFF131A21).withValues(alpha: 0.96),
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: Colors.tealAccent),
+                    border: Border.all(color: Fg.pinkOnVideo),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -607,11 +608,11 @@ class _CameraTabState extends State<CameraTab> {
                     children: [
                       Row(
                         children: [
-                          const Icon(Icons.qr_code_2, size: 16, color: Colors.tealAccent),
+                          const Icon(Icons.qr_code_2, size: 16, color: Fg.pinkOnVideo),
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text('تم المسح ($_scannedFormat)',
-                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.tealAccent)),
+                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Fg.pinkOnVideo)),
                           ),
                           IconButton(
                             icon: const Icon(Icons.close, size: 16),
@@ -667,7 +668,7 @@ class _CameraTabState extends State<CameraTab> {
                   decoration: BoxDecoration(
                     color: const Color(0xFF12181E).withValues(alpha: 0.96),
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: Colors.tealAccent),
+                    border: Border.all(color: Fg.pinkOnVideo),
                   ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -763,7 +764,7 @@ class _CameraTabState extends State<CameraTab> {
                   decoration: BoxDecoration(
                     color: const Color(0xFF12181E).withValues(alpha: 0.94),
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: Colors.tealAccent.withValues(alpha: 0.5)),
+                    border: Border.all(color: Fg.pinkOnVideo.withValues(alpha: 0.5)),
                   ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -849,7 +850,7 @@ class _CameraTabState extends State<CameraTab> {
                         const SizedBox(width: 4),
                         Text(
                           '${_currentZoom.toStringAsFixed(1)}x',
-                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.tealAccent),
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Fg.pinkOnVideo),
                         ),
                       ],
                     ),
@@ -1016,11 +1017,11 @@ class _CameraTabState extends State<CameraTab> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
         decoration: BoxDecoration(
-          color: active ? Colors.tealAccent.withValues(alpha: 0.25) : Colors.white10,
+          color: active ? Fg.pinkOnVideo.withValues(alpha: 0.25) : Colors.white10,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: active ? Colors.tealAccent : Colors.white24),
+          border: Border.all(color: active ? Fg.pinkOnVideo : Colors.white24),
         ),
-        child: Text('${z.toInt()}x', style: TextStyle(fontSize: 10, color: active ? Colors.tealAccent : Colors.white70)),
+        child: Text('${z.toInt()}x', style: TextStyle(fontSize: 10, color: active ? Fg.pinkOnVideo : Colors.white70)),
       ),
     );
   }
@@ -1033,13 +1034,13 @@ class _CameraTabState extends State<CameraTab> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
         decoration: BoxDecoration(
-          color: selected ? Colors.tealAccent.withValues(alpha: 0.25) : Colors.white10,
+          color: selected ? Fg.pinkOnVideo.withValues(alpha: 0.25) : Colors.white10,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: selected ? Colors.tealAccent : Colors.white24),
+          border: Border.all(color: selected ? Fg.pinkOnVideo : Colors.white24),
         ),
         child: Text(
           label,
-          style: TextStyle(fontSize: 10, color: selected ? Colors.tealAccent : Colors.white70, fontWeight: selected ? FontWeight.bold : FontWeight.normal),
+          style: TextStyle(fontSize: 10, color: selected ? Fg.pinkOnVideo : Colors.white70, fontWeight: selected ? FontWeight.bold : FontWeight.normal),
         ),
       ),
     );
@@ -1052,9 +1053,9 @@ class _CameraTabState extends State<CameraTab> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
-          color: active ? Colors.teal.withValues(alpha: 0.78) : Colors.black.withValues(alpha: 0.65),
+          color: active ? Fg.accent.withValues(alpha: 0.78) : Colors.black.withValues(alpha: 0.65),
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: active ? Colors.tealAccent : Colors.white24),
+          border: Border.all(color: active ? Fg.pinkOnVideo : Colors.white24),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,

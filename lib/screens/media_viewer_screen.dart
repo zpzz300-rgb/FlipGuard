@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../theme.dart';
 import 'package:flutter/services.dart';
 import '../services/hub_bridge.dart';
 
@@ -172,7 +173,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                         ),
                         if (widget.isVideo) ...[
                           IconButton(
-                            icon: const Icon(Icons.camera_alt_outlined, size: 18, color: Colors.tealAccent),
+                            icon: const Icon(Icons.camera_alt_outlined, size: 18, color: Fg.pinkOnVideo),
                             padding: EdgeInsets.zero,
                             constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
                             tooltip: 'لقطة صورة',
@@ -339,7 +340,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                       decoration: BoxDecoration(
                         color: Colors.black87,
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: Colors.tealAccent),
+                        border: Border.all(color: Fg.pinkOnVideo),
                       ),
                       child: Text(_toastMsg!, style: const TextStyle(fontSize: 11, color: Colors.white)),
                     ),

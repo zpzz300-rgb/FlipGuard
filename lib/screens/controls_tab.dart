@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../theme.dart';
 import '../services/hub_bridge.dart';
 import 'cover_browser_screen.dart';
 
@@ -210,14 +211,14 @@ class _ControlsTabState extends State<ControlsTab> {
               margin: const EdgeInsets.only(bottom: 8),
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: Colors.red.withValues(alpha: 0.18),
+                color: Fg.danger.withValues(alpha: 0.10),
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Colors.redAccent),
+                border: Border.all(color: Fg.danger),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('مهام شغالة بالخلفية الآن:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.amberAccent)),
+                  const Text('مهام شغالة بالخلفية الآن:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Fg.warn)),
                   const SizedBox(height: 4),
                   Wrap(
                     spacing: 6,
@@ -225,7 +226,7 @@ class _ControlsTabState extends State<ControlsTab> {
                     children: [
                       if (_activeTasks['cameraRecording'] == true)
                         ActionChip(
-                          avatar: const Icon(Icons.videocam_off, size: 14, color: Colors.redAccent),
+                          avatar: const Icon(Icons.videocam_off, size: 14, color: Fg.danger),
                           label: const Text('إيقاف تصوير الفيديو', style: TextStyle(fontSize: 10)),
                           onPressed: () async {
                             await _bridge.stopRecording();
@@ -234,7 +235,7 @@ class _ControlsTabState extends State<ControlsTab> {
                         ),
                       if (_activeTasks['cctvRunning'] == true)
                         ActionChip(
-                          avatar: const Icon(Icons.security, size: 14, color: Colors.redAccent),
+                          avatar: const Icon(Icons.security, size: 14, color: Fg.danger),
                           label: const Text('إيقاف المراقبة', style: TextStyle(fontSize: 10)),
                           onPressed: () async {
                             await _bridge.stopCctvService();
@@ -243,7 +244,7 @@ class _ControlsTabState extends State<ControlsTab> {
                         ),
                       if (_activeTasks['voiceRecording'] == true)
                         ActionChip(
-                          avatar: const Icon(Icons.mic_off, size: 14, color: Colors.redAccent),
+                          avatar: const Icon(Icons.mic_off, size: 14, color: Fg.danger),
                           label: const Text('إيقاف الصوت', style: TextStyle(fontSize: 10)),
                           onPressed: () async {
                             await _bridge.stopVoice();
@@ -252,7 +253,7 @@ class _ControlsTabState extends State<ControlsTab> {
                         ),
                       if (_activeTasks['fileServer'] == true)
                         ActionChip(
-                          avatar: const Icon(Icons.wifi_off, size: 14, color: Colors.redAccent),
+                          avatar: const Icon(Icons.wifi_off, size: 14, color: Fg.danger),
                           label: const Text('إيقاف السيرفر', style: TextStyle(fontSize: 10)),
                           onPressed: () async {
                             await _bridge.toggleFileServer(false);
@@ -271,9 +272,9 @@ class _ControlsTabState extends State<ControlsTab> {
               margin: const EdgeInsets.only(bottom: 8),
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: callState == 'RINGING' ? Colors.green.withValues(alpha: 0.28) : Colors.teal.withValues(alpha: 0.25),
+                color: callState == 'RINGING' ? Fg.ok.withValues(alpha: 0.10) : Fg.accentSoft,
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Colors.tealAccent),
+                border: Border.all(color: Fg.accent),
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceAround,
@@ -282,7 +283,7 @@ class _ControlsTabState extends State<ControlsTab> {
                       style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
                   if (callState == 'RINGING')
                     IconButton.filled(
-                      style: IconButton.styleFrom(backgroundColor: Colors.green),
+                      style: IconButton.styleFrom(backgroundColor: Fg.ok),
                       onPressed: () => _bridge.acceptCall(),
                       icon: const Icon(Icons.call, size: 18),
                     ),
@@ -294,7 +295,7 @@ class _ControlsTabState extends State<ControlsTab> {
                     icon: Icon(speakerOn ? Icons.volume_up : Icons.hearing, size: 18),
                   ),
                   IconButton.filled(
-                    style: IconButton.styleFrom(backgroundColor: Colors.redAccent),
+                    style: IconButton.styleFrom(backgroundColor: Fg.danger),
                     onPressed: () => _bridge.endCall(),
                     icon: const Icon(Icons.call_end, size: 18),
                   ),
@@ -309,7 +310,7 @@ class _ControlsTabState extends State<ControlsTab> {
                 avatar: Icon(
                   charging ? Icons.battery_charging_full : Icons.battery_std,
                   size: 16,
-                  color: battery < 20 ? Colors.redAccent : Colors.tealAccent,
+                  color: battery < 20 ? Fg.danger : Fg.accent,
                 ),
                 label: Text(
                   '$battery% • ${tempC.toStringAsFixed(0)}°C${voltMv > 0 ? " • ${(voltMv / 1000).toStringAsFixed(1)}V" : ""}',
@@ -329,9 +330,9 @@ class _ControlsTabState extends State<ControlsTab> {
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                     decoration: BoxDecoration(
-                      color: shizukuGranted ? Colors.teal.withValues(alpha: 0.25) : Colors.orange.withValues(alpha: 0.2),
+                      color: shizukuGranted ? Fg.accentSoft : Fg.warn.withValues(alpha: 0.10),
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: shizukuGranted ? Colors.tealAccent : Colors.orangeAccent),
+                      border: Border.all(color: shizukuGranted ? Fg.accent : Fg.warn),
                     ),
                     child: Text(
                       shizukuGranted
@@ -349,7 +350,7 @@ class _ControlsTabState extends State<ControlsTab> {
           if (_message != null)
             Padding(
               padding: const EdgeInsets.only(top: 6),
-              child: Text(_message!, style: const TextStyle(fontSize: 11, color: Colors.amberAccent), textAlign: TextAlign.center),
+              child: Text(_message!, style: const TextStyle(fontSize: 11, color: Fg.warn), textAlign: TextAlign.center),
             ),
 
           const SizedBox(height: 8),
@@ -464,7 +465,7 @@ class _ControlsTabState extends State<ControlsTab> {
                     ],
                   ),
                   if (sims.isEmpty)
-                    const Text('اضغط "إدارة الشرائح" أو اسمح بصلاحية الهاتف لعرض الشرائح', style: TextStyle(fontSize: 10, color: Colors.white60))
+                    const Text('اضغط "إدارة الشرائح" أو اسمح بصلاحية الهاتف لعرض الشرائح', style: TextStyle(fontSize: 10, color: Fg.soft))
                   else
                     for (final sim in sims)
                       Padding(
@@ -571,14 +572,14 @@ class _ControlsTabState extends State<ControlsTab> {
                       ListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.history, size: 16, color: Colors.amberAccent),
+                        leading: const Icon(Icons.history, size: 16, color: Fg.warn),
                         title: Text(
                           (c['name'] as String).isNotEmpty ? c['name'] as String : c['number'] as String,
                           style: const TextStyle(fontSize: 11),
                         ),
-                        subtitle: Text(c['number'] as String, style: const TextStyle(fontSize: 9, color: Colors.white54)),
+                        subtitle: Text(c['number'] as String, style: const TextStyle(fontSize: 9, color: Fg.soft)),
                         trailing: IconButton(
-                          icon: const Icon(Icons.call, size: 16, color: Colors.tealAccent),
+                          icon: const Icon(Icons.call, size: 16, color: Fg.accent),
                           onPressed: () => _bridge.dialNumber(c['number'] as String, slot: 0),
                         ),
                       ),
@@ -586,11 +587,11 @@ class _ControlsTabState extends State<ControlsTab> {
                       ListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.person, size: 16, color: Colors.tealAccent),
+                        leading: const Icon(Icons.person, size: 16, color: Fg.accent),
                         title: Text(c['name'] ?? '', style: const TextStyle(fontSize: 11)),
-                        subtitle: Text(c['number'] ?? '', style: const TextStyle(fontSize: 9, color: Colors.white54)),
+                        subtitle: Text(c['number'] ?? '', style: const TextStyle(fontSize: 9, color: Fg.soft)),
                         trailing: IconButton(
-                          icon: const Icon(Icons.call, size: 16, color: Colors.tealAccent),
+                          icon: const Icon(Icons.call, size: 16, color: Fg.accent),
                           onPressed: () => _bridge.dialNumber(c['number'] ?? '', slot: 0),
                         ),
                       ),
@@ -619,7 +620,7 @@ class _ControlsTabState extends State<ControlsTab> {
                 },
               ),
               ActionChip(
-                avatar: const Icon(Icons.cleaning_services_outlined, size: 15, color: Colors.tealAccent),
+                avatar: const Icon(Icons.cleaning_services_outlined, size: 15, color: Fg.accent),
                 label: const Text('تنظيف الكاش والمساحة', style: TextStyle(fontSize: 11)),
                 onPressed: () async {
                   final freed = await _bridge.clearAppCache();
@@ -629,7 +630,7 @@ class _ControlsTabState extends State<ControlsTab> {
                 },
               ),
               ActionChip(
-                avatar: const Icon(Icons.cleaning_services, size: 15, color: Colors.redAccent),
+                avatar: const Icon(Icons.cleaning_services, size: 15, color: Fg.danger),
                 label: Text(_showRunningApps ? 'إخفاء الشغالة' : 'البرامج الشغالة (قفل إجباري)', style: const TextStyle(fontSize: 11)),
                 onPressed: _toggleRunningApps,
               ),
@@ -661,18 +662,18 @@ class _ControlsTabState extends State<ControlsTab> {
                     padding: EdgeInsets.all(8),
                     child: Text(
                       'البرامج الشغالة / المثبتة — اضغط "قفل إجباري" لإغلاقها فوراً (بقوة كاملة مع Shizuku)',
-                      style: TextStyle(fontSize: 10, color: Colors.amberAccent),
+                      style: TextStyle(fontSize: 10, color: Fg.warn),
                     ),
                   ),
                   for (final app in _runningApps)
                     ListTile(
                       dense: true,
-                      leading: const Icon(Icons.memory, size: 18, color: Colors.redAccent),
+                      leading: const Icon(Icons.memory, size: 18, color: Fg.danger),
                       title: Text(app['label'] ?? '', style: const TextStyle(fontSize: 11)),
-                      subtitle: Text(app['package'] ?? '', style: const TextStyle(fontSize: 9, color: Colors.white54)),
+                      subtitle: Text(app['package'] ?? '', style: const TextStyle(fontSize: 9, color: Fg.soft)),
                       trailing: FilledButton.tonal(
                         style: FilledButton.styleFrom(
-                          backgroundColor: Colors.red.withValues(alpha: 0.25),
+                          backgroundColor: Fg.danger.withValues(alpha: 0.10),
                           visualDensity: VisualDensity.compact,
                         ),
                         onPressed: () async {
@@ -682,7 +683,7 @@ class _ControlsTabState extends State<ControlsTab> {
                             setState(() => _runningApps.remove(app));
                           }
                         },
-                        child: const Text('قفل إجباري', style: TextStyle(fontSize: 9, color: Colors.redAccent)),
+                        child: const Text('قفل إجباري', style: TextStyle(fontSize: 9, color: Fg.danger)),
                       ),
                     ),
                 ],
@@ -700,15 +701,15 @@ class _ControlsTabState extends State<ControlsTab> {
                     padding: EdgeInsets.all(8),
                     child: Text(
                       'ملاحظة: التطبيقات الخارجية (زي واتساب) لازم تكون مضافة في Good Lock ← MultiStar ← Launcher Widget عشان ما يطلبش فتح الشاشة الداخلية.',
-                      style: TextStyle(fontSize: 10, color: Colors.amberAccent),
+                      style: TextStyle(fontSize: 10, color: Fg.warn),
                     ),
                   ),
                   for (final app in _apps)
                     ListTile(
                       dense: true,
-                      leading: const Icon(Icons.android, size: 18, color: Colors.tealAccent),
+                      leading: const Icon(Icons.android, size: 18, color: Fg.accent),
                       title: Text(app['label'] ?? '', style: const TextStyle(fontSize: 11)),
-                      subtitle: Text(app['package'] ?? '', style: const TextStyle(fontSize: 9, color: Colors.white54)),
+                      subtitle: Text(app['package'] ?? '', style: const TextStyle(fontSize: 9, color: Fg.soft)),
                       onTap: () => _bridge.launchApp(app['package'] ?? ''),
                     ),
                 ],
@@ -726,21 +727,21 @@ class _ControlsTabState extends State<ControlsTab> {
       borderRadius: BorderRadius.circular(12),
       child: Container(
         decoration: BoxDecoration(
-          color: active ? Colors.tealAccent.withValues(alpha: 0.22) : Colors.white10,
+          color: active ? Fg.accentSoft : Fg.card,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: active ? Colors.tealAccent : Colors.white24),
+          border: Border.all(color: active ? Fg.accent : Fg.line),
         ),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 19, color: active ? Colors.tealAccent : Colors.white70),
+            Icon(icon, size: 19, color: active ? Fg.accent : Fg.soft),
             const SizedBox(height: 3),
             Text(
               label,
               style: TextStyle(
                 fontSize: 9,
                 fontWeight: active ? FontWeight.bold : FontWeight.normal,
-                color: active ? Colors.white : Colors.white70,
+                color: active ? Fg.accent : Fg.soft,
               ),
               overflow: TextOverflow.ellipsis,
             ),

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../theme.dart';
 import '../services/hub_bridge.dart';
 
 class VoiceTab extends StatefulWidget {
@@ -77,10 +78,10 @@ class _VoiceTabState extends State<VoiceTab> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
-              color: Colors.white10,
+              color: Fg.tint,
               borderRadius: BorderRadius.circular(16),
               border: Border.all(
-                color: _isRecording ? Colors.redAccent : Colors.white24,
+                color: _isRecording ? Fg.danger : Fg.line,
               ),
             ),
             child: Row(
@@ -91,12 +92,12 @@ class _VoiceTabState extends State<VoiceTab> {
                     width: 48,
                     height: 48,
                     decoration: BoxDecoration(
-                      color: _isRecording ? Colors.redAccent : Colors.tealAccent,
+                      color: _isRecording ? Fg.danger : Fg.accent,
                       shape: BoxShape.circle,
                     ),
                     child: Icon(
                       _isRecording ? Icons.stop : Icons.mic,
-                      color: Colors.black,
+                      color: Fg.onAccent,
                       size: 26,
                     ),
                   ),
@@ -115,8 +116,8 @@ class _VoiceTabState extends State<VoiceTab> {
                         value: _isRecording ? _amplitude.clamp(0.05, 1.0) : 0.0,
                         minHeight: 6,
                         borderRadius: BorderRadius.circular(4),
-                        color: Colors.redAccent,
-                        backgroundColor: Colors.white12,
+                        color: Fg.danger,
+                        backgroundColor: Fg.line,
                       ),
                     ],
                   ),
@@ -130,7 +131,7 @@ class _VoiceTabState extends State<VoiceTab> {
                 ? const Center(
                     child: Text(
                       'لا توجد تسجيلات بعد (تُحفظ في Music/Recordings)',
-                      style: TextStyle(fontSize: 11, color: Colors.white60),
+                      style: TextStyle(fontSize: 11, color: Fg.soft),
                       textAlign: TextAlign.center,
                     ),
                   )
@@ -148,7 +149,7 @@ class _VoiceTabState extends State<VoiceTab> {
                         leading: IconButton(
                           icon: Icon(
                             isPlaying ? Icons.stop_circle : Icons.play_circle,
-                            color: Colors.tealAccent,
+                            color: Fg.accent,
                           ),
                           onPressed: () async {
                             final started = await _bridge.playOrStopVoice(uri);
@@ -156,7 +157,7 @@ class _VoiceTabState extends State<VoiceTab> {
                           },
                         ),
                         title: Text(name, style: const TextStyle(fontSize: 11), overflow: TextOverflow.ellipsis),
-                        trailing: Text(_fmt(durSec), style: const TextStyle(fontSize: 11, color: Colors.white60)),
+                        trailing: Text(_fmt(durSec), style: const TextStyle(fontSize: 11, color: Fg.soft)),
                       );
                     },
                   ),

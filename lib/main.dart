@@ -1,6 +1,7 @@
 import 'dart:async';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'theme.dart';
 import 'screens/camera_tab.dart';
 import 'screens/controls_tab.dart';
 import 'screens/gallery_tab.dart';
@@ -11,6 +12,15 @@ import 'services/hub_bridge.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // Light pink look: dark status/nav bar icons.
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.dark,
+      systemNavigationBarColor: Fg.card,
+      systemNavigationBarIconBrightness: Brightness.dark,
+    ),
+  );
   runApp(const FlipCoverHubApp());
 }
 
@@ -22,10 +32,7 @@ class FlipCoverHubApp extends StatelessWidget {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'FlipGuard',
-      theme: ThemeData.dark(useMaterial3: true).copyWith(
-        scaffoldBackgroundColor: Colors.black,
-        colorScheme: const ColorScheme.dark(primary: Colors.tealAccent, secondary: Colors.teal),
-      ),
+      theme: Fg.theme(),
       home: const Directionality(textDirection: TextDirection.rtl, child: CoverHomeScreen()),
     );
   }
@@ -266,7 +273,7 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.security, size: 40, color: Colors.tealAccent),
+                const Icon(Icons.security, size: 40, color: Fg.accent),
                 const SizedBox(height: 10),
                 const Text(
                   'نحتاج أذونات الكاميرا والمايك والهاتف لتشغيل FlipGuard',
@@ -299,9 +306,12 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                       child: IndexedStack(
                         index: _tabIndex,
                         children: [
-                          CameraTab(
-                            onOpenGallery: () => setState(() => _tabIndex = 4),
-                            onLockChanged: (locked) => setState(() => _touchLocked = locked),
+                          Theme(
+                            data: Fg.videoTheme(),
+                            child: CameraTab(
+                              onOpenGallery: () => setState(() => _tabIndex = 4),
+                              onLockChanged: (locked) => setState(() => _touchLocked = locked),
+                            ),
                           ),
                           const ControlsTab(),
                           const VoiceTab(),
@@ -316,8 +326,11 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                     ),
                     if (!_touchLocked)
                       Container(
-                        height: 44,
-                        color: const Color(0xFF101316),
+                        height: 48,
+                        decoration: const BoxDecoration(
+                          color: Fg.card,
+                          border: Border(top: BorderSide(color: Fg.line)),
+                        ),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceAround,
                           children: [
@@ -330,7 +343,7 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                               onTap: _openSettings,
                               child: const Padding(
                                 padding: EdgeInsets.symmetric(horizontal: 4),
-                                child: Icon(Icons.settings, size: 18, color: Colors.white60),
+                                child: Icon(Icons.settings, size: 18, color: Fg.soft),
                               ),
                             ),
                             InkWell(
@@ -346,7 +359,7 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                                     Icon(
                                       Icons.system_update,
                                       size: 18,
-                                      color: _updateAvailable ? Colors.amberAccent : Colors.white60,
+                                      color: _updateAvailable ? Fg.warn : Fg.soft,
                                     ),
                                     // Red dot = a newer version is on GitHub (found here or by the background job).
                                     if (_updateAvailable)
@@ -357,9 +370,9 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                                           width: 9,
                                           height: 9,
                                           decoration: BoxDecoration(
-                                            color: Colors.red,
+                                            color: Fg.danger,
                                             shape: BoxShape.circle,
-                                            border: Border.all(color: const Color(0xFF101316), width: 1.5),
+                                            border: Border.all(color: Fg.card, width: 1.5),
                                           ),
                                         ),
                                       ),
@@ -381,7 +394,7 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                 child: GestureDetector(
                   onTap: _downloadingUpdate ? null : () => setState(() => _showUpdateDialog = false),
                   child: Container(
-                    color: Colors.black87,
+                    color: Colors.black54,
                     alignment: Alignment.center,
                     padding: const EdgeInsets.all(14),
                     child: GestureDetector(
@@ -391,9 +404,9 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                         child: Container(
                           padding: const EdgeInsets.fromLTRB(18, 20, 18, 14),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF141B22),
+                            color: Fg.card,
                             borderRadius: BorderRadius.circular(22),
-                            border: Border.all(color: Colors.white12),
+                            border: Border.all(color: Fg.line),
                           ),
                           child: SingleChildScrollView(child: _buildUpdateCard()),
                         ),
@@ -409,7 +422,7 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                 child: GestureDetector(
                   onTap: () => setState(() => _showShareDialog = false),
                   child: Container(
-                    color: Colors.black87,
+                    color: Colors.black54,
                     alignment: Alignment.center,
                     padding: const EdgeInsets.all(16),
                     child: GestureDetector(
@@ -417,9 +430,9 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                       child: Container(
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF141B22),
+                          color: Fg.card,
                           borderRadius: BorderRadius.circular(18),
-                          border: Border.all(color: Colors.tealAccent),
+                          border: Border.all(color: Fg.accent),
                         ),
                         child: SingleChildScrollView(
                           child: Column(
@@ -442,14 +455,14 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                               const SizedBox(height: 8),
                               const SelectableText(
                                 _downloadLink,
-                                style: TextStyle(fontSize: 9, color: Colors.tealAccent),
+                                style: TextStyle(fontSize: 9, color: Fg.accent),
                                 textAlign: TextAlign.center,
                                 textDirection: TextDirection.ltr,
                               ),
                               const SizedBox(height: 4),
                               Text(
                                 'الرابط بينزّل دايماً آخر نسخة (حالياً v${_latestVersion ?? _currentVersion})',
-                                style: const TextStyle(fontSize: 10, color: Colors.white54),
+                                style: const TextStyle(fontSize: 10, color: Fg.soft),
                               ),
                               const SizedBox(height: 8),
                               Wrap(
@@ -514,13 +527,13 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
     return 0;
   }
 
-  Widget _versionRow(String label, String value, {Color color = Colors.white}) {
+  Widget _versionRow(String label, String value, {Color color = Fg.text}) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
           Expanded(
-            child: Text(label, style: const TextStyle(fontSize: 14, color: Colors.white70)),
+            child: Text(label, style: const TextStyle(fontSize: 14, color: Fg.soft)),
           ),
           Text(
             value,
@@ -535,7 +548,7 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
   Widget _buildUpdateCard() {
     final latest = _latestVersion;
     final ahead = latest != null && _compareVersions(_currentVersion, latest) > 0;
-    final Color accent = _updateAvailable ? Colors.amberAccent : Colors.greenAccent;
+    final Color accent = _updateAvailable ? Fg.warn : Fg.ok;
     final String title = _downloadingUpdate
         ? 'بيحمّل التحديث...'
         : _checkingUpdate
@@ -564,8 +577,8 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                   child: CircularProgressIndicator(
                     value: _downloadingUpdate ? (_downloadProgress / 100.0) : (_checkingUpdate ? null : 1.0),
                     strokeWidth: 5,
-                    color: _downloadingUpdate || _checkingUpdate ? Colors.tealAccent : accent,
-                    backgroundColor: Colors.white12,
+                    color: _downloadingUpdate || _checkingUpdate ? Fg.accent : accent,
+                    backgroundColor: Fg.line,
                   ),
                 ),
                 if (_downloadingUpdate)
@@ -574,7 +587,7 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                   Icon(
                     _updateAvailable ? Icons.system_update : Icons.check_rounded,
                     size: 36,
-                    color: _checkingUpdate ? Colors.white38 : accent,
+                    color: _checkingUpdate ? Fg.faint : accent,
                   ),
               ],
             ),
@@ -584,20 +597,20 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
         Text(
           title,
           textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.white),
+          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Fg.text),
         ),
         const SizedBox(height: 14),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.06),
+            color: Fg.tint,
             borderRadius: BorderRadius.circular(12),
           ),
           child: Column(
             children: [
-              _versionRow('النسخة اللي عندك', 'v$_currentVersion', color: Colors.tealAccent),
+              _versionRow('النسخة اللي عندك', 'v$_currentVersion', color: Fg.accent),
               if (latest != null)
-                _versionRow('آخر نسخة منشورة', 'v$latest', color: _updateAvailable ? Colors.amberAccent : Colors.white),
+                _versionRow('آخر نسخة منشورة', 'v$latest', color: _updateAvailable ? Fg.warn : Fg.text),
             ],
           ),
         ),
@@ -606,33 +619,33 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
           const Text(
             'عندك نسخة تجريبية أحدث من المنشورة، فمفيش تحديث ليك دلوقتي.',
             textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 13, color: Colors.white60),
+            style: TextStyle(fontSize: 13, color: Fg.soft),
           ),
         ],
         const SizedBox(height: 10),
         Text(
           message,
           textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 15, color: Colors.white),
+          style: const TextStyle(fontSize: 15, color: Fg.text),
         ),
         if (_updateAvailable && _releaseNotes.trim().isNotEmpty)
           Container(
             margin: const EdgeInsets.only(top: 10),
             constraints: const BoxConstraints(maxHeight: 140),
             padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(10)),
+            decoration: BoxDecoration(color: Fg.tint, borderRadius: BorderRadius.circular(10)),
             child: SingleChildScrollView(
-              child: Text(_releaseNotes, style: const TextStyle(fontSize: 13, color: Colors.white70)),
+              child: Text(_releaseNotes, style: const TextStyle(fontSize: 13, color: Fg.soft)),
             ),
           ),
         const SizedBox(height: 8),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          activeThumbColor: Colors.tealAccent,
+          activeThumbColor: Fg.accent,
           title: const Text('تحديث تلقائي في الخلفية', style: TextStyle(fontSize: 15)),
           subtitle: const Text(
             'على الواي فاي بس، ومش بيحدّث وانت بتسجل',
-            style: TextStyle(fontSize: 12, color: Colors.white54),
+            style: TextStyle(fontSize: 12, color: Fg.soft),
           ),
           value: _autoUpdate,
           onChanged: (v) {
@@ -691,19 +704,25 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
           _bridge.bindUiCamera();
         }
       },
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+      borderRadius: BorderRadius.circular(14),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected ? Fg.accentSoft : Colors.transparent,
+          borderRadius: BorderRadius.circular(14),
+        ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 16, color: selected ? Colors.tealAccent : Colors.white60),
+            Icon(icon, size: 16, color: selected ? Fg.accent : Fg.soft),
             const SizedBox(width: 3),
             Text(
               label,
               style: TextStyle(
                 fontSize: 10,
                 fontWeight: selected ? FontWeight.bold : FontWeight.normal,
-                color: selected ? Colors.tealAccent : Colors.white60,
+                color: selected ? Fg.accent : Fg.soft,
               ),
             ),
           ],

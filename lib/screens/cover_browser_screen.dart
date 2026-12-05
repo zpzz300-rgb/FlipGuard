@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../theme.dart';
 import 'package:flutter/services.dart';
 
 class CoverBrowserScreen extends StatefulWidget {
@@ -41,13 +42,13 @@ class _CoverBrowserScreenState extends State<CoverBrowserScreen> {
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
-        backgroundColor: Colors.black,
+        backgroundColor: Fg.bg,
         body: SafeArea(
           child: Column(
             children: [
               Container(
                 height: 40,
-                color: const Color(0xFF101316),
+                color: Fg.card,
                 padding: const EdgeInsets.symmetric(horizontal: 4),
                 child: Row(
                   children: [
@@ -66,7 +67,7 @@ class _CoverBrowserScreenState extends State<CoverBrowserScreen> {
                     Expanded(
                       child: Text(
                         _currentUrl,
-                        style: const TextStyle(fontSize: 10, color: Colors.white70),
+                        style: const TextStyle(fontSize: 10, color: Fg.soft),
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
