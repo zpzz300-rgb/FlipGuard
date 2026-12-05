@@ -267,8 +267,13 @@ List<SNode> buildSettingsTree() => [
       (0, 'مقفول'),
     ]),
     SNode.toggle('بعد التعتيم اطفي الشاشة خالص', 'screenOffAfterDim', true, sub: 'التسجيل بيكمّل في الخلفية'),
-    SNode.toggle('تبريد تلقائي', 'thermalGuard', true, sub: 'وقفة قصيرة لما يسخن وبيرجع لوحده'),
-    SNode.choice('درجة التبريد', 'thermalLimit', 43, [
+    SNode.toggle(
+      'تبريد تلقائي',
+      'thermalGuard',
+      true,
+      sub: 'لما يسخن يكمّل تسجيل بجودة أقل بدل ما يقف. لو سخن جامد (45°C) بس ياخد وقفة قصيرة',
+    ),
+    SNode.choice('يقلل الجودة لما الحرارة توصل', 'thermalLimit', 43, [
       (40, '40°C'),
       (42, '42°C'),
       (43, '43°C'),

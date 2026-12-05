@@ -193,6 +193,10 @@ class SurveillanceForegroundService : LifecycleService() {
     private var activeRecording: Recording? = null
     private var isStopping = false
     private var isCoolingPause = false
+
+    /** Hot but not too hot: keep recording at 480p / 15 fps instead of pausing. */
+    private var thermalLow = false
+    private var rebindOnResume = false
     private var isLowBatteryPause = false
     private var pausedByPhoneCall = false
     private var lastMotionMs = 0L
@@ -686,6 +690,7 @@ class SurveillanceForegroundService : LifecycleService() {
         val state = when {
             isRemotePause -> "⏸️ متوقف مؤقتاً من تليجرام"
             isCoolingPause -> "🌡️ وقفة تبريد"
+            thermalLow && activeRecording != null -> "🔴 بيسجل بجودة أقل عشان سخن (مقطع #$chunksRecorded)"
             isLowBatteryPause -> "🔋 وقفة بطارية ضعيفة"
             activeRecording != null -> "🔴 بيسجل (مقطع #$chunksRecorded)"
             else -> "👀 مستني حركة"
@@ -888,13 +893,25 @@ class SurveillanceForegroundService : LifecycleService() {
         handler.postDelayed({ CameraEngine.bindUseCases() }, 400L)
     }
 
+    /** The user's own settings are already 480p / 15 fps: going "low" changes nothing. */
+    private fun usingLowestQuality(): Boolean {
+        val cfg = CctvPrefs.getConfig(this)
+        return cfg["quality"] == "SD" && (cfg["fps"] as? Int ?: 15) <= 15
+    }
+
+    /** Quality and fps actually used now: the user's choice, or 480p / 15 while hot. */
+    private fun effectiveQuality(): Pair<String, Int> {
+        val cfg = CctvPrefs.getConfig(this)
+        if (thermalLow) return "SD" to 15
+        return (cfg["quality"] as? String ?: "HD") to (cfg["fps"] as? Int ?: 15).coerceIn(15, 30)
+    }
+
     @OptIn(ExperimentalCamera2Interop::class)
     private fun startHeadlessCamera() {
         if (isStopping) return
         val cfg = CctvPrefs.getConfig(this)
         val lensKey = cfg["lensKey"] as? String ?: "back_main"
-        val qualityStr = cfg["quality"] as? String ?: "HD"
-        val fps = (cfg["fps"] as? Int ?: 15).coerceIn(15, 30)
+        val (qualityStr, fps) = effectiveQuality()
         val motionOnly = cfg["motionOnly"] as? Boolean ?: false
 
         val providerFuture = ProcessCameraProvider.getInstance(this)
@@ -1074,8 +1091,7 @@ class SurveillanceForegroundService : LifecycleService() {
         val maxGb = cfg["maxGb"] as? Double ?: 350.0
         val minFreeGb = cfg["minFreeGb"] as? Double ?: 20.0
         val chunkMin = (cfg["chunkMinutes"] as? Int ?: 30).coerceIn(1, 60)
-        val qualityStr = cfg["quality"] as? String ?: "HD"
-        val fps = cfg["fps"] as? Int ?: 15
+        val (qualityStr, fps) = effectiveQuality()
 
         // Loop Recording cleanup before every chunk
         LoopStorageManager.enforceQuota(this, maxGb, minFreeGb)
@@ -1109,7 +1125,10 @@ class SurveillanceForegroundService : LifecycleService() {
                             chunksRecorded++
                             recoveryAttempts = 0
                             RecordingIndicator.setActive(this, "cctv", true)
-                            updateNotification("يسجل في الخلفية ($qualityStr • ${fps}fps) | مقطع #$chunksRecorded | ${"%.1f".format(currentTempC)}°C")
+                            updateNotification(
+                                (if (thermalLow) "🌡️ سخن: بيسجل بجودة أقل" else "يسجل في الخلفية") +
+                                    " ($qualityStr • ${fps}fps) | مقطع #$chunksRecorded | ${"%.1f".format(currentTempC)}°C"
+                            )
                             handler.removeCallbacks(chunkRollRunnable)
                             handler.postDelayed(chunkRollRunnable, TimeUnit.MINUTES.toMillis(chunkMin.toLong()))
                         }
@@ -1242,22 +1261,55 @@ class SurveillanceForegroundService : LifecycleService() {
         }
 
         if (thermalGuard) {
+            // Two steps, like easing off the accelerator instead of parking the car:
+            //  1. at the user's limit: keep recording, but at 480p / 15 fps (much less heat);
+            //  2. only when really hot (limit + 3, at least 45°C) or Android says critical: pause.
             val limitC = CctvPrefs.thermalLimit(this).toDouble()
-            val tooHot = currentTempC >= limitC ||
-                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE)
-            val cooledDown = currentTempC <= limitC - 3.5 &&
-                (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || thermalStatus < PowerManager.THERMAL_STATUS_MODERATE)
-            if (!isCoolingPause && tooHot) {
+            val hardC = maxOf(limitC + 3.0, 45.0)
+            val q = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            val t = "%.1f".format(currentTempC)
+            val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
+            if (!isCoolingPause && (currentTempC >= hardC || (q && thermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL))) {
                 isCoolingPause = true
-                updateNotification("تبريد تلقائي (حرارة ${"%.1f".format(currentTempC)}°C) — سيستأنف تلقائياً")
-                sendTelegramAlert("🌡️ توقف مؤقت للتبريد: حرارة الهاتف وصلت ${"%.1f".format(currentTempC)}°C")
+                // Come back at the low quality, not straight back to full heat.
+                if (!thermalLow) {
+                    thermalLow = true
+                    rebindOnResume = !usingLowestQuality()
+                }
+                updateNotification("وقفة تبريد (حرارة $t°C) — هيرجع يسجل لوحده")
+                sendTelegramAlert("🌡️ $label سخن جامد ($t°C): وقفة قصيرة لحد ما يبرد، وهيرجع يسجل لوحده")
                 try {
                     activeRecording?.stop()
                 } catch (_: Exception) {
                 }
-            } else if (isCoolingPause && cooledDown) {
+            } else if (isCoolingPause && currentTempC <= hardC - 3.0 && (!q || thermalStatus < PowerManager.THERMAL_STATUS_SEVERE)) {
                 isCoolingPause = false
-                updateNotification("استئناف التسجيل بعد التبريد (${"%.1f".format(currentTempC)}°C)")
+                updateNotification("رجع يسجل بعد التبريد ($t°C)")
+                sendTelegramAlert("✅ $label برد ($t°C) ورجع يسجل")
+                if (rebindOnResume) {
+                    rebindOnResume = false
+                    startHeadlessCameraAfterStop()
+                } else {
+                    startNewChunk()
+                }
+            } else if (!thermalLow && (currentTempC >= limitC || (q && thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE))) {
+                thermalLow = true
+                sendTelegramAlert("🌡️ $label سخن ($t°C): كمّل تسجيل بجودة أقل (480p) لحد ما يبرد")
+                if (!usingLowestQuality()) startHeadlessCameraAfterStop()
+            } else if (thermalLow && !isCoolingPause && currentTempC <= limitC - 3.5 &&
+                (!q || thermalStatus < PowerManager.THERMAL_STATUS_MODERATE)
+            ) {
+                thermalLow = false
+                sendTelegramAlert("✅ $label برد ($t°C): رجع للجودة العادية")
+                if (!usingLowestQuality()) startHeadlessCameraAfterStop()
+            }
+        } else if (thermalLow || isCoolingPause) {
+            val wasPaused = isCoolingPause
+            isCoolingPause = false
+            if (thermalLow) {
+                thermalLow = false
+                if (!usingLowestQuality()) startHeadlessCameraAfterStop() else if (wasPaused) startNewChunk()
+            } else {
                 startNewChunk()
             }
         }

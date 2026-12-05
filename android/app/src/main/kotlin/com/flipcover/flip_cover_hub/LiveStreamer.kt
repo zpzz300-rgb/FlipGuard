@@ -287,7 +287,8 @@ class LiveStreamer(ctx: Context, private val host: Host) {
 
     // ───────────────────────── WebRTC session ─────────────────────────
 
-    private fun hotLimit() = CctvPrefs.thermalLimit(app) - 2f
+    // Above the point where recording drops to 480p, below the point where it pauses.
+    private fun hotLimit() = CctvPrefs.thermalLimit(app) + 1.5f
 
     private fun onOffer(sid: String, sdp: String) {
         if (!running || sdp.isEmpty()) return
