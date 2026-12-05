@@ -393,6 +393,41 @@ class HubBridge {
     return await _methods.invokeMethod<String>('liveReset');
   }
 
+  // ── Watch another camera (v2.3) ──
+
+  Map<String, dynamic> _map(Object? r) => Map<String, dynamic>.from((r as Map?) ?? {});
+
+  /// Camera phone: show a 6-digit code for 10 minutes: {code, leftSec, paired, url, name, running}.
+  Future<Map<String, dynamic>> pairHostStart() async => _map(await _methods.invokeMethod('pairHostStart'));
+
+  Future<Map<String, dynamic>> pairHostStatus() async => _map(await _methods.invokeMethod('pairHostStatus'));
+
+  Future<void> pairHostStop() async => _methods.invokeMethod('pairHostStop');
+
+  /// Watching phone: link with the code the camera shows: {ok, name, id} or {ok:false, msg}.
+  Future<Map<String, dynamic>> pairJoin(String code) async =>
+      _map(await _methods.invokeMethod('pairJoin', {'code': code}));
+
+  /// Scans the camera's QR code: {ok, name, id}.
+  Future<Map<String, dynamic>> scanQr() async => _map(await _methods.invokeMethod('scanQr'));
+
+  /// Adds a camera from a pasted live link: {ok, name, id} or {ok:false, msg}.
+  Future<Map<String, dynamic>> watchAddLink(String text) async =>
+      _map(await _methods.invokeMethod('watchAddLink', {'text': text}));
+
+  /// Cameras this phone can watch: [{id, name, url, added, opened}].
+  Future<List<Map<String, dynamic>>> watchList() async {
+    final res = await _methods.invokeMethod<List>('watchList') ?? [];
+    return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  Future<void> watchRemove(String id) async => _methods.invokeMethod('watchRemove', {'id': id});
+
+  Future<void> watchRename(String id, String name) async =>
+      _methods.invokeMethod('watchRename', {'id': id, 'name': name});
+
+  Future<bool> watchOpen(String id) async => await _methods.invokeMethod<bool>('watchOpen', {'id': id}) ?? false;
+
   /// Photo for the zone editor: {jpeg (bytes or null), fresh, running}.
   Future<Map<String, dynamic>> zoneSnapshot() async {
     final res = await _methods.invokeMethod<Map>('cctvZoneSnapshot');

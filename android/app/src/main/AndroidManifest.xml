@@ -114,6 +114,25 @@
             android:taskAffinity="com.flipcover.flip_cover_hub.cctvlauncher"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- Watching another camera inside the app (v2.3). Not recreated when the Fold opens
+             or rotates, so the live video does not reconnect. -->
+        <activity
+            android:name=".ViewerActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Black.NoTitleBar"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.flipcover.flip_cover_hub.viewer"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true" />
+
+        <activity
+            android:name=".ScanActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Black.NoTitleBar"
+            android:screenOrientation="portrait" />
+
         <!-- Google Drive uploads of finished recordings (Wi-Fi / charging constraints). -->
         <service
             android:name=".DriveUploadJobService"

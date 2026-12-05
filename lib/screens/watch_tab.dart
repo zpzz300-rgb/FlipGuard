@@ -1,0 +1,485 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../services/hub_bridge.dart';
+import '../theme.dart';
+
+/// "مشاهدة": watch the cameras linked to this phone, link a new one (QR or 6-digit code),
+/// or show this phone's own code when it is the camera.
+class WatchTab extends StatefulWidget {
+  final bool active;
+  const WatchTab({super.key, required this.active});
+
+  @override
+  State<WatchTab> createState() => _WatchTabState();
+}
+
+class _WatchTabState extends State<WatchTab> {
+  final bridge = HubBridge.instance;
+  List<Map<String, dynamic>> cams = [];
+  bool loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant WatchTab old) {
+    super.didUpdateWidget(old);
+    if (widget.active && !old.active) _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final l = await bridge.watchList();
+      l.sort((a, b) => ((b['opened'] ?? b['added'] ?? 0) as int).compareTo((a['opened'] ?? a['added'] ?? 0) as int));
+      if (mounted) setState(() => cams = l);
+    } catch (_) {}
+    if (mounted) setState(() => loaded = true);
+  }
+
+  void _snack(String t) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
+
+  Future<void> _added(Map<String, dynamic> r) async {
+    if (r['ok'] != true) {
+      final m = '${r['msg'] ?? ''}';
+      if (m.isNotEmpty) _snack(m);
+      return;
+    }
+    _snack('✓ اتضافت: ${r['name']}');
+    await _load();
+    final id = '${r['id'] ?? ''}';
+    if (id.isNotEmpty) await bridge.watchOpen(id);
+  }
+
+  Future<void> _scan() async => _added(await bridge.scanQr());
+
+  Future<void> _enterCode() async {
+    final r = await showDialog<Map<String, dynamic>>(context: context, builder: (_) => const _CodeDialog());
+    if (r != null) await _added(r);
+  }
+
+  Future<void> _pasteLink() async {
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = clip?.text ?? '';
+    final m = RegExp(r'https://\S+#t=\S+').firstMatch(text);
+    if (m == null) {
+      _snack('انسخ لينك البث الأول (من تليجرام أو من الموبايل التاني)، وبعدين دوس هنا.');
+      return;
+    }
+    await _added(await bridge.watchAddLink(m.group(0)!));
+  }
+
+  Future<void> _camMenu(Map<String, dynamic> c) async {
+    final id = '${c['id']}';
+    final v = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.edit),
+              title: const Text('غيّر الاسم'),
+              onTap: () => Navigator.pop(ctx, 'rename'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: Fg.danger),
+              title: const Text('شيلها من الموبايل ده'),
+              onTap: () => Navigator.pop(ctx, 'remove'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (v == 'rename') {
+      final ctrl = TextEditingController(text: '${c['name']}');
+      final name = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('اسم الكاميرا'),
+          content: TextField(controller: ctrl, autofocus: true, maxLength: 40),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('حفظ')),
+          ],
+        ),
+      );
+      if (name != null && name.trim().isNotEmpty) {
+        await bridge.watchRename(id, name);
+        await _load();
+      }
+    } else if (v == 'remove') {
+      await bridge.watchRemove(id);
+      await _load();
+      _snack('اتشالت. تقدر تضيفها تاني بالكود.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(14, 14, 14, 24),
+          children: [
+            const Text('📺 شوف كاميراتك', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 4),
+            const Text(
+              'اتفرج على موبايل الكاميرا من هنا: صوت وصورة، تتكلم، ترن جرس، تشغّل صفارة، وتشوف التسجيلات.',
+              style: TextStyle(fontSize: 13, color: Fg.soft),
+            ),
+            const SizedBox(height: 12),
+            if (loaded && cams.isEmpty)
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(color: Fg.accentSoft, borderRadius: BorderRadius.circular(16)),
+                child: const Text(
+                  'لسه مفيش كاميرات هنا.\n١. على موبايل الكاميرا: افتح "مشاهدة" ← "اعرض كود الربط".\n٢. هنا: امسح الكود أو اكتب الرقم.',
+                  style: TextStyle(fontSize: 14, height: 1.6),
+                ),
+              ),
+            for (final c in cams) _camCard(c),
+            const SizedBox(height: 10),
+            const Text('ضيف كاميرا', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(child: _bigButton(Icons.qr_code_scanner, 'امسح الكود', _scan, filled: true)),
+                const SizedBox(width: 8),
+                Expanded(child: _bigButton(Icons.pin, 'اكتب الرقم', _enterCode)),
+              ],
+            ),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                onPressed: _pasteLink,
+                icon: const Icon(Icons.content_paste, size: 18),
+                label: const Text('عندي لينك منسوخ'),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.videocam, color: Fg.accent),
+                title: const Text('الموبايل ده هو الكاميرا؟', style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: const Text('اعرض كود الربط عشان تتفرج عليه من موبايل تاني'),
+                trailing: const Icon(Icons.chevron_left),
+                onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PairScreen())),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _bigButton(IconData icon, String label, VoidCallback onTap, {bool filled = false}) {
+    final child = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [Icon(icon, size: 28), const SizedBox(height: 4), Text(label, style: const TextStyle(fontSize: 15))],
+      ),
+    );
+    return filled
+        ? FilledButton(onPressed: onTap, child: child)
+        : OutlinedButton(onPressed: onTap, child: child);
+  }
+
+  Widget _camCard(Map<String, dynamic> c) {
+    final opened = (c['opened'] ?? 0) as int;
+    final sub = opened > 0 ? 'آخر مرة اتفرجت: ${_ago(opened)}' : 'لسه ما اتفرجتش عليها';
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () async {
+          await bridge.watchOpen('${c['id']}');
+          await _load();
+        },
+        onLongPress: () => _camMenu(c),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            children: [
+              Container(
+                width: 54,
+                height: 54,
+                decoration: BoxDecoration(color: Fg.accentSoft, borderRadius: BorderRadius.circular(14)),
+                child: const Icon(Icons.videocam, color: Fg.accent, size: 30),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('${c['name']}', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                    Text(sub, style: const TextStyle(fontSize: 12, color: Fg.soft)),
+                  ],
+                ),
+              ),
+              FilledButton.icon(
+                onPressed: () async {
+                  await bridge.watchOpen('${c['id']}');
+                  await _load();
+                },
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('شوف'),
+              ),
+              IconButton(onPressed: () => _camMenu(c), icon: const Icon(Icons.more_vert)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _ago(int ms) {
+    final d = DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ms));
+    if (d.inMinutes < 1) return 'دلوقتي';
+    if (d.inMinutes < 60) return 'من ${d.inMinutes} دقيقة';
+    if (d.inHours < 24) return 'من ${d.inHours} ساعة';
+    return 'من ${d.inDays} يوم';
+  }
+}
+
+/// Type the 6 digits shown on the camera phone.
+class _CodeDialog extends StatefulWidget {
+  const _CodeDialog();
+
+  @override
+  State<_CodeDialog> createState() => _CodeDialogState();
+}
+
+class _CodeDialogState extends State<_CodeDialog> {
+  final ctrl = TextEditingController();
+  bool busy = false;
+  String? msg;
+
+  @override
+  void dispose() {
+    ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _go() async {
+    final code = ctrl.text.replaceAll(RegExp(r'\D'), '');
+    if (code.length != 6 || busy) return;
+    setState(() {
+      busy = true;
+      msg = null;
+    });
+    final r = await HubBridge.instance.pairJoin(code);
+    if (!mounted) return;
+    if (r['ok'] == true) {
+      Navigator.pop(context, r);
+    } else {
+      setState(() {
+        busy = false;
+        msg = '${r['msg'] ?? 'ما نفعش، جرّب تاني'}';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('اكتب الرقم'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text('الرقم اللي ظاهر على موبايل الكاميرا (6 أرقام)', style: TextStyle(fontSize: 13, color: Fg.soft)),
+          const SizedBox(height: 10),
+          TextField(
+            controller: ctrl,
+            autofocus: true,
+            enabled: !busy,
+            keyboardType: TextInputType.number,
+            textAlign: TextAlign.center,
+            textDirection: TextDirection.ltr,
+            maxLength: 6,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            style: const TextStyle(fontSize: 34, fontWeight: FontWeight.w800, letterSpacing: 8),
+            decoration: const InputDecoration(counterText: '', hintText: '000000'),
+            onChanged: (v) {
+              if (v.length == 6) _go();
+            },
+          ),
+          if (busy) ...[
+            const SizedBox(height: 14),
+            const LinearProgressIndicator(),
+            const SizedBox(height: 8),
+            const Text('بيكلّم الكاميرا...', style: TextStyle(fontSize: 13)),
+          ],
+          if (msg != null) ...[
+            const SizedBox(height: 10),
+            Text(msg!, style: const TextStyle(fontSize: 13, color: Fg.danger)),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: busy ? null : () => Navigator.pop(context), child: const Text('إلغاء')),
+        FilledButton(onPressed: busy ? null : _go, child: const Text('اربط')),
+      ],
+    );
+  }
+}
+
+/// Camera phone: a QR code and a 6-digit code for the phone that will watch.
+class PairScreen extends StatefulWidget {
+  const PairScreen({super.key});
+
+  @override
+  State<PairScreen> createState() => _PairScreenState();
+}
+
+class _PairScreenState extends State<PairScreen> {
+  final bridge = HubBridge.instance;
+  Map<String, dynamic> st = {};
+  Uint8List? qr;
+  String qrFor = '';
+  Timer? timer;
+  bool starting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _start();
+    timer = Timer.periodic(const Duration(seconds: 1), (_) => _poll());
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _start() async {
+    final s = await bridge.pairHostStart();
+    await _apply(s);
+  }
+
+  Future<void> _poll() async {
+    try {
+      await _apply(await bridge.pairHostStatus());
+    } catch (_) {}
+  }
+
+  Future<void> _apply(Map<String, dynamic> s) async {
+    final url = '${s['url'] ?? ''}';
+    if (url.isNotEmpty && url != qrFor) {
+      qrFor = url;
+      qr = await bridge.qrPng(url);
+    }
+    if (mounted) setState(() => st = s);
+  }
+
+  Future<void> _startMonitoring() async {
+    setState(() => starting = true);
+    await bridge.startCctvService();
+    await Future.delayed(const Duration(seconds: 2));
+    await _poll();
+    if (mounted) setState(() => starting = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final code = '${st['code'] ?? ''}';
+    final left = (st['leftSec'] ?? 0) as int;
+    final paired = '${st['paired'] ?? ''}';
+    final running = st['running'] == true;
+    return Scaffold(
+      appBar: AppBar(title: const Text('اربط موبايل تاني')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (paired.isNotEmpty)
+            Container(
+              padding: const EdgeInsets.all(12),
+              margin: const EdgeInsets.only(bottom: 12),
+              decoration: BoxDecoration(color: Fg.ok.withValues(alpha: 0.10), borderRadius: BorderRadius.circular(14)),
+              child: Text('✓ اتربط مع $paired. دلوقتي يقدر يتفرج من "مشاهدة".',
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: Fg.ok)),
+            ),
+          const Text('على الموبايل التاني: افتح التطبيق، وبعدين «مشاهدة»', textAlign: TextAlign.center, style: TextStyle(fontSize: 14)),
+          const SizedBox(height: 12),
+          const Text('اكتب الرقم ده', textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: Fg.soft)),
+          Text(
+            code.length == 6 ? '${code.substring(0, 3)} ${code.substring(3)}' : '— — —',
+            textAlign: TextAlign.center,
+            textDirection: TextDirection.ltr,
+            style: const TextStyle(fontSize: 46, fontWeight: FontWeight.w900, letterSpacing: 6, color: Fg.accent),
+          ),
+          Text(
+            code.isEmpty ? 'الرقم خلص' : 'شغال ${left ~/ 60}:${(left % 60).toString().padLeft(2, '0')} دقيقة · مرة واحدة',
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 12, color: Fg.soft),
+          ),
+          if (code.isEmpty || paired.isNotEmpty)
+            Center(
+              child: TextButton.icon(onPressed: _start, icon: const Icon(Icons.refresh), label: const Text('رقم جديد')),
+            ),
+          const SizedBox(height: 16),
+          const Text('أو امسح الكود', textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: Fg.soft)),
+          const SizedBox(height: 8),
+          Center(
+            child: Container(
+              width: 230,
+              height: 230,
+              padding: const EdgeInsets.all(8),
+              color: Colors.white,
+              alignment: Alignment.center,
+              child: qr == null ? const CircularProgressIndicator() : Image.memory(qr!, filterQuality: FilterQuality.none),
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'الكود ده بيفتح البث من أي موبايل حتى من غير التطبيق. ما تصوّروش وما تبعتوش لحد.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12, color: Fg.soft),
+          ),
+          const SizedBox(height: 16),
+          if (!running)
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(color: Fg.warn.withValues(alpha: 0.10), borderRadius: BorderRadius.circular(14)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    '⚠️ المراقبة مش شغالة دلوقتي على الموبايل ده، فالبث مش هيفتح غير لما تشتغل (أو في ميعادها).',
+                    style: TextStyle(fontSize: 13),
+                  ),
+                  const SizedBox(height: 8),
+                  FilledButton.icon(
+                    onPressed: starting ? null : _startMonitoring,
+                    icon: const Icon(Icons.fiber_manual_record),
+                    label: Text(starting ? 'بيشغّل...' : 'شغّل المراقبة دلوقتي'),
+                  ),
+                ],
+              ),
+            )
+          else
+            const Text('🟢 المراقبة شغالة: البث جاهز', textAlign: TextAlign.center, style: TextStyle(fontSize: 14, color: Fg.ok)),
+          const SizedBox(height: 10),
+          Center(
+            child: TextButton.icon(
+              onPressed: st['url'] == null
+                  ? null
+                  : () => bridge.shareText('بث مباشر لكاميرا FlipGuard (متبعتش اللينك ده لحد):\n${st['url']}'),
+              icon: const Icon(Icons.share, size: 18),
+              label: const Text('ابعت اللينك بدل الكود'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

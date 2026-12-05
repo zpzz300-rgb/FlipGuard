@@ -1,0 +1,399 @@
+package com.flipcover.flip_cover_hub
+
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
+import kotlin.math.abs
+
+/**
+ * Links a second phone to this camera with a 6-digit code, and keeps the list of cameras
+ * this phone can watch.
+ *
+ * Camera phone ("host"): shows a code for 10 minutes and listens on an ntfy topic derived
+ * from it. Watching phone ("join"): types the code, says hello on that topic and gets the
+ * live-view link back. Both messages are sealed with a key stretched from the code
+ * (PBKDF2), the reply is never cached by the relay, and the code works only while the
+ * camera phone shows it, so someone who sees the code later cannot use it.
+ *
+ * The QR code on the same screen is simply the live-view link: any phone camera opens it in
+ * the browser, and the in-app scanner saves it as a camera.
+ */
+object PairingManager {
+    private const val NTFY = "https://ntfy.sh"
+    private const val SALT = "FlipGuard-pair-v1"
+    private const val WINDOW_MS = 10 * 60_000L
+    private val rng = SecureRandom()
+
+    private fun log(msg: String) = android.util.Log.i("FlipGuard", "pair: $msg")
+
+    private class Derived(val topic: String, val key: String)
+
+    private fun derive(code: String): Derived {
+        val spec = PBEKeySpec(code.toCharArray(), SALT.toByteArray(), 60_000, 256)
+        val raw = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        val key = Base64.encodeToString(raw, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        val h = MessageDigest.getInstance("SHA-256").digest("$SALT|topic|$code".toByteArray())
+        val topic = "fgpair" + h.take(12).joinToString("") { "%02x".format(it) }
+        return Derived(topic, key)
+    }
+
+    // ───────────────────────── camera phone ─────────────────────────
+
+    @Volatile private var hostCode = ""
+    @Volatile private var hostUntil = 0L
+    @Volatile private var hostPaired = ""
+    @Volatile private var hostThread: Thread? = null
+    @Volatile private var hostConn: HttpURLConnection? = null
+
+    /** Starts (or keeps) a code for this camera. Turns the live view on, since that is the point. */
+    @Synchronized
+    fun startHost(ctx: Context): Map<String, Any?> {
+        val app = ctx.applicationContext
+        if (!CctvPrefs.liveEnabled(app)) {
+            CctvPrefs.saveConfig(app, mapOf("liveEnabled" to true))
+            SurveillanceForegroundService.refreshRemote(app)
+        }
+        val now = System.currentTimeMillis()
+        if (hostCode.isEmpty() || now > hostUntil - 60_000L || hostPaired.isNotEmpty()) {
+            hostCode = (0 until 6).map { rng.nextInt(10) }.joinToString("")
+            hostPaired = ""
+            hostUntil = now + WINDOW_MS
+            val code = hostCode
+            hostThread?.interrupt()
+            try {
+                hostConn?.disconnect()
+            } catch (_: Exception) {
+            }
+            hostThread = Thread({ hostLoop(app, code) }, "pair-host").apply {
+                isDaemon = true
+                start()
+            }
+        }
+        return hostStatus(app)
+    }
+
+    fun hostStatus(ctx: Context): Map<String, Any?> {
+        val left = (hostUntil - System.currentTimeMillis()).coerceAtLeast(0)
+        return mapOf(
+            "code" to if (left > 0) hostCode else "",
+            "leftSec" to left / 1000,
+            "paired" to hostPaired,
+            "url" to CctvPrefs.liveUrl(ctx),
+            "name" to CctvPrefs.camLabel(ctx).ifBlank { "FlipGuard" },
+            "running" to SurveillanceForegroundService.isServiceRunning,
+            "liveEnabled" to CctvPrefs.liveEnabled(ctx)
+        )
+    }
+
+    @Synchronized
+    fun stopHost() {
+        hostCode = ""
+        hostUntil = 0L
+        hostThread?.interrupt()
+        hostThread = null
+        try {
+            hostConn?.disconnect()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hostLoop(app: Context, code: String) {
+        val d = try {
+            derive(code)
+        } catch (_: Exception) {
+            return
+        }
+        log("host listening")
+        var firstPairAt = 0L
+        while (hostCode == code && System.currentTimeMillis() < hostUntil) {
+            // After the first phone got the link, keep answering a little (a reply can get lost).
+            if (firstPairAt > 0 && System.currentTimeMillis() - firstPairAt > 30_000L) break
+            try {
+                val c = URL("$NTFY/${d.topic}/json?since=60s").openConnection() as HttpURLConnection
+                c.connectTimeout = 15_000
+                c.readTimeout = 70_000
+                c.setRequestProperty("User-Agent", "FlipGuard")
+                hostConn = c
+                c.inputStream.bufferedReader().use { r ->
+                    while (hostCode == code) {
+                        val line = r.readLine() ?: break
+                        val j = try {
+                            JSONObject(line)
+                        } catch (_: Exception) {
+                            continue
+                        }
+                        if (j.optString("event") != "message") continue
+                        val m = LiveCrypto.open(d.key, j.optString("message")) ?: continue
+                        if (m.optString("t") != "hello" || abs(System.currentTimeMillis() - m.optLong("ts")) > 120_000L) continue
+                        val dev = m.optString("dev").take(40).ifBlank { "موبايل" }
+                        val reply = JSONObject()
+                            .put("t", "pair")
+                            .put("ts", System.currentTimeMillis())
+                            .put("n", m.optString("n"))
+                            .put("url", CctvPrefs.liveUrl(app))
+                            .put("name", CctvPrefs.camLabel(app).ifBlank { "FlipGuard" })
+                        if (post("${d.topic}r", LiveCrypto.seal(d.key, reply), cache = false)) {
+                            if (firstPairAt == 0L) {
+                                firstPairAt = System.currentTimeMillis()
+                                hostPaired = dev
+                                log("paired with $dev")
+                                DailyStats.event(app, "📺", "اتربط موبايل للمشاهدة: $dev")
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                try {
+                    hostConn?.disconnect()
+                } catch (_: Exception) {
+                }
+                hostConn = null
+            }
+            if (hostCode != code) break
+            try {
+                Thread.sleep(1_500)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        if (hostCode == code) {
+            hostCode = ""
+            hostUntil = 0L
+        }
+        log("host stopped")
+    }
+
+    // ───────────────────────── watching phone ─────────────────────────
+
+    /** Blocking (call off the main thread): asks the camera that shows [code] for its link. */
+    fun join(ctx: Context, code: String): Map<String, Any?> {
+        val clean = code.filter { it.isDigit() }
+        if (clean.length != 6) return mapOf("ok" to false, "msg" to "الكود 6 أرقام")
+        val d = try {
+            derive(clean)
+        } catch (_: Exception) {
+            return mapOf("ok" to false, "msg" to "حصلت مشكلة، جرّب تاني")
+        }
+        val nonce = (1..12).map { "abcdefghijkmnpqrstuvwxyz23456789"[rng.nextInt(32)] }.joinToString("")
+        val hello = JSONObject().put("t", "hello").put("n", nonce).put("dev", deviceName())
+        val result = arrayOfNulls<JSONObject>(1)
+        val lock = Object()
+        var conn: HttpURLConnection? = null
+        var connected = false
+        var streamOk = false
+        val reader = Thread({
+            try {
+                val c = URL("$NTFY/${d.topic}r/json").openConnection() as HttpURLConnection
+                c.connectTimeout = 15_000
+                c.readTimeout = 30_000
+                c.setRequestProperty("User-Agent", "FlipGuard")
+                conn = c
+                c.inputStream.bufferedReader().use { r ->
+                    synchronized(lock) {
+                        streamOk = true
+                        connected = true
+                        lock.notifyAll()
+                    }
+                    while (true) {
+                        val line = r.readLine() ?: break
+                        val j = try {
+                            JSONObject(line)
+                        } catch (_: Exception) {
+                            continue
+                        }
+                        if (j.optString("event") != "message") continue
+                        val m = LiveCrypto.open(d.key, j.optString("message")) ?: continue
+                        if (m.optString("t") == "pair" && m.optString("n") == nonce) {
+                            synchronized(lock) {
+                                result[0] = m
+                                lock.notifyAll()
+                            }
+                            break
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            synchronized(lock) {
+                connected = true
+                lock.notifyAll()
+            }
+        }, "pair-join").apply {
+            isDaemon = true
+            start()
+        }
+        try {
+            synchronized(lock) {
+                val until = System.currentTimeMillis() + 15_000L
+                while (!connected && System.currentTimeMillis() < until) lock.wait(500)
+            }
+            if (!streamOk) return mapOf("ok" to false, "msg" to "مفيش إنترنت على الموبايل ده")
+            val deadline = System.currentTimeMillis() + 25_000L
+            var nextHello = 0L
+            while (System.currentTimeMillis() < deadline) {
+                synchronized(lock) { result[0] }?.let { m ->
+                    val url = m.optString("url")
+                    val cam = parseLink(url) ?: return mapOf("ok" to false, "msg" to "الرد من الكاميرا مش سليم")
+                    val name = m.optString("name").ifBlank { cam.optString("name") }
+                    cam.put("name", name)
+                    save(ctx, cam)
+                    log("joined $name")
+                    return mapOf("ok" to true, "name" to name, "id" to cam.optString("id"))
+                }
+                if (System.currentTimeMillis() >= nextHello) {
+                    post(d.topic, LiveCrypto.seal(d.key, hello.put("ts", System.currentTimeMillis())), cache = true)
+                    nextHello = System.currentTimeMillis() + 6_000L
+                }
+                synchronized(lock) { if (result[0] == null) lock.wait(400) }
+            }
+            return mapOf(
+                "ok" to false,
+                "msg" to "الكاميرا ما ردّتش. اتأكد إن الكود لسه ظاهر على موبايل الكاميرا، وإن النت شغال هناك."
+            )
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (_: Exception) {
+            }
+            reader.interrupt()
+        }
+    }
+
+    private fun deviceName(): String {
+        val m = Build.MODEL ?: ""
+        return when {
+            m.startsWith("SM-F9") -> "Galaxy Z Fold"
+            m.startsWith("SM-F7") -> "Galaxy Z Flip"
+            m.startsWith("SM-S9") -> "Galaxy S"
+            m.isBlank() -> "موبايل"
+            else -> m
+        }
+    }
+
+    private fun post(topic: String, body: String, cache: Boolean): Boolean = try {
+        val c = URL("$NTFY/$topic").openConnection() as HttpURLConnection
+        c.requestMethod = "POST"
+        c.doOutput = true
+        c.connectTimeout = 15_000
+        c.readTimeout = 15_000
+        c.setRequestProperty("Content-Type", "text/plain")
+        c.setRequestProperty("User-Agent", "FlipGuard")
+        if (!cache) c.setRequestProperty("Cache", "no")
+        c.outputStream.use { it.write(body.toByteArray(Charsets.US_ASCII)) }
+        val ok = c.responseCode in 200..299
+        c.disconnect()
+        ok
+    } catch (_: Exception) {
+        false
+    }
+
+    // ───────────────────────── saved cameras ─────────────────────────
+
+    private const val PREFS = "flip_watch"
+    private const val KEY_LIST = "cameras"
+
+    /** A live-view link (from the QR, a shared message or the pairing reply) → camera, or null. */
+    fun parseLink(text: String?): JSONObject? {
+        val s = text?.trim() ?: return null
+        val hashAt = s.indexOf('#')
+        if (hashAt < 0 || !s.startsWith("https://")) return null
+        val params = s.substring(hashAt + 1).split('&').mapNotNull {
+            val i = it.indexOf('=')
+            if (i <= 0) null else it.substring(0, i) to Uri.decode(it.substring(i + 1))
+        }.toMap()
+        val t = params["t"] ?: return null
+        val k = params["k"] ?: return null
+        if (!t.matches(Regex("^[A-Za-z0-9_-]{8,64}$")) || !k.matches(Regex("^[A-Za-z0-9_-]{40,48}$"))) return null
+        val name = (params["n"] ?: "").ifBlank { "FlipGuard" }.take(40)
+        return JSONObject()
+            .put("id", t)
+            .put("name", name)
+            .put("url", CctvPrefs.LIVE_VIEWER_URL + "#t=$t&k=$k&n=" + Uri.encode(name))
+            .put("added", System.currentTimeMillis())
+    }
+
+    fun list(ctx: Context): List<Map<String, Any?>> {
+        val arr = load(ctx)
+        return (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            mapOf(
+                "id" to o.optString("id"),
+                "name" to o.optString("name"),
+                "url" to o.optString("url"),
+                "added" to o.optLong("added"),
+                "opened" to o.optLong("opened")
+            )
+        }
+    }
+
+    fun save(ctx: Context, cam: JSONObject) {
+        val arr = load(ctx)
+        val out = JSONArray()
+        var replaced = false
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (o.optString("id") == cam.optString("id")) {
+                cam.put("added", o.optLong("added", cam.optLong("added")))
+                out.put(cam)
+                replaced = true
+            } else {
+                out.put(o)
+            }
+        }
+        if (!replaced) out.put(cam)
+        store(ctx, out)
+    }
+
+    fun remove(ctx: Context, id: String) {
+        val arr = load(ctx)
+        val out = JSONArray()
+        for (i in 0 until arr.length()) arr.getJSONObject(i).let { if (it.optString("id") != id) out.put(it) }
+        store(ctx, out)
+    }
+
+    fun rename(ctx: Context, id: String, name: String) {
+        val clean = name.trim().take(40).ifBlank { return }
+        val arr = load(ctx)
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (o.optString("id") == id) {
+                o.put("name", clean)
+                val url = o.optString("url")
+                o.put("url", url.substringBefore("&n=") + "&n=" + Uri.encode(clean))
+            }
+        }
+        store(ctx, arr)
+    }
+
+    fun get(ctx: Context, id: String): JSONObject? {
+        val arr = load(ctx)
+        for (i in 0 until arr.length()) arr.getJSONObject(i).let { if (it.optString("id") == id) return it }
+        return null
+    }
+
+    fun markOpened(ctx: Context, id: String) {
+        val arr = load(ctx)
+        for (i in 0 until arr.length()) arr.getJSONObject(i).let { if (it.optString("id") == id) it.put("opened", System.currentTimeMillis()) }
+        store(ctx, arr)
+    }
+
+    private fun load(ctx: Context): JSONArray = try {
+        JSONArray(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_LIST, "[]"))
+    } catch (_: Exception) {
+        JSONArray()
+    }
+
+    private fun store(ctx: Context, arr: JSONArray) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_LIST, arr.toString()).apply()
+    }
+}

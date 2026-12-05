@@ -86,6 +86,41 @@
   .empty { color: var(--muted); font-size: 14px; }
   .foot { text-align: center; color: var(--muted); font-size: 13px; line-height: 1.7; margin: 4px 0 0; }
   @media (max-width: 420px) { .row { grid-template-columns: repeat(2, 1fr); } .btn { min-height: 58px; } }
+  /* v2.3: siren, say, recordings, zoom, picture-in-picture */
+  .btn.siren.active { border-color: #ef4444; color: #fecaca; background: rgba(239,68,68,.18); animation: blink 1s infinite; }
+  @keyframes blink { 50% { background: rgba(239,68,68,.35); } }
+  .stage { touch-action: pan-y; }
+  .stage video { transform-origin: 0 0; will-change: transform; }
+  .zoomtag { position: absolute; top: 10px; right: 10px; font: 600 13px system-ui; background: rgba(0,0,0,.55); padding: 4px 8px; border-radius: 8px; direction: ltr; }
+  .pb { background: var(--panel); border: 1px solid rgba(255,128,171,.5); border-radius: 18px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .pb .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 16px; }
+  .pb .top b { color: var(--accent); }
+  .pb input[type=range] { width: 100%; accent-color: var(--accent); height: 28px; }
+  .pb .ctl { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+  .pb .ctl .btn { min-height: 52px; font-size: 15px; }
+  .pb .times { display: flex; justify-content: space-between; font: 600 13px ui-monospace, monospace; color: var(--muted); direction: ltr; }
+  .pill.rec { background: rgba(255,128,171,.15); border-color: rgba(255,128,171,.5); color: #ffd1e1; font-weight: 700; }
+  .clips { display: flex; flex-direction: column; gap: 6px; max-height: 420px; overflow: auto; }
+  .clips .day { font-size: 14px; color: var(--muted); margin: 8px 0 2px; }
+  .clips button { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; min-height: 50px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 16px; cursor: pointer; text-align: start; }
+  .clips button.now { border-color: var(--accent); }
+  .clips button span:last-child { color: var(--muted); font-size: 13px; }
+  .jump { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .jump input { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 10px; font-size: 17px; }
+  .events li.go { cursor: pointer; }
+  .events li.go:hover { background: rgba(255,128,171,.06); }
+  .events .play { color: var(--accent); font-size: 13px; }
+  .sheet { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: flex-end; justify-content: center; z-index: 20; }
+  .sheet > div { background: var(--panel); border: 1px solid var(--line); border-radius: 20px 20px 0 0; padding: 16px; width: 100%; max-width: 760px; display: flex; flex-direction: column; gap: 8px; padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+  .sheet h3 { margin: 0 0 4px; font-size: 18px; }
+  .sheet .phrase { min-height: 52px; text-align: start; padding: 10px 14px; }
+  .sheet textarea { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 10px; font: inherit; font-size: 17px; min-height: 64px; resize: vertical; }
+  .note { font-size: 13px; color: var(--muted); line-height: 1.6; }
+  body.pip header, body.pip .stats, body.pip .ptt, body.pip .row, body.pip #arm, body.pip .dash, body.pip .pb, body.pip .foot, body.pip .icon-btn, body.pip .zoomtag { display: none !important; }
+  body.pip main { padding: 0; }
+  body.pip .stage { border: 0; border-radius: 0; min-height: 100dvh; }
+  body.pip .stage video { max-height: 100dvh; height: 100dvh; }
+  body.app .foot .warn { display: none; }
 </style>
 </head>
 <body>
@@ -102,8 +137,21 @@
       <button id="retry" class="btn big hidden">اتصل تاني</button>
     </div>
     <div id="clock" class="clock"></div>
+    <div id="zoomtag" class="zoomtag hidden"></div>
     <button id="fs" class="icon-btn" aria-label="ملء الشاشة">⛶</button>
   </div>
+  <section id="pb" class="pb hidden" aria-live="polite">
+    <div class="top"><span>⏪ <b>تسجيل</b> <span id="pbWhen"></span></span><span id="pbSpeedTag"></span></div>
+    <input id="pbSeek" type="range" min="0" max="1000" value="0" aria-label="مكان التسجيل">
+    <div class="times"><span id="pbPos">0:00</span><span id="pbDur">0:00</span></div>
+    <div class="ctl">
+      <button id="pbBack" class="btn">⏪ 30ث</button>
+      <button id="pbPlay" class="btn">⏸️ وقّف</button>
+      <button id="pbFwd" class="btn">30ث ⏩</button>
+      <button id="pbSpeed" class="btn">1×</button>
+      <button id="pbLive" class="btn">🔴 مباشر</button>
+    </div>
+  </section>
   <div id="stats" class="stats"></div>
   <button id="ptt" class="ptt" disabled><span class="mic">🎤</span><span id="pttText">اضغط باستمرار واتكلم</span></button>
   <div class="row">
@@ -111,8 +159,22 @@
     <button id="bell" class="btn" disabled>🔔 جرس</button>
     <button id="torch" class="btn" disabled>💡 نوّر</button>
     <button id="snap" class="btn" disabled>📸 صورة</button>
+    <button id="siren" class="btn siren hidden" disabled>🚨 صفارة</button>
+    <button id="say" class="btn hidden" disabled>🗣️ قول</button>
+    <button id="clipsBtn" class="btn hidden" disabled>🎬 التسجيلات</button>
+    <button id="pip" class="btn hidden" disabled>🗔 شاشة صغيرة</button>
   </div>
   <button id="arm" class="btn arm hidden" disabled></button>
+  <section id="clipsBox" class="dash hidden">
+    <h2>🎬 التسجيلات اللي على الموبايل <small id="clipsAt"></small></h2>
+    <div class="jump">
+      <span>روح لساعة:</span>
+      <input id="jumpTime" type="time" aria-label="الساعة">
+      <button id="jumpGo" class="btn" style="min-height:46px;padding:0 18px">▶️ شغّل</button>
+    </div>
+    <p class="note">التسجيل بيشتغل على موبايل الكاميرا ويوصلك في نفس البث (من غير صوت). المقطع اللي بيتسجل دلوقتي بيظهر هنا لما يخلص.</p>
+    <div id="clips" class="clips"><span class="empty">بيجيب القايمة...</span></div>
+  </section>
   <section id="dash" class="dash hidden" aria-live="polite">
     <h2>النهارده <small id="dashAt"></small></h2>
     <div id="tiles" class="tiles"></div>
@@ -122,9 +184,23 @@
     <h3>اللي حصل</h3>
     <ol id="events" class="events"></ol>
   </section>
-  <p class="foot">الفيديو بيوصل من موبايل الكاميرا لموبايلك على طول ومتشفّر.<br>متبعتش اللينك ده لحد: اللي معاه اللينك يقدر يتفرج.</p>
+  <p class="foot">الفيديو بيوصل من موبايل الكاميرا لموبايلك على طول ومتشفّر.<span class="warn"><br>متبعتش اللينك ده لحد: اللي معاه اللينك يقدر يتفرج.</span><br>صباعين على الصورة = تكبير · دوس مرتين = تكبير/رجوع</p>
 </main>
 <div id="toast" class="toast"></div>
+<div id="saySheet" class="sheet hidden" role="dialog" aria-label="قول حاجة">
+  <div>
+    <h3>🗣️ الموبايل يقول بصوت عالي</h3>
+    <button class="btn phrase">لو سمحت استنى، صاحب المحل جاي حالاً</button>
+    <button class="btn phrase">أهلاً بيك، ثواني وهكون معاك</button>
+    <button class="btn phrase">المكان متراقب بالكاميرا والتسجيل شغال</button>
+    <button class="btn phrase">ممنوع الدخول هنا، اتفضل برا لو سمحت</button>
+    <textarea id="sayText" maxlength="200" placeholder="أو اكتب اللي عايزه يتقال..."></textarea>
+    <div style="display:flex;gap:8px">
+      <button id="saySend" class="btn big" style="flex:1">قول</button>
+      <button id="sayClose" class="btn" style="flex:none;padding:0 20px">إلغاء</button>
+    </div>
+  </div>
+</div>
 
 <script>
 'use strict';
@@ -149,6 +225,10 @@ let key = null, pc = null, dc = null, es = null, sid = '', audioTx = null, micTr
 let remote = new MediaStream();
 let answerTimer = 0, hiddenTimer = 0, wakeLock = null;
 let talking = false, soundOn = false, torchOn = false, phoneMic = true, talkAllowed = true, flashAllowed = true, armed = true;
+// v2.3: inside the FlipGuard app (?app=1) photos go to the gallery and PiP is available.
+const inApp = new URLSearchParams(location.search).get('app') === '1' && !!window.FlipGuardApp;
+if (inApp) document.body.classList.add('app');
+let feats = new Set(), sirenOn = false, clipList = [], clipsAsked = false, pbState = null, presence = null;
 
 // ───── helpers ─────
 function b64uEnc(bytes) {
@@ -201,8 +281,9 @@ function toast(text) {
 // ───── screen state ─────
 function show(kind, text, canRetry) {
   const pill = $('pill');
-  pill.className = 'pill' + (kind === 'live' ? ' live' : kind === 'error' ? ' error' : '');
-  pill.textContent = kind === 'live' ? '● مباشر' : kind === 'error' ? 'مش متصل' : 'بيتصل...';
+  const rec = kind === 'live' && pbState && pbState.on;
+  pill.className = 'pill' + (rec ? ' rec' : kind === 'live' ? ' live' : kind === 'error' ? ' error' : '');
+  pill.textContent = rec ? '⏪ تسجيل' : kind === 'live' ? '● مباشر' : kind === 'error' ? 'مش متصل' : 'بيتصل...';
   $('dot').className = 'dot' + (kind === 'live' ? ' live' : '');
   $('overlay').classList.toggle('hidden', kind === 'live');
   $('spin').classList.toggle('hidden', kind !== 'connecting');
@@ -216,7 +297,96 @@ function setControls(on) {
   $('snap').disabled = !on;
   $('sound').disabled = !on || !phoneMic;
   $('arm').disabled = !on;
+  $('siren').disabled = !on || !talkAllowed;
+  $('say').disabled = !on || !talkAllowed;
+  $('clipsBtn').disabled = !on;
+  $('pip').disabled = !on;
   if (!on && talking) stopTalk();
+}
+function renderFeats() {
+  $('siren').classList.toggle('hidden', !feats.has('siren'));
+  $('say').classList.toggle('hidden', !feats.has('say'));
+  $('clipsBtn').classList.toggle('hidden', !feats.has('clips'));
+  $('pip').classList.toggle('hidden', !inApp);
+  $('siren').classList.toggle('active', sirenOn);
+  $('siren').textContent = sirenOn ? '🔕 وقّف الصفارة' : '🚨 صفارة';
+}
+function hms(ts) {
+  const d = new Date(ts);
+  return hm(ts) + ':' + String(d.getSeconds()).padStart(2, '0');
+}
+function dur(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(r).padStart(2, '0');
+}
+function dayName(ts) {
+  const d = new Date(ts), t = new Date();
+  const y = new Date(t.getFullYear(), t.getMonth(), t.getDate() - 1);
+  if (d.toDateString() === t.toDateString()) return 'النهارده';
+  if (d.toDateString() === y.toDateString()) return 'امبارح';
+  return d.toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+// ───── recordings ─────
+function renderClips() {
+  const box = $('clips');
+  $('clipsAt').textContent = clipList.length ? clipList.length + ' مقطع' : '';
+  if (!clipList.length) { box.replaceChildren(el('span', 'empty', 'مفيش تسجيلات خلصت لسه.')); return; }
+  const out = [];
+  let lastDay = '';
+  for (const c of clipList) {
+    const day = dayName(c.ts);
+    if (day !== lastDay) { out.push(el('div', 'day', day)); lastDay = day; }
+    const b = el('button');
+    if (pbState && pbState.on && pbState.id === c.id) b.classList.add('now');
+    b.append(el('span', '', '▶️ ' + hm(c.ts) + ' ← ' + hm(c.ts + c.dur)), el('span', '', dur(c.dur) + ' · ' + Math.round(c.size / 1048576) + ' ميجا'));
+    b.onclick = () => playAt(c, 0);
+    out.push(b);
+  }
+  box.replaceChildren(...out);
+}
+function clipAt(ts) {
+  return clipList.find((c) => ts >= c.ts && ts < c.ts + c.dur);
+}
+function playAt(c, offsetMs) {
+  if (!dc || dc.readyState !== 'open') return;
+  try { dc.send('play:' + c.id + ':' + Math.max(0, Math.round(offsetMs))); } catch (e) {}
+  toast('⏪ بيفتح تسجيل ' + hm(c.ts + offsetMs));
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+function playTime(ts) {
+  const c = clipAt(ts);
+  if (c) { playAt(c, ts - c.ts); return true; }
+  // Not inside a clip: the next clip after that time, if it starts within 10 minutes.
+  const next = clipList.filter((x) => x.ts > ts && x.ts - ts < 600000).sort((a, b) => a.ts - b.ts)[0];
+  if (next) { playAt(next, 0); return true; }
+  return false;
+}
+let seeking = false;
+function renderPb(o) {
+  const wasOn = pbState && pbState.on;
+  pbState = o;
+  const box = $('pb');
+  if (!o.on) {
+    box.classList.add('hidden');
+    if (o.err) toast(o.err);
+    if (wasOn) toast('🔴 رجعت للبث المباشر');
+    if (pc && pc.connectionState === 'connected') show('live');
+    renderClips();
+    return;
+  }
+  box.classList.remove('hidden');
+  const c = clipList.find((x) => x.id === o.id);
+  const start = c ? c.ts : 0;
+  $('pbWhen').textContent = start ? dayName(start) + ' ' + hms(start + o.pos) : '';
+  $('pbPos').textContent = dur(o.pos);
+  $('pbDur').textContent = dur(o.dur);
+  if (!seeking && o.dur > 0) $('pbSeek').value = String(Math.round((o.pos / o.dur) * 1000));
+  $('pbPlay').textContent = o.ended ? '🔁 من الأول' : o.playing ? '⏸️ وقّف' : '▶️ كمّل';
+  $('pbSpeed').textContent = (o.speed || 1) + '×';
+  $('pbSpeedTag').textContent = o.speed > 1 ? '⏩ ' + o.speed + '×' : '';
+  if (!wasOn) { show('live'); renderClips(); }
 }
 function renderArm() {
   const b = $('arm');
@@ -263,7 +433,16 @@ function renderDash(o) {
   if (!ev.length) { list.replaceChildren(el('li', 'empty', 'لسه مفيش أحداث النهارده')); return; }
   list.replaceChildren(...ev.map((e) => {
     const li = el('li');
-    li.append(el('time', '', hm(e.ts)), el('span', '', e.i || '•'), el('span', '', e.x || ''));
+    const text = el('span', '', e.x || '');
+    li.append(el('time', '', hm(e.ts)), el('span', '', e.i || '•'), text);
+    // Tap an event to see that moment (a few seconds before it) from the recordings.
+    if (feats.has('clips')) {
+      li.classList.add('go');
+      text.append(' ', el('span', 'play', '▶ شوفه'));
+      li.onclick = () => {
+        if (!playTime(e.ts - 5000)) toast('اللحظة دي لسه في المقطع اللي بيتسجل، أو مش متسجلة. جرّب بعد ما المقطع يخلص.');
+      };
+    }
     return li;
   }));
 }
@@ -303,6 +482,32 @@ function cleanup() {
   v.srcObject = null;
   setControls(false);
   releaseWake();
+  if (pbState && pbState.on) { pbState = null; $('pb').classList.add('hidden'); }
+  clipsAsked = false;
+  if (inApp) try { FlipGuardApp.setLive(false, 0, 0); } catch (e) {}
+}
+
+// "Camera went off at 09:59, back at 12:00": the phone leaves this note on the relay (12 h).
+async function loadPresence() {
+  try {
+    const res = await fetch(`${NTFY}/${topic}r/json?poll=1&since=12h`);
+    const lines = (await res.text()).split('\n').filter(Boolean).reverse();
+    for (const line of lines.slice(0, 40)) {
+      let m;
+      try { m = JSON.parse(line); } catch (e) { continue; }
+      if (m.event !== 'message' || !m.message || m.attachment) continue;
+      const o = await unseal(m.message);
+      if (o && o.t === 'presence') { presence = o; return o; }
+    }
+  } catch (e) {}
+  return null;
+}
+function presenceText() {
+  if (!presence) return '';
+  if (presence.on) return '';
+  let s = '\n\n🕒 المراقبة اتقفلت على موبايل الكاميرا الساعة ' + hm(presence.ts);
+  if (presence.next) s += '\nوهتشتغل لوحدها الساعة ' + hm(presence.next) + (new Date(presence.next).getDate() !== new Date().getDate() ? ' بكره' : '');
+  return s;
 }
 
 function gathered(conn, ms) {
@@ -401,9 +606,13 @@ async function connect() {
     await gathered(pc, 2500);
     listen();
     await post({ v: 'FG1', t: 'offer', sid, sdp: pc.localDescription.sdp, ts: Date.now() });
+    loadPresence().then(() => {
+      if (presence && !presence.on && pc && !pc.currentRemoteDescription) show('connecting', 'بيتصل بالكاميرا...' + presenceText());
+    });
     answerTimer = setTimeout(() => {
       if (pc && !pc.currentRemoteDescription) {
-        show('error', 'الكاميرا مش بترد. اتأكد إن:\n• المراقبة شغالة على موبايل المحل\n• "البث المباشر من لينك" مفعّل\n• النت شغال هناك', true);
+        const why = presenceText();
+        show('error', why ? 'الكاميرا مش بترد.' + why : 'الكاميرا مش بترد. اتأكد إن:\n• المراقبة شغالة على موبايل المحل\n• "البث المباشر من لينك" مفعّل\n• النت شغال هناك', true);
         cleanup();
       }
     }, 25000);
@@ -420,7 +629,12 @@ function onLive() {
   renderTorch();
   if (!soundOn && phoneMic) toast('دوس "شغّل الصوت" عشان تسمع المكان');
   holdWake();
+  tellApp();
 }
+function tellApp() {
+  if (inApp) try { FlipGuardApp.setLive(true, v.videoWidth || 16, v.videoHeight || 9); } catch (e) {}
+}
+v.addEventListener('resize', () => { if (pc && pc.connectionState === 'connected') tellApp(); });
 
 function onControl(data) {
   let o;
@@ -431,6 +645,10 @@ function onControl(data) {
     talkAllowed = o.talk !== false;
     flashAllowed = o.flash !== false;
     if (typeof o.armed === 'boolean') { armed = o.armed; renderArm(); }
+    feats = new Set(String(o.feat || '').split(',').filter(Boolean));
+    sirenOn = !!o.siren;
+    renderFeats();
+    if (feats.has('clips') && !clipsAsked) { clipsAsked = true; try { dc.send('clips'); } catch (e) {} }
     if (!phoneMic && soundOn) { soundOn = false; v.muted = true; }
     setControls(dc && dc.readyState === 'open');
     renderSound();
@@ -449,6 +667,11 @@ function onControl(data) {
     $('faces').replaceChildren(el('span', 'empty', 'لسه مفيش وشوش النهارده'));
   } else if (o.type === 'face') {
     addFace(o);
+  } else if (o.type === 'clips') {
+    clipList = Array.isArray(o.items) ? o.items.filter((c) => c && typeof c.id === 'number') : [];
+    renderClips();
+  } else if (o.type === 'pb') {
+    renderPb(o);
   } else if (o.type === 'note') {
     toast(o.msg || '');
   } else if (o.type === 'end') {
@@ -530,6 +753,13 @@ $('snap').onclick = () => {
   g.fillRect(fs * 0.4, fs * 0.4, g.measureText(stamp).width + fs, fs * 1.6);
   g.fillStyle = '#fff';
   g.fillText(stamp, fs * 0.9, fs * 1.55);
+  if (inApp) {
+    const p = (n) => String(n).padStart(2, '0');
+    const name = `FlipGuard-${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}.jpg`;
+    const ok = FlipGuardApp.saveJpeg(c.toDataURL('image/jpeg', 0.9).split(',')[1], name);
+    toast(ok ? '📸 الصورة اتحفظت في الاستوديو (FlipGuard)' : 'ما قدرتش أحفظ الصورة');
+    return;
+  }
   c.toBlob((b) => {
     if (!b) return;
     const a = document.createElement('a');
@@ -550,6 +780,117 @@ $('fs').onclick = () => {
 };
 $('retry').onclick = () => connect();
 $('arm').onclick = () => { try { dc.send(armed ? 'arm:0' : 'arm:1'); } catch (e) {} };
+
+// ───── v2.3 buttons ─────
+function send(t) { try { if (dc && dc.readyState === 'open') dc.send(t); } catch (e) {} }
+$('siren').onclick = () => {
+  if (sirenOn) { send('siren:0'); return; }
+  if (!confirm('تشغّل صفارة عالية في المكان 15 ثانية؟')) return;
+  send('siren');
+};
+$('say').onclick = () => { $('saySheet').classList.remove('hidden'); };
+$('sayClose').onclick = () => { $('saySheet').classList.add('hidden'); };
+$('saySheet').onclick = (e) => { if (e.target === $('saySheet')) $('saySheet').classList.add('hidden'); };
+function sayNow(text) {
+  text = (text || '').trim().slice(0, 200);
+  if (!text) return;
+  send('say:' + text);
+  $('saySheet').classList.add('hidden');
+  $('sayText').value = '';
+}
+document.querySelectorAll('.phrase').forEach((b) => { b.onclick = () => sayNow(b.textContent); });
+$('saySend').onclick = () => sayNow($('sayText').value);
+$('clipsBtn').onclick = () => {
+  const box = $('clipsBox');
+  box.classList.toggle('hidden');
+  if (!box.classList.contains('hidden')) { send('clips'); box.scrollIntoView({ behavior: 'smooth' }); }
+};
+$('pip').onclick = () => { if (inApp) try { FlipGuardApp.pip(); } catch (e) {} };
+$('jumpGo').onclick = () => {
+  const val = $('jumpTime').value;
+  if (!val) { toast('اختار الساعة الأول'); return; }
+  const [h, m] = val.split(':').map(Number);
+  const t = new Date();
+  t.setHours(h, m, 0, 0);
+  if (t.getTime() > Date.now()) t.setDate(t.getDate() - 1); // "21:00" after midnight means yesterday
+  if (!playTime(t.getTime())) toast('مفيش تسجيل خلص فيه الساعة ' + val + '. يمكن لسه بيتسجل، أو المراقبة كانت مقفولة.');
+};
+$('pbPlay').onclick = () => send(pbState && pbState.playing ? 'pb:pause' : 'pb:play');
+$('pbLive').onclick = () => send('pb:stop');
+$('pbBack').onclick = () => { if (pbState) send('pb:seek:' + Math.max(0, pbState.pos - 30000)); };
+$('pbFwd').onclick = () => { if (pbState) send('pb:seek:' + Math.min(pbState.dur - 1000, pbState.pos + 30000)); };
+$('pbSpeed').onclick = () => {
+  const order = [1, 2, 4, 8];
+  const cur = (pbState && pbState.speed) || 1;
+  send('pb:speed:' + order[(order.indexOf(cur) + 1) % order.length]);
+};
+const seekEl = $('pbSeek');
+seekEl.addEventListener('input', () => {
+  seeking = true;
+  if (pbState && pbState.dur) $('pbPos').textContent = dur((seekEl.value / 1000) * pbState.dur);
+});
+seekEl.addEventListener('change', () => {
+  if (pbState && pbState.dur) send('pb:seek:' + Math.round((seekEl.value / 1000) * pbState.dur));
+  setTimeout(() => { seeking = false; }, 1500);
+});
+
+// ───── zoom: two fingers to zoom, one to move, double tap to zoom in/out ─────
+let zs = 1, zx = 0, zy = 0;
+const pts = new Map();
+let pinch = null, lastTap = 0;
+function applyZoom() {
+  const st = $('stage');
+  const w = st.clientWidth, h = st.clientHeight;
+  zs = Math.min(5, Math.max(1, zs));
+  zx = Math.min(0, Math.max(w - w * zs, zx));
+  zy = Math.min(0, Math.max(h - h * zs, zy));
+  if (zs === 1) { zx = 0; zy = 0; }
+  v.style.transform = zs === 1 ? '' : `translate(${zx}px, ${zy}px) scale(${zs})`;
+  // Not zoomed: a swipe on the video still scrolls the page. Zoomed: it moves the picture.
+  st.style.touchAction = zs === 1 ? 'pan-y' : 'none';
+  $('zoomtag').classList.toggle('hidden', zs === 1);
+  $('zoomtag').textContent = '🔍 ' + zs.toFixed(1) + '×';
+}
+function zoomAt(cx, cy, ns) {
+  const r = $('stage').getBoundingClientRect();
+  const x = cx - r.left, y = cy - r.top;
+  zx = x - ((x - zx) * ns) / zs;
+  zy = y - ((y - zy) * ns) / zs;
+  zs = ns;
+  applyZoom();
+}
+const stageEl = $('stage');
+stageEl.addEventListener('pointerdown', (e) => {
+  if (e.target.closest('button')) return;
+  pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pts.size === 2) {
+    const [a, b] = [...pts.values()];
+    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), s: zs };
+  }
+  const now = Date.now();
+  if (pts.size === 1 && now - lastTap < 300) zoomAt(e.clientX, e.clientY, zs > 1 ? 1 : 2.5);
+  lastTap = now;
+});
+stageEl.addEventListener('pointermove', (e) => {
+  const p = pts.get(e.pointerId);
+  if (!p) return;
+  const nx = e.clientX, ny = e.clientY;
+  if (pts.size === 2 && pinch) {
+    pts.set(e.pointerId, { x: nx, y: ny });
+    const [a, b] = [...pts.values()];
+    zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, pinch.s * (Math.hypot(a.x - b.x, a.y - b.y) / pinch.d));
+  } else if (pts.size === 1 && zs > 1) {
+    zx += nx - p.x;
+    zy += ny - p.y;
+    pts.set(e.pointerId, { x: nx, y: ny });
+    applyZoom();
+  }
+});
+['pointerup', 'pointercancel', 'pointerleave'].forEach((n) => stageEl.addEventListener(n, (e) => {
+  pts.delete(e.pointerId);
+  if (pts.size < 2) pinch = null;
+}));
+stageEl.addEventListener('wheel', (e) => { e.preventDefault(); zoomAt(e.clientX, e.clientY, zs * (e.deltaY < 0 ? 1.2 : 1 / 1.2)); }, { passive: false });
 
 // ───── clock, screen wake, background ─────
 setInterval(() => { $('clock').textContent = new Date().toLocaleTimeString('en-GB', { hour12: false }); }, 1000);

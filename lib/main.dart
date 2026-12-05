@@ -9,6 +9,7 @@ import 'screens/onboarding_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/scheduler_tab.dart';
 import 'screens/voice_tab.dart';
+import 'screens/watch_tab.dart';
 import 'services/hub_bridge.dart';
 
 void main() {
@@ -49,6 +50,7 @@ class CoverHomeScreen extends StatefulWidget {
 class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingObserver {
   final _bridge = HubBridge.instance;
   int _tabIndex = 0;
+  bool _startTabChosen = false;
   bool _hasPermissions = false;
   bool _checked = false;
   bool? _onboarded;
@@ -135,6 +137,13 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
       final cfg = Map<String, dynamic>.from((st['config'] as Map?) ?? {});
       _autoDimMin = (cfg['autoDimMin'] as int?) ?? 2;
       _screenOffAfterDim = cfg['screenOffAfterDim'] != false;
+      // A phone used to watch other cameras (not recording itself) opens on "مشاهدة".
+      if (!_startTabChosen) {
+        _startTabChosen = true;
+        if (st['running'] != true && (await _bridge.watchList()).isNotEmpty && mounted) {
+          setState(() => _tabIndex = 5);
+        }
+      }
     } catch (_) {}
     _onUserActivity();
   }
@@ -343,6 +352,7 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                             onBlackoutChanged: _setBlackout,
                           ),
                           const GalleryTab(),
+                          WatchTab(active: _tabIndex == 5),
                         ],
                       ),
                     ),
@@ -361,6 +371,7 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                             _navItem(2, Icons.mic, 'صوت'),
                             _navItem(3, Icons.schedule, 'مراقبة'),
                             _navItem(4, Icons.photo_library, 'استوديو'),
+                            _navItem(5, Icons.live_tv, 'مشاهدة'),
                             InkWell(
                               onTap: _openSettings,
                               child: const Padding(
@@ -729,16 +740,16 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
       borderRadius: BorderRadius.circular(14),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
         decoration: BoxDecoration(
           color: selected ? Fg.accentSoft : Colors.transparent,
           borderRadius: BorderRadius.circular(14),
         ),
-        child: Row(
+        // Icon above the label: six tabs fit across even a narrow screen.
+        child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 16, color: selected ? Fg.accent : Fg.soft),
-            const SizedBox(width: 3),
+            Icon(icon, size: 18, color: selected ? Fg.accent : Fg.soft),
             Text(
               label,
               style: TextStyle(

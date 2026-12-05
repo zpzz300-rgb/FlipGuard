@@ -135,8 +135,13 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         var pttSince = 0L
         var ticks = 0
         var facesSent = ""
+        var player: ClipPlayer? = null
         val tasks = ArrayList<ScheduledFuture<*>?>()
     }
+
+    /** True while a recording plays into the stream instead of the camera picture. */
+    @Volatile
+    private var playback = false
 
     private var session: Session? = null
 
@@ -160,9 +165,22 @@ class LiveStreamer(ctx: Context, private val host: Host) {
             isDaemon = true
             start()
         }
+        publishPresence(true)
+    }
+
+    /**
+     * "The camera is on / went off at 09:59, back at 12:00": kept by the relay for 12 h, so a
+     * viewer that finds nobody answering can say why instead of just "no answer".
+     */
+    private fun publishPresence(on: Boolean) {
+        val m = JSONObject().put("v", V).put("t", "presence").put("on", on).put("ts", System.currentTimeMillis())
+        if (!on) m.put("next", CctvPrefs.nextWindowStartMs(app))
+        m.put("name", CctvPrefs.camLabel(app).ifBlank { "FlipGuard" })
+        publish(m)
     }
 
     fun stop() {
+        if (running) publishPresence(false)
         running = false
         try {
             conn?.disconnect()
@@ -308,6 +326,7 @@ class LiveStreamer(ctx: Context, private val host: Host) {
             publish(msg("busy", sid).put("msg", "الموبايل سخن (${"%.0f".format(temp)}°C). البث هيرجع لما يبرد."))
             return
         }
+        android.util.Log.i("FlipGuard", "live: new viewer" + if (session != null) " (replaces the one watching)" else "")
         closeSession("فيه حد تاني فتح البث دلوقتي")
         if (!ensureFactory()) {
             publish(msg("busy", sid).put("msg", "البث المباشر مش شغال على الموبايل ده"))
@@ -394,6 +413,9 @@ class LiveStreamer(ctx: Context, private val host: Host) {
                 e.maxFramerate = if (saver) 10 else 15
                 e.scaleResolutionDownBy = if (saver) 2.0 else 1.0
             }
+            // A camera is about seeing faces and hands: when the network or the CPU is short,
+            // drop frames per second, not sharpness.
+            p.degradationPreference = org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
             sender.setParameters(p)
         } catch (_: Exception) {
         }
@@ -414,6 +436,7 @@ class LiveStreamer(ctx: Context, private val host: Host) {
                 if (s.connected) return
                 s.connected = true
                 s.connectedAt = System.currentTimeMillis()
+                android.util.Log.i("FlipGuard", "live: viewer connected")
                 streaming = true
                 host.onViewerChanged(true)
                 val max = CctvPrefs.liveMaxMs(app)
@@ -468,7 +491,11 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         st.put("flash", CctvPrefs.allowFlash(app))
         st.put("mic", CctvPrefs.liveAudio(app))
         st.put("armed", CctvPrefs.alertsArmed(app))
+        // What this camera version can do, so a newer viewer page only shows working buttons.
+        st.put("feat", "siren,say,clips")
+        st.put("siren", ShopSpeaker.sirenOn)
         sendDc(s, st)
+        s.player?.let { sendDc(s, it.state()) }
         // Dashboard: right away, then every 30 s.
         if (s.ticks++ % 6 == 0) sendDash(s)
     }
@@ -590,7 +617,85 @@ class LiveStreamer(ctx: Context, private val host: Host) {
                 }
             }
             "bye" -> closeSession(null)
+            "siren" -> {
+                if (!CctvPrefs.allowTalk(app)) {
+                    sendDc(s, note("الصوت من بعيد مقفول من إعدادات التطبيق"))
+                    return
+                }
+                ShopSpeaker.siren(app, 15)
+                DailyStats.event(app, "🚨", "الصفارة اشتغلت من البث المباشر")
+                sendDc(s, note("🚨 الصفارة شغالة 15 ثانية"))
+                tick(s)
+            }
+            "siren:0" -> {
+                ShopSpeaker.stopSiren()
+                sendDc(s, note("🔕 الصفارة وقفت"))
+                tick(s)
+            }
+            "clips" -> io {
+                val items = ClipPlayer.list(app)
+                post { if (session === s) sendDc(s, JSONObject().put("type", "clips").put("items", items)) }
+            }
+            "pb:stop" -> {
+                stopPlayback(s)
+                sendDc(s, JSONObject().put("type", "pb").put("on", false))
+            }
+            "pb:pause" -> s.player?.pause(true)
+            "pb:play" -> s.player?.pause(false)
+            else -> when {
+                text.startsWith("say:") -> {
+                    val words = text.removePrefix("say:").trim().take(200)
+                    if (words.isEmpty()) return
+                    if (!CctvPrefs.allowTalk(app)) {
+                        sendDc(s, note("الصوت من بعيد مقفول من إعدادات التطبيق"))
+                        return
+                    }
+                    ShopSpeaker.say(app, words)
+                    sendDc(s, note("🗣️ الموبايل بيقول: $words"))
+                }
+                text.startsWith("play:") -> {
+                    val parts = text.split(':')
+                    val id = parts.getOrNull(1)?.toLongOrNull() ?: return
+                    val at = parts.getOrNull(2)?.toLongOrNull() ?: 0L
+                    startPlayback(s, id, at)
+                }
+                text.startsWith("pb:seek:") -> text.removePrefix("pb:seek:").toLongOrNull()?.let { s.player?.seek(it) }
+                text.startsWith("pb:speed:") -> text.removePrefix("pb:speed:").toDoubleOrNull()?.let { s.player?.setSpeed(it) }
+            }
         }
+    }
+
+    private fun startPlayback(s: Session, id: Long, atMs: Long) {
+        s.player?.let { p ->
+            if (p.clipId == id) {
+                p.seek(atMs)
+                p.pause(false)
+                return
+            }
+        }
+        stopPlayback(s)
+        val p = ClipPlayer(
+            app, id, atMs,
+            sink = { img, rot -> pushImage(img, rot) },
+            onState = { st ->
+                post {
+                    if (session === s && s.player?.clipId == id) {
+                        if (!st.optBoolean("on", true)) stopPlayback(s) // could not open: back to live
+                        sendDc(s, st)
+                    }
+                }
+            }
+        )
+        s.player = p
+        playback = true
+        p.start()
+    }
+
+    private fun stopPlayback(s: Session) {
+        val p = s.player ?: return
+        s.player = null
+        playback = false
+        p.stop()
     }
 
     private fun releasePtt(s: Session) {
@@ -614,6 +719,7 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         session = null
         streaming = false
         s.tasks.forEach { it?.cancel(false) }
+        stopPlayback(s)
         releasePtt(s)
         try {
             s.dc?.unregisterObserver()
@@ -771,21 +877,43 @@ class LiveStreamer(ctx: Context, private val host: Host) {
 
     /** Called on the camera analysis thread for every frame; must not close [image]. */
     fun onFrame(image: ImageProxy) {
-        if (!streaming) return
+        if (!streaming || playback) return
         val now = System.nanoTime()
         if (now - lastFrameNs < frameIntervalNs) return
         lastFrameNs = now
+        val p = image.planes
+        pushI420(
+            image.width, image.height, image.imageInfo.rotationDegrees, now,
+            arrayOf(p[0].buffer, p[1].buffer, p[2].buffer),
+            intArrayOf(p[0].rowStride, p[1].rowStride, p[2].rowStride),
+            intArrayOf(p[0].pixelStride, p[1].pixelStride, p[2].pixelStride)
+        )
+    }
+
+    /** A picture of a recording being played back (decoder thread). Must not close [image]. */
+    private fun pushImage(image: android.media.Image, rotation: Int) {
+        if (!streaming || !playback) return
+        val crop = image.cropRect
+        val p = image.planes
+        if (p.size < 3) return
+        pushI420(
+            crop.width(), crop.height(), rotation, System.nanoTime(),
+            arrayOf(p[0].buffer, p[1].buffer, p[2].buffer),
+            intArrayOf(p[0].rowStride, p[1].rowStride, p[2].rowStride),
+            intArrayOf(p[0].pixelStride, p[1].pixelStride, p[2].pixelStride)
+        )
+    }
+
+    private fun pushI420(w: Int, h: Int, rotation: Int, tsNs: Long, planes: Array<ByteBuffer>, rs: IntArray, ps: IntArray) {
         synchronized(frameLock) {
             val src = videoSource ?: return
-            val w = image.width
-            val h = image.height
             val buf = JavaI420Buffer.allocate(w, h)
             var handed = false
             try {
-                copyPlane(image.planes[0], buf.dataY, buf.strideY, w, h)
-                copyPlane(image.planes[1], buf.dataU, buf.strideU, (w + 1) / 2, (h + 1) / 2)
-                copyPlane(image.planes[2], buf.dataV, buf.strideV, (w + 1) / 2, (h + 1) / 2)
-                val frame = VideoFrame(buf, image.imageInfo.rotationDegrees, now)
+                copyPlane(planes[0], rs[0], ps[0], buf.dataY, buf.strideY, w, h)
+                copyPlane(planes[1], rs[1], ps[1], buf.dataU, buf.strideU, (w + 1) / 2, (h + 1) / 2)
+                copyPlane(planes[2], rs[2], ps[2], buf.dataV, buf.strideV, (w + 1) / 2, (h + 1) / 2)
+                val frame = VideoFrame(buf, rotation, tsNs)
                 handed = true
                 src.capturerObserver.onFrameCaptured(frame)
                 frame.release()
@@ -798,10 +926,7 @@ class LiveStreamer(ctx: Context, private val host: Host) {
     private var rowScratch = ByteArray(0)
     private var outScratch = ByteArray(0)
 
-    private fun copyPlane(plane: ImageProxy.PlaneProxy, dst: ByteBuffer, dstStride: Int, w: Int, h: Int) {
-        val src = plane.buffer
-        val rs = plane.rowStride
-        val ps = plane.pixelStride
+    private fun copyPlane(src: ByteBuffer, rs: Int, ps: Int, dst: ByteBuffer, dstStride: Int, w: Int, h: Int) {
         if (ps == 1 && src.isDirect && src.capacity() >= rs * (h - 1) + w) {
             YuvHelper.copyPlane(src, rs, dst, dstStride, w, h)
             return

@@ -33,14 +33,16 @@ object ShopSpeaker {
 
     /** Raises the media volume to the "talk volume" until the matching [endLoud]. Nests. */
     @Synchronized
-    fun beginLoud(ctx: Context) {
+    fun beginLoud(ctx: Context, percent: Int = -1) {
         val a = am(ctx)
-        if (activeJobs == 0) {
-            savedVolume = a.getStreamVolume(AudioManager.STREAM_MUSIC)
-            val max = a.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            val pct = CctvPrefs.talkVolume(ctx)
+        val max = a.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val pct = if (percent > 0) percent else CctvPrefs.talkVolume(ctx)
+        if (activeJobs == 0) savedVolume = a.getStreamVolume(AudioManager.STREAM_MUSIC)
+        // Raise only: a quieter job starting during the siren must not turn it down.
+        val want = (max * pct / 100).coerceIn(1, max)
+        if (activeJobs == 0 || want > a.getStreamVolume(AudioManager.STREAM_MUSIC)) {
             try {
-                a.setStreamVolume(AudioManager.STREAM_MUSIC, (max * pct / 100).coerceIn(1, max), 0)
+                a.setStreamVolume(AudioManager.STREAM_MUSIC, want, 0)
             } catch (_: Exception) {
             }
         }
@@ -155,6 +157,75 @@ object ShopSpeaker {
             }
         }
         return out
+    }
+
+    @Volatile
+    private var sirenUntil = 0L
+
+    val sirenOn: Boolean get() = System.currentTimeMillis() < sirenUntil
+
+    fun stopSiren() {
+        sirenUntil = 0L
+    }
+
+    /**
+     * A loud rising-and-falling alarm for [seconds], at full media volume, to scare off a
+     * thief. Calling it again while it sounds just makes it last longer.
+     */
+    fun siren(ctx: Context, seconds: Int = 15) {
+        val app = ctx.applicationContext
+        val already = sirenOn
+        sirenUntil = System.currentTimeMillis() + seconds.coerceIn(3, 60) * 1000L
+        if (already) return
+        Thread {
+            val rate = 22050
+            val block = rate / 10
+            val pcm = ShortArray(block)
+            var phase = 0.0
+            var t = 0.0
+            beginLoud(app, 100)
+            var track: AudioTrack? = null
+            try {
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA) // the stream beginLoud turns up
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(rate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(block * 4)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                track.play()
+                while (System.currentTimeMillis() < sirenUntil) {
+                    for (i in 0 until block) {
+                        // Wail between 650 and 1500 Hz every 1.4 s; a slightly square wave carries further.
+                        val f = 1075 + 425 * sin(2 * PI * t / 1.4)
+                        phase += 2 * PI * f / rate
+                        val s = sin(phase)
+                        val shaped = (s * 1.6).coerceIn(-1.0, 1.0)
+                        pcm[i] = (shaped * 0.9 * Short.MAX_VALUE).toInt().toShort()
+                        t += 1.0 / rate
+                    }
+                    track.write(pcm, 0, block)
+                }
+            } catch (_: Exception) {
+            } finally {
+                try {
+                    track?.stop()
+                    track?.release()
+                } catch (_: Exception) {
+                }
+                endLoud(app)
+            }
+        }.start()
     }
 
     /** Plays an audio file (e.g. a Telegram voice note) after a short chime. */

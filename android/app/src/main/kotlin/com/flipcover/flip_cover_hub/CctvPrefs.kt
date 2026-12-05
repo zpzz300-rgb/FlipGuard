@@ -331,6 +331,21 @@ object CctvPrefs {
         }
     }
 
+    /** When the schedule starts recording next (ms), or 0 when there is no schedule. */
+    fun nextWindowStartMs(ctx: Context): Long {
+        if (!isSchedulerEnabled(ctx)) return 0L
+        val now = System.currentTimeMillis()
+        return getWindows(ctx).filter { it.enabled }.minOfOrNull { w ->
+            Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, w.startHour)
+                set(Calendar.MINUTE, w.startMin)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                if (timeInMillis <= now) add(Calendar.DAY_OF_YEAR, 1)
+            }.timeInMillis
+        } ?: 0L
+    }
+
     fun rescheduleAllAlarms(ctx: Context) {
         val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val windows = getWindows(ctx)

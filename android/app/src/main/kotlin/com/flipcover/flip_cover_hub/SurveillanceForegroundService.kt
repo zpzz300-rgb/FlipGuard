@@ -1298,8 +1298,10 @@ class SurveillanceForegroundService : LifecycleService() {
     }
 
     /** One line in logcat (tag FlipGuard) so a phone's history can be read over ADB. */
+    // Arabic-locale phones format numbers as ٤٢٫٢: keep the log readable with 0-9.
     private fun log(msg: String) {
-        android.util.Log.i("FlipGuard", msg)
+        val ascii = msg.map { c -> if (c in '٠'..'٩') '0' + (c - '٠') else if (c == '٫') '.' else c }.joinToString("")
+        android.util.Log.i("FlipGuard", ascii)
     }
 
     /** True when the phone is already at the heat limit as a session starts. */

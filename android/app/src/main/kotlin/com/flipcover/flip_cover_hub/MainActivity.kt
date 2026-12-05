@@ -557,6 +557,53 @@ class MainActivity : FlutterActivity() {
                         SurveillanceForegroundService.refreshRemote(this)
                         result.success(CctvPrefs.liveUrl(this))
                     }
+                    // ── Watch another camera (v2.3): pairing code, QR, saved cameras ──
+                    "pairHostStart" -> bgExecutor.execute {
+                        val st = PairingManager.startHost(this)
+                        runOnUiThread { result.success(st) }
+                    }
+                    "pairHostStatus" -> result.success(PairingManager.hostStatus(this))
+                    "pairHostStop" -> {
+                        PairingManager.stopHost()
+                        result.success(true)
+                    }
+                    "pairJoin" -> {
+                        val code = call.argument<String>("code") ?: ""
+                        bgExecutor.execute {
+                            val r = PairingManager.join(this, code)
+                            runOnUiThread { result.success(r) }
+                        }
+                    }
+                    "scanQr" -> {
+                        pendingScan?.success(mapOf("ok" to false))
+                        pendingScan = result
+                        try {
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(Intent(this, ScanActivity::class.java), ScanActivity.REQ)
+                        } catch (_: Exception) {
+                            pendingScan = null
+                            result.success(mapOf("ok" to false, "msg" to "الكاميرا مش متاحة"))
+                        }
+                    }
+                    "watchAddLink" -> {
+                        val cam = PairingManager.parseLink(call.argument<String>("text"))
+                        if (cam == null) {
+                            result.success(mapOf("ok" to false, "msg" to "ده مش لينك بث FlipGuard"))
+                        } else {
+                            PairingManager.save(this, cam)
+                            result.success(mapOf("ok" to true, "name" to cam.optString("name"), "id" to cam.optString("id")))
+                        }
+                    }
+                    "watchList" -> result.success(PairingManager.list(this))
+                    "watchRemove" -> {
+                        PairingManager.remove(this, call.argument<String>("id") ?: "")
+                        result.success(true)
+                    }
+                    "watchRename" -> {
+                        PairingManager.rename(this, call.argument<String>("id") ?: "", call.argument<String>("name") ?: "")
+                        result.success(true)
+                    }
+                    "watchOpen" -> result.success(ViewerActivity.open(this, call.argument<String>("id") ?: ""))
                     "cctvZoneSnapshot" -> {
                         // A fresh photo from the running CCTV camera, else the last one we saw.
                         bgExecutor.execute {
@@ -684,7 +731,20 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == DriveUploader.REQ_AUTH) DriveUploader.handleAuthResult(this, data)
+        if (requestCode == ScanActivity.REQ) {
+            val r = pendingScan ?: return
+            pendingScan = null
+            val cam = if (resultCode == RESULT_OK) PairingManager.parseLink(data?.getStringExtra("text")) else null
+            if (cam == null) {
+                r.success(mapOf("ok" to false))
+            } else {
+                PairingManager.save(this, cam)
+                r.success(mapOf("ok" to true, "name" to cam.optString("name"), "id" to cam.optString("id")))
+            }
+        }
     }
+
+    private var pendingScan: MethodChannel.Result? = null
 
     override fun onPause() {
         CameraEngine.onActivityBackgrounded(this)
