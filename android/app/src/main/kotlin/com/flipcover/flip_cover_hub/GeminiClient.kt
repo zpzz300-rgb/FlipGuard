@@ -72,18 +72,28 @@ object GeminiClient {
         if (text != null) return true to "✓ المفتاح شغال"
         if (err != null && err.startsWith(BUSY)) {
             return when (keyListsModels(k)) {
-                true -> true to "✓ المفتاح سليم واتحفظ. سيرفر جوجل زحمة دلوقتي (خطأ 503)، والتطبيق هيحاول تاني لوحده"
+                true -> true to "✓ المفتاح سليم واتحفظ. جوجل زحمة دلوقتي، والتطبيق هيستخدمه لوحده أول ما يفضى"
                 false -> false to "المفتاح غلط أو مش متفعّل"
-                null -> false to "$err. جرّب كمان شوية"
+                // Google is down for this check too: a key that looks right is kept anyway,
+                // instead of refusing every key while their servers are busy.
+                null -> if (looksLikeKey(k)) true to "✓ المفتاح اتحفظ. جوجل مش بيرد دلوقتي، وهيتجرب لوحده بعدين"
+                else false to "$err. جرّب كمان شوية"
             }
         }
+        // 429 = the key works but is out of requests for now: keep it.
+        if (err != null && err.startsWith("خلص الرصيد")) return true to "✓ المفتاح سليم واتحفظ، بس $err. هيشتغل لما الحد يتجدد"
         return false to (err ?: "مفيش رد")
     }
 
     private const val BUSY = "سيرفر جوجل زحمة"
 
     // Tried in order: when one model is overloaded (503) or gone (404), the next one answers.
-    private val MODELS = listOf("gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash-lite")
+    private val MODELS = listOf(
+        "gemini-flash-latest", "gemini-3-flash-preview", "gemini-2.5-flash",
+        "gemini-flash-lite-latest", "gemini-2.5-flash-lite", "gemini-2.0-flash"
+    )
+
+    private fun looksLikeKey(k: String) = k.length in 30..80 && k.none { it.isWhitespace() }
 
     /** true = key valid, false = key refused, null = could not tell. */
     private fun keyListsModels(key: String): Boolean? = try {
@@ -151,12 +161,16 @@ object GeminiClient {
                 } catch (_: Exception) {
                     null
                 }
+                // Never the key itself: model, code and Google's own reason, for adb logcat.
+                android.util.Log.w("GeminiClient", "model=$model http=$code msg=${msg?.take(200)}")
                 return null to when (code) {
-                    400, 401, 403 -> "المفتاح غلط أو مش متفعّل" + (msg?.let { " ($it)" } ?: "")
+                    400 -> if (msg != null && msg.contains("location", true)) "جوجل مش بيدعم Gemini من البلد دي ($msg)"
+                    else "المفتاح غلط أو مش متفعّل" + (msg?.let { " ($it)" } ?: "")
+                    401, 403 -> "المفتاح غلط أو مش متفعّل" + (msg?.let { " ($it)" } ?: "")
                     429 -> "خلص الرصيد المجاني أو طلبات كتير ورا بعض"
                     404 -> "الموديل $model مش موجود"
                     500, 502, 503, 504 -> "$BUSY (خطأ $code)"
-                    else -> "خطأ $code"
+                    else -> "خطأ $code" + (msg?.let { " ($it)" } ?: "")
                 }
             }
             val out = StringBuilder()

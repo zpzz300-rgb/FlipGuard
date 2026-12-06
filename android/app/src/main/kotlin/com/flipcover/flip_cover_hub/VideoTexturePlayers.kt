@@ -43,6 +43,9 @@ class VideoTexturePlayers(
     private val players = HashMap<Long, Entry>()
     private val channel = MethodChannel(messenger, "flip_cover_hub/vplayer")
 
+    /** A video is open: the volume keys must change its volume, not take a photo. */
+    val hasPlayers: Boolean get() = players.isNotEmpty()
+
     init {
         channel.setMethodCallHandler { call, result ->
             try {

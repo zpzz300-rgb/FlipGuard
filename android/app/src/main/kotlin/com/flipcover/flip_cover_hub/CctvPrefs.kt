@@ -156,6 +156,8 @@ object CctvPrefs {
             "minFreeGb" to p.getFloat(KEY_MIN_FREE_GB, 20f).toDouble(),
             "thermalGuard" to p.getBoolean(KEY_THERMAL_GUARD, true),
             "motionOnly" to p.getBoolean(KEY_MOTION_ONLY, false),
+            // "wide" = 16:9 landscape video while the Flip stands upright (half folded).
+            "frame" to (p.getString("cctv_frame", "auto") ?: "auto"),
             "tgToken" to (p.getString(KEY_TG_TOKEN, "") ?: ""),
             "tgChatId" to (p.getString(KEY_TG_CHAT, "") ?: ""),
             "schedulerEnabled" to p.getBoolean(KEY_SCHEDULER_ENABLED, false),
@@ -338,6 +340,7 @@ object CctvPrefs {
         (map["minFreeGb"] as? Number)?.let { ed.putFloat(KEY_MIN_FREE_GB, it.toFloat()) }
         (map["thermalGuard"] as? Boolean)?.let { ed.putBoolean(KEY_THERMAL_GUARD, it) }
         (map["motionOnly"] as? Boolean)?.let { ed.putBoolean(KEY_MOTION_ONLY, it) }
+        (map["frame"] as? String)?.let { if (it == "auto" || it == "wide") ed.putString("cctv_frame", it) }
         (map["tgToken"] as? String)?.let { ed.putString(KEY_TG_TOKEN, it) }
         (map["tgChatId"] as? String)?.let { ed.putString(KEY_TG_CHAT, it) }
         (map["schedulerEnabled"] as? Boolean)?.let { ed.putBoolean(KEY_SCHEDULER_ENABLED, it) }

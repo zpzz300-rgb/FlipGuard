@@ -22,6 +22,7 @@ import android.provider.MediaStore
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import android.util.Range
+import android.util.Rational
 import android.util.Size
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2Interop
@@ -45,6 +46,7 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import org.json.JSONObject
 import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ViewPort
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -1373,6 +1375,9 @@ class SurveillanceForegroundService : LifecycleService() {
         val lensKey = remoteFront?.let { if (it) "front" else "back_main" } ?: (cfg["lensKey"] as? String ?: "back_main")
         val (qualityStr, fps) = effectiveQuality()
         val motionOnly = cfg["motionOnly"] as? Boolean ?: false
+        // Standing upright, the sensor's long side is vertical: a wide 16:9 picture is cut
+        // out of it, so the sensor runs one quality step higher to keep the detail.
+        val wide = cfg["frame"] == "wide"
 
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
@@ -1389,12 +1394,13 @@ class SurveillanceForegroundService : LifecycleService() {
                 }
 
                 val targetQuality = when (qualityStr) {
-                    "FHD" -> Quality.FHD
-                    "SD" -> Quality.SD
-                    else -> Quality.HD
+                    "FHD" -> if (wide) Quality.UHD else Quality.FHD
+                    "SD" -> if (wide) Quality.HD else Quality.SD
+                    else -> if (wide) Quality.FHD else Quality.HD
                 }
                 val qualitySelector = QualitySelector.fromOrderedList(
-                    listOf(targetQuality, Quality.HD, Quality.SD),
+                    (if (wide) listOf(targetQuality, Quality.FHD, Quality.HD, Quality.SD)
+                    else listOf(targetQuality, Quality.HD, Quality.SD)).distinct(),
                     FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
                 )
 
@@ -1408,6 +1414,7 @@ class SurveillanceForegroundService : LifecycleService() {
                 // Actually run the sensor at the chosen FPS. Before, "15 FPS" only lowered
                 // the bitrate while the camera kept processing 30 frames/s (extra heat).
                 val vidBuilder = VideoCapture.Builder(recorderBuilder.build())
+                if (wide) vidBuilder.setTargetRotation(android.view.Surface.ROTATION_0)
                 pickFrameRate(provider, selector, fps)?.let { vidBuilder.setTargetFrameRate(it) }
                 val vidCap = vidBuilder.build()
                 videoCapture = vidCap
@@ -1476,8 +1483,12 @@ class SurveillanceForegroundService : LifecycleService() {
                     lastMotionMs = System.currentTimeMillis()
                 }
 
+                var useWide = wide
                 fun group(withStamp: Boolean, withStill: Boolean): UseCaseGroup {
                     val b = UseCaseGroup.Builder().addUseCase(vidCap)
+                    // Upright phone, wide 16:9 cut: the video (and its timestamp) come out
+                    // like a phone held sideways, not a tall picture or one lying on its side.
+                    if (useWide) b.setViewPort(ViewPort.Builder(Rational(16, 9), android.view.Surface.ROTATION_0).build())
                     analysis?.let { b.addUseCase(it) }
                     if (withStill) b.addUseCase(still)
                     if (withStamp && stamp != null) b.addEffect(stamp.effect)
@@ -1510,6 +1521,21 @@ class SurveillanceForegroundService : LifecycleService() {
                             provider.unbindAll()
                             cam = provider.bindToLifecycle(this, selector, group(withStamp, false))
                             stillBound = false
+                            if (!withStamp) closeStamp()
+                            break
+                        } catch (e: Exception) {
+                            lastError = e
+                        }
+                    }
+                }
+                // The wide cut is a nicety: if the camera can't do it, record the normal way.
+                if (cam == null && useWide) {
+                    useWide = false
+                    for ((withStamp, withStill) in attempts) {
+                        try {
+                            provider.unbindAll()
+                            cam = provider.bindToLifecycle(this, selector, group(withStamp, withStill))
+                            stillBound = withStill
                             if (!withStamp) closeStamp()
                             break
                         } catch (e: Exception) {

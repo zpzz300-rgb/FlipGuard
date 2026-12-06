@@ -725,6 +725,8 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Volume keys (when not the shutter) change the media volume, even with a video paused.
+        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         UpdateManager.scheduleBackgroundChecks(this)
         handleAutoRecordIntent(intent)
         handleShowUpdateIntent(intent)
@@ -899,7 +901,10 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (volumeShutterEnabled && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+        // Shutter only on the camera tab with no video open; everywhere else the keys
+        // change the media volume (before, they were swallowed in the studio player too).
+        if (volumeShutterEnabled && videoPlayers?.hasPlayers != true &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
             emitEvent(mapOf("type" to "volume_shutter"))
             return true
         }

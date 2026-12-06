@@ -569,22 +569,21 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
               ],
             ),
             const SizedBox(height: 2),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
+            // Volume gets its own full-width row: inside the old sideways-scrolling row the
+            // scroll stole the slider's drag, so the volume barely moved.
+            Row(
+              children: [
                   _iconBtn(volIcon, () async {
                     setState(() => _muted = !_muted);
                     _keepMuted = _muted;
                     await _applyVolume();
                     _kickHide();
                   }, color: _muted ? Colors.redAccent : Colors.white, tip: 'كتم'),
-                  SizedBox(
-                    width: 120,
+                  Expanded(
                     child: SliderTheme(
                       data: SliderTheme.of(context).copyWith(
-                        trackHeight: 2.5,
-                        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                        trackHeight: 3,
+                        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
                       ),
                       child: Slider(
                         value: _muted ? 0 : _volume,
@@ -611,8 +610,21 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                       style: TextStyle(fontSize: 10, color: _volume > 1 && !_muted ? Colors.amberAccent : Colors.white70),
                     ),
                   ),
-                  if (!_hasAudio) const Text('الفيديو ده من غير صوت  ', textDirection: TextDirection.rtl, style: TextStyle(fontSize: 9, color: Colors.white38)),
-                  if (_speed > 4.01) const Text('السرعة العالية من غير صوت  ', textDirection: TextDirection.rtl, style: TextStyle(fontSize: 9, color: Colors.white38)),
+              ],
+            ),
+            if (!_hasAudio || _speed > 4.01)
+              Text(
+                !_hasAudio ? 'الفيديو ده من غير صوت' : 'السرعة العالية من غير صوت',
+                textDirection: TextDirection.rtl,
+                style: const TextStyle(fontSize: 9, color: Colors.white38),
+              ),
+            const SizedBox(height: 2),
+            // Every button visible at once (wraps to a second line), no sideways scrolling.
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 6,
+              runSpacing: 6,
+              children: [
                   PopupMenuButton<double>(
                     tooltip: 'السرعة',
                     initialValue: _speed,
@@ -623,22 +635,18 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                     ],
                     child: _chip('⚡ ${_fmtSpeed(_speed)}', active: _speed != 1.0),
                   ),
-                  const SizedBox(width: 4),
                   GestureDetector(
                     onTap: () => _setSpeed(slow ? 1.0 : 0.25),
                     child: _chip('🐢 بطيء', active: slow),
                   ),
-                  const SizedBox(width: 4),
                   GestureDetector(
                     onTap: () => _setFull(!_full),
                     child: _chip(_full ? '⤡ خروج' : '⛶ ملء الشاشة', active: _full),
                   ),
-                  const SizedBox(width: 4),
                   GestureDetector(
                     onTap: _toggleLandscape,
                     child: _chip('📱↔ بالعرض', active: _landscape),
                   ),
-                  const SizedBox(width: 4),
                   GestureDetector(
                     onTap: _toggleClipRecord,
                     child: _chip(
@@ -646,8 +654,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                       active: _clipStartMs != null,
                     ),
                   ),
-                ],
-              ),
+              ],
             ),
           ],
         ),

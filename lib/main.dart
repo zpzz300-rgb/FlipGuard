@@ -56,6 +56,14 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
   bool? _onboarded;
   bool _blackoutActive = false;
   bool _touchLocked = false;
+  int _shutterTab = -1;
+
+  /// Volume keys take a photo only on the camera tab; on the others they change the volume.
+  void _syncVolumeShutter() {
+    if (_shutterTab == _tabIndex) return;
+    _shutterTab = _tabIndex;
+    _bridge.setVolumeShutter(_tabIndex == 0);
+  }
 
   // Auto-dim: after N minutes without a touch the screen goes black, then (optionally)
   // the keep-screen-on flag is dropped so Android switches the display off. Recording
@@ -281,6 +289,7 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
     if (!_checked) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
+    _syncVolumeShutter();
 
     if (_onboarded == false) {
       return OnboardingScreen(
