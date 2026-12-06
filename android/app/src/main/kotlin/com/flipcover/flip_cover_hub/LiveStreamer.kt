@@ -171,6 +171,9 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         var dc: DataChannel? = null
         var photoBusy = false
         var lastLight = ""
+        var vcId = ""
+        var vcParts: Array<ByteArray?>? = null
+        var vcGot = 0
         var remoteAudio: org.webrtc.AudioTrack? = null
         var answerSent = false
         var connected = false
@@ -583,7 +586,7 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         st.put("mic", CctvPrefs.liveAudio(app))
         st.put("armed", CctvPrefs.alertsArmed(app))
         // What this camera version can do, so a newer viewer page only shows working buttons.
-        st.put("feat", "siren,say,clips,viewers,again,cam,hqsnap,speed16,lightfx,vol,gvoice")
+        st.put("feat", "siren,say,clips,viewers,again,cam,hqsnap,speed16,lightfx,vol,gvoice,vclip")
         st.put("siren", ShopSpeaker.sirenOn)
         val (vol, volMax) = ShopSpeaker.talkLevel(app)
         st.put("vol", vol).put("volMax", volMax)
@@ -648,6 +651,13 @@ class LiveStreamer(ctx: Context, private val host: Host) {
             }
 
             override fun onMessage(buffer: DataChannel.Buffer) {
+                if (buffer.binary) {
+                    // v2.6 voice clip pieces: "vc:id:i:n:ext\n" + raw audio bytes.
+                    if (buffer.data.remaining() > 17_000) return
+                    val raw = ByteArray(buffer.data.remaining()).also { buffer.data.get(it) }
+                    post { if (live(s)) onVoicePiece(s, raw) }
+                    return
+                }
                 val bytes = ByteArray(buffer.data.remaining()).also { buffer.data.get(it) }
                 if (bytes.size > 512) return
                 val text = String(bytes, Charsets.UTF_8)
@@ -869,6 +879,66 @@ class LiveStreamer(ctx: Context, private val host: Host) {
                 }
                 text.startsWith("pb:seek:") -> text.removePrefix("pb:seek:").toLongOrNull()?.let { s.player?.seek(it) }
                 text.startsWith("pb:speed:") -> text.removePrefix("pb:speed:").toDoubleOrNull()?.let { s.player?.setSpeed(it) }
+            }
+        }
+    }
+
+    // ───────────────────────── voice clip (v2.6) ─────────────────────────
+
+    /**
+     * A recorded voice message arrives in pieces; it is played only once it is whole, so it
+     * sounds clean even when live push-to-talk would break up on a weak connection.
+     */
+    private fun onVoicePiece(s: Session, raw: ByteArray) {
+        val nl = raw.indexOfFirst { it == '\n'.code.toByte() }
+        if (nl !in 1..64) return
+        val head = String(raw, 0, nl, Charsets.US_ASCII).split(':')
+        if (head.size != 5 || head[0] != "vc") return
+        val id = head[1].take(16)
+        val i = head[2].toIntOrNull() ?: return
+        val n = head[3].toIntOrNull() ?: return
+        val ext = head[4].takeIf { it in setOf("webm", "ogg", "m4a") } ?: return
+        if (n !in 1..64 || i !in 0 until n) return
+        fun vc(st: String, msg: String? = null) =
+            sendDc(s, JSONObject().put("type", "vc").put("id", id).put("st", st).apply { if (msg != null) put("msg", msg) })
+        if (!CctvPrefs.allowTalk(app)) {
+            if (i == 0) vc("err", "الصوت من بعيد مقفول من إعدادات التطبيق")
+            return
+        }
+        if (s.vcId != id || s.vcParts?.size != n) {
+            s.vcId = id
+            s.vcParts = arrayOfNulls(n)
+            s.vcGot = 0
+        }
+        val parts = s.vcParts ?: return
+        if (parts[i] == null) {
+            parts[i] = raw.copyOfRange(nl + 1, raw.size)
+            s.vcGot++
+        }
+        if (s.vcGot < n) return
+        s.vcParts = null
+        s.vcId = ""
+        val who = s.who
+        io {
+            val file = try {
+                val dir = java.io.File(app.cacheDir, "voice_in").apply { mkdirs() }
+                dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(5)?.forEach { it.delete() }
+                java.io.File(dir, "vc_${System.currentTimeMillis()}.$ext").apply {
+                    outputStream().use { o -> parts.forEach { p -> o.write(p ?: ByteArray(0)) } }
+                }
+            } catch (_: Exception) {
+                null
+            }
+            post {
+                if (file == null) {
+                    if (live(s)) vc("err", "ما قدرتش أحفظ المقطع")
+                    return@post
+                }
+                if (live(s)) vc("got")
+                DailyStats.event(app, "🎙️", "مقطع صوتي من البث ($who)")
+                ShopSpeaker.playFile(app, file) { ok ->
+                    post { if (live(s)) vc(if (ok) "played" else "err", if (ok) null else "الموبايل ما قدرش يشغّل نوع الصوت ده") }
+                }
             }
         }
     }

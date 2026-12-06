@@ -19,8 +19,6 @@ import java.util.Locale
  * predictable. Blocking calls: worker threads only.
  */
 object GeminiClient {
-    // Google's alias for its current Flash model, so the app keeps working as models change.
-    private const val MODEL = "gemini-flash-latest"
     private const val URL_FMT = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent"
     private const val AI_PREFS = "flip_ai_prefs" // shared with the camera tab's AI settings
 
@@ -63,13 +61,66 @@ object GeminiClient {
         return call(k, small).first
     }
 
-    /** Checks a key with a tiny text request: (ok, message). */
+    /**
+     * Checks a key with a tiny text request: (ok, message). Google's "503 overloaded" says
+     * nothing about the key, so then the key is checked by listing models (no AI call): a key
+     * that lists fine is kept, and the alerts simply retry later.
+     */
     fun test(key: String): Pair<Boolean, String> {
-        val (text, err) = call(key.trim(), null, "قول كلمة واحدة: تمام")
-        return if (text != null) true to "✓ المفتاح شغال" else false to (err ?: "مفيش رد")
+        val k = key.trim()
+        val (text, err) = call(k, null, "قول كلمة واحدة: تمام")
+        if (text != null) return true to "✓ المفتاح شغال"
+        if (err != null && err.startsWith(BUSY)) {
+            return when (keyListsModels(k)) {
+                true -> true to "✓ المفتاح سليم واتحفظ. سيرفر جوجل زحمة دلوقتي (خطأ 503)، والتطبيق هيحاول تاني لوحده"
+                false -> false to "المفتاح غلط أو مش متفعّل"
+                null -> false to "$err. جرّب كمان شوية"
+            }
+        }
+        return false to (err ?: "مفيش رد")
+    }
+
+    private const val BUSY = "سيرفر جوجل زحمة"
+
+    // Tried in order: when one model is overloaded (503) or gone (404), the next one answers.
+    private val MODELS = listOf("gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash-lite")
+
+    /** true = key valid, false = key refused, null = could not tell. */
+    private fun keyListsModels(key: String): Boolean? = try {
+        val c = URL("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1").openConnection() as HttpURLConnection
+        c.connectTimeout = 10_000
+        c.readTimeout = 15_000
+        c.setRequestProperty("x-goog-api-key", key)
+        val code = c.responseCode
+        c.disconnect()
+        when (code) {
+            in 200..299 -> true
+            400, 401, 403 -> false
+            else -> null
+        }
+    } catch (_: Exception) {
+        null
     }
 
     private fun call(key: String, jpeg: ByteArray?, prompt: String = PROMPT): Pair<String?, String?> {
+        var last: Pair<String?, String?> = null to "مفيش رد"
+        for (model in MODELS) {
+            for (attempt in 0..1) {
+                val r = callOnce(model, key, jpeg, prompt)
+                if (r.first != null) return r
+                last = r
+                val err = r.second ?: ""
+                if (!err.startsWith(BUSY)) break // only "busy" is worth a second try
+                Thread.sleep(if (attempt == 0) 1500L else 0L)
+            }
+            val err = last.second ?: ""
+            // Key refused / quota / no network: another model won't help.
+            if (!err.startsWith(BUSY) && !err.startsWith("الموديل")) return last
+        }
+        return last
+    }
+
+    private fun callOnce(model: String, key: String, jpeg: ByteArray?, prompt: String): Pair<String?, String?> {
         return try {
             val parts = JSONArray().put(JSONObject().put("text", prompt))
             if (jpeg != null) {
@@ -83,7 +134,7 @@ object GeminiClient {
             val body = JSONObject()
                 .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
                 .put("generationConfig", JSONObject().put("maxOutputTokens", 200).put("temperature", 0.3))
-            val c = URL(URL_FMT.format(MODEL)).openConnection() as HttpURLConnection
+            val c = URL(URL_FMT.format(model)).openConnection() as HttpURLConnection
             c.requestMethod = "POST"
             c.doOutput = true
             c.connectTimeout = 10_000
@@ -103,6 +154,8 @@ object GeminiClient {
                 return null to when (code) {
                     400, 401, 403 -> "المفتاح غلط أو مش متفعّل" + (msg?.let { " ($it)" } ?: "")
                     429 -> "خلص الرصيد المجاني أو طلبات كتير ورا بعض"
+                    404 -> "الموديل $model مش موجود"
+                    500, 502, 503, 504 -> "$BUSY (خطأ $code)"
                     else -> "خطأ $code"
                 }
             }

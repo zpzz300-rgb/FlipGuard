@@ -210,6 +210,7 @@
     <button id="snap" class="btn" disabled>📸 صورة</button>
     <button id="siren" class="btn siren hidden" disabled>🚨 صفارة</button>
     <button id="say" class="btn hidden" disabled>🗣️ قول</button>
+    <button id="vclip" class="btn hidden" disabled>🎙️ ابعت مقطع صوت</button>
     <button id="clipsBtn" class="btn hidden" disabled>🎬 التسجيلات</button>
     <button id="pip" class="btn hidden" disabled>🗔 شاشة صغيرة</button>
   </div>
@@ -273,6 +274,19 @@
   <p class="foot">الفيديو بيوصل من موبايل الكاميرا لموبايلك على طول ومتشفّر.<span class="warn"><br>متبعتش اللينك ده لحد: اللي معاه اللينك يقدر يتفرج.</span><br>صباعين على الصورة = تكبير · دوس مرتين = تكبير/رجوع</p>
 </main>
 <div id="toast" class="toast"></div>
+<div id="vcSheet" class="sheet hidden" role="dialog" aria-label="ابعت مقطع صوت">
+  <div>
+    <h3>🎙️ سجّل مقطع وابعته</h3>
+    <p class="note" style="font-size:16px">المقطع بيوصل كامل الأول، وبعدين يشتغل هناك بصوت عالي وواضح (من غير تقطيع). لحد دقيقتين.</p>
+    <button id="vcRec" class="ptt" style="width:100%"><span class="mic">⏺️</span><span id="vcRecText">دوس هنا وابدأ الكلام</span></button>
+    <audio id="vcPreview" controls class="hidden" style="width:100%;margin:10px 0"></audio>
+    <div id="vcProg" class="note" style="font-size:16px;font-weight:700"></div>
+    <div style="display:flex;gap:8px">
+      <button id="vcSend" class="btn big" style="flex:1" disabled>📤 ابعت</button>
+      <button id="vcClose" class="btn" style="flex:none;padding:0 20px">إلغاء</button>
+    </div>
+  </div>
+</div>
 <div id="saySheet" class="sheet hidden" role="dialog" aria-label="قول حاجة">
   <div>
     <h3>🗣️ الموبايل يقول بصوت عالي</h3>
@@ -397,6 +411,7 @@ function setControls(on) {
   $('arm').disabled = !on;
   $('siren').disabled = !on || !talkAllowed;
   $('say').disabled = !on || !talkAllowed;
+  $('vclip').disabled = !on || !talkAllowed;
   $('clipsBtn').disabled = !on;
   $('pip').disabled = !on;
   for (const b of $('lightBox').querySelectorAll('button')) b.disabled = !on || (!flashAllowed && b.dataset.l !== 'off');
@@ -412,6 +427,7 @@ function setControls(on) {
 function renderFeats() {
   $('siren').classList.toggle('hidden', !feats.has('siren'));
   $('say').classList.toggle('hidden', !feats.has('say'));
+  $('vclip').classList.toggle('hidden', !feats.has('vclip'));
   $('clipsBtn').classList.toggle('hidden', !feats.has('clips'));
   $('pip').classList.toggle('hidden', !inApp);
   $('camBox').classList.toggle('hidden', !feats.has('cam'));
@@ -926,6 +942,8 @@ function onControl(data) {
     renderPb(o);
   } else if (o.type === 'photo') {
     onPhoto(o);
+  } else if (o.type === 'vc') {
+    onVc(o);
   } else if (o.type === 'note') {
     toast(o.msg || '');
   } else if (o.type === 'end') {
@@ -1147,6 +1165,91 @@ function sayNow(text) {
 }
 document.querySelectorAll('.phrase').forEach((b) => { b.onclick = () => sayNow(b.textContent); });
 $('saySend').onclick = () => sayNow($('sayText').value);
+// ───── v2.6: recorded voice clip — sent whole, then played on the camera phone ─────
+let vcRec = null, vcBlob = null, vcStream = null, vcTimer = 0, vcStart = 0, vcSending = false;
+const VC_MAX_S = 120, VC_PIECE = 16000;
+function vcReset() {
+  if (vcRec && vcRec.state !== 'inactive') try { vcRec.stop(); } catch (e) {}
+  if (vcStream) vcStream.getTracks().forEach((t) => t.stop());
+  vcRec = null; vcStream = null; clearInterval(vcTimer);
+  $('vcRec').classList.remove('on');
+  $('vcRecText').textContent = vcBlob ? 'سجّل تاني' : 'دوس هنا وابدأ الكلام';
+  $('vcSend').disabled = !vcBlob || vcSending;
+}
+$('vclip').onclick = () => {
+  vcBlob = null; $('vcPreview').classList.add('hidden'); $('vcProg').textContent = '';
+  vcReset();
+  $('vcSheet').classList.remove('hidden');
+};
+$('vcClose').onclick = () => { vcReset(); $('vcSheet').classList.add('hidden'); };
+$('vcRec').onclick = async () => {
+  if (vcRec && vcRec.state === 'recording') { vcRec.stop(); return; }
+  if (typeof MediaRecorder === 'undefined') { toast('المتصفح ده مش بيسجّل صوت. جرّب كروم'); return; }
+  try {
+    vcStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (e) { toast('لازم تسمح للمتصفح يستخدم المايك'); return; }
+  const types = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4', 'audio/webm'];
+  const mt = types.find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
+  const chunks = [];
+  vcRec = new MediaRecorder(vcStream, mt ? { mimeType: mt, audioBitsPerSecond: 48000 } : undefined);
+  vcRec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  vcRec.onstop = () => {
+    vcBlob = chunks.length ? new Blob(chunks, { type: vcRec ? vcRec.mimeType : mt }) : null;
+    if (vcBlob) {
+      const p = $('vcPreview'); p.src = URL.createObjectURL(vcBlob); p.classList.remove('hidden');
+      $('vcProg').textContent = `جاهز: ${Math.round((Date.now() - vcStart) / 1000)} ثانية · ${Math.ceil(vcBlob.size / 1024)} ك.ب. اسمعه، وبعدين ابعت`;
+    }
+    vcReset();
+  };
+  vcRec.start(500);
+  vcStart = Date.now();
+  $('vcRec').classList.add('on');
+  vcTimer = setInterval(() => {
+    const s = Math.round((Date.now() - vcStart) / 1000);
+    $('vcRecText').textContent = `بيسجّل ${s} ث... دوس تاني لما تخلص`;
+    if (s >= VC_MAX_S && vcRec && vcRec.state === 'recording') vcRec.stop();
+  }, 250);
+  $('vcRecText').textContent = 'بيسجّل... دوس تاني لما تخلص';
+  $('vcSend').disabled = true;
+};
+$('vcSend').onclick = async () => {
+  if (!vcBlob || vcSending || !dc || dc.readyState !== 'open') return;
+  const t = vcBlob.type || '';
+  const ext = t.includes('ogg') ? 'ogg' : (t.includes('mp4') || t.includes('aac')) ? 'm4a' : 'webm';
+  const buf = new Uint8Array(await vcBlob.arrayBuffer());
+  const n = Math.ceil(buf.length / VC_PIECE);
+  if (n > 64) { toast('المقطع طويل أوي، خليه أقصر'); return; }
+  const id = Date.now().toString(36);
+  vcSending = true; $('vcSend').disabled = true;
+  const enc = new TextEncoder();
+  const myDc = dc;
+  try {
+    for (let i = 0; i < n; i++) {
+      while (myDc.bufferedAmount > 128000) {
+        if (myDc.readyState !== 'open') throw new Error('closed');
+        await new Promise((r) => setTimeout(r, 60));
+      }
+      const head = enc.encode(`vc:${id}:${i}:${n}:${ext}\n`);
+      const part = buf.subarray(i * VC_PIECE, Math.min(buf.length, (i + 1) * VC_PIECE));
+      const msg = new Uint8Array(head.length + part.length);
+      msg.set(head, 0); msg.set(part, head.length);
+      myDc.send(msg.buffer);
+      $('vcProg').textContent = `📤 بيتبعت ${Math.round(((i + 1) / n) * 100)}%`;
+    }
+    $('vcProg').textContent = '📤 اتبعت كله... مستني الموبايل يأكد إنه وصل';
+  } catch (e) {
+    $('vcProg').textContent = '⚠️ البث فصل والمقطع ما وصلش كامل. ابعته تاني';
+  }
+  vcSending = false; $('vcSend').disabled = !vcBlob;
+};
+function onVc(o) {
+  const m = o.st === 'got' ? '📥 وصل كامل وبيشتغل هناك دلوقتي'
+    : o.st === 'played' ? '✅ المقطع اتسمع هناك'
+    : '⚠️ ' + (o.msg || 'الموبايل ما قدرش يشغّل المقطع');
+  $('vcProg').textContent = m;
+  toast(m);
+}
+
 $('clipsBtn').onclick = () => {
   const box = $('clipsBox');
   box.classList.toggle('hidden');

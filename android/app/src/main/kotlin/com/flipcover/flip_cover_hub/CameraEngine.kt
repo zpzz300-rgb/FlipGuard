@@ -185,9 +185,16 @@ object CameraEngine {
             if (isRecording && preview != null) {
                 preview?.surfaceProvider = currentSurfaceProvider
                 emitState()
-            } else if (camera == null) {
+            } else if (camera == null || preview == null) {
                 bindUseCases()
+            } else {
+                // Camera still bound but the old surface may be gone (screen off, cover/main
+                // display switch): hand the preview the current surface again.
+                preview?.surfaceProvider = currentSurfaceProvider
+                emitState()
             }
+        } else if (SurveillanceForegroundService.isServiceRunning && currentSurfaceProvider != null) {
+            emit(mapOf("type" to "camera_busy_cctv"))
         }
     }
 

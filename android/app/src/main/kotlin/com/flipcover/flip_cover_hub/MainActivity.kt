@@ -42,6 +42,7 @@ class MainActivity : FlutterActivity() {
     private lateinit var systemControls: SystemControlsHelper
     private lateinit var voiceRecorder: VoiceRecorderHelper
     private lateinit var fileServer: LocalFileServer
+    private var videoPlayers: VideoTexturePlayers? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var volumeShutterEnabled: Boolean = true
     private var sensorManager: SensorManager? = null
@@ -76,6 +77,12 @@ class MainActivity : FlutterActivity() {
         fileServer = LocalFileServer(this)
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         CameraEngine.addListener(engineListener)
+        videoPlayers?.disposeAll()
+        videoPlayers = VideoTexturePlayers(
+            applicationContext,
+            flutterEngine.dartExecutor.binaryMessenger,
+            flutterEngine.renderer
+        )
         val aiPrefs = getSharedPreferences("flip_ai_prefs", Context.MODE_PRIVATE)
         CameraEngine.configure(
             mapOf(
@@ -899,6 +906,8 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         CameraEngine.removeListener(engineListener)
         sensorManager?.unregisterListener(tiltListener)
+        videoPlayers?.disposeAll()
+        videoPlayers = null
         fileServer.stop()
         voiceRecorder.destroy()
         systemControls.destroy()

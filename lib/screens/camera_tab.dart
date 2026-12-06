@@ -57,6 +57,8 @@ class _CameraTabState extends State<CameraTab> {
   String? _scannedFormat;
 
   bool _showGrid = true;
+  bool _cctvBusy = false;
+  int _previewGen = 0;
   double _horizonDeg = 0.0;
   int _timeLapseSec = 0;
   Timer? _timeLapseTimer;
@@ -141,7 +143,7 @@ class _CameraTabState extends State<CameraTab> {
           if (mounted) setState(() => _focusPoint = null);
         });
       } else if (type == 'camera_busy_cctv') {
-        _showToast('المراقبة الخلفية قيد التشغيل — أوقفها من تبويب مراقبة');
+        setState(() => _cctvBusy = true);
       } else if (type == 'error') {
         _showToast(event['message']?.toString() ?? 'خطأ بالكاميرا');
       }
@@ -343,13 +345,51 @@ class _CameraTabState extends State<CameraTab> {
               child: Container(
                 color: Colors.black,
                 child: defaultTargetPlatform == TargetPlatform.android
-                    ? const AndroidView(
+                    ? AndroidView(
+                        key: ValueKey(_previewGen),
                         viewType: 'flip_cover_hub/camera_preview',
-                        creationParamsCodec: StandardMessageCodec(),
+                        creationParamsCodec: const StandardMessageCodec(),
                       )
                     : const Center(child: Text('Android CameraX Preview')),
               ),
             ),
+
+            // The background surveillance owns the camera: say so instead of a black screen.
+            if (_cctvBusy)
+              Positioned.fill(
+                child: Container(
+                  color: Colors.black87,
+                  padding: const EdgeInsets.all(20),
+                  alignment: Alignment.center,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.videocam, size: 40, color: Colors.white70),
+                      const SizedBox(height: 10),
+                      const Text(
+                        'الكاميرا شغالة دلوقتي في المراقبة\nعشان كده الصورة مش ظاهرة هنا',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 16, color: Colors.white, height: 1.5),
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'وقّف المراقبة من تبويب "مراقبة" وبعدين ارجع هنا',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 13, color: Colors.white70),
+                      ),
+                      const SizedBox(height: 14),
+                      FilledButton.icon(
+                        onPressed: () => setState(() {
+                          _cctvBusy = false;
+                          _previewGen++;
+                        }),
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('حاول تاني'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
 
             if (_showGrid)
               Positioned.fill(
