@@ -241,8 +241,9 @@ class HubBridge {
   }
 
   // Media Gallery
-  Future<List<Map<String, dynamic>>> getRecentMedia() async {
-    final res = await _methods.invokeMethod<List>('recentMedia') ?? [];
+  /// [kind]: 'video' (recordings), 'app' (made by FlipGuard) or 'all'.
+  Future<List<Map<String, dynamic>>> getRecentMedia({String kind = 'all', int limit = 20}) async {
+    final res = await _methods.invokeMethod<List>('recentMedia', {'kind': kind, 'limit': limit}) ?? [];
     return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
   }
 

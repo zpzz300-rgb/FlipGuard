@@ -487,6 +487,8 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
             child: Text(
               widget.width > 0 && widget.height > 0 ? '${widget.name} (${widget.width}x${widget.height})' : widget.name,
               style: const TextStyle(fontSize: 10),
+              textDirection: TextDirection.ltr,
+              textAlign: TextAlign.right,
               overflow: TextOverflow.ellipsis,
             ),
           ),
@@ -555,15 +557,15 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
-                _seekBtn('-10ث', () => _seekBy(-10000)),
-                _seekBtn('‹ فريم', () => _frame(-1)),
+                _seekBtn(Icons.replay_10, null, () => _seekBy(-10000)),
+                _seekBtn(Icons.skip_previous, 'فريم', () => _frame(-1)),
                 IconButton.filled(
                   visualDensity: VisualDensity.compact,
                   onPressed: _togglePlay,
                   icon: Icon(_ended ? Icons.replay : (_isPlaying ? Icons.pause : Icons.play_arrow), size: 24),
                 ),
-                _seekBtn('فريم ›', () => _frame(1)),
-                _seekBtn('+10ث', () => _seekBy(10000)),
+                _seekBtn(Icons.skip_next, 'فريم', () => _frame(1)),
+                _seekBtn(Icons.forward_10, null, () => _seekBy(10000)),
               ],
             ),
             const SizedBox(height: 2),
@@ -609,8 +611,8 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                       style: TextStyle(fontSize: 10, color: _volume > 1 && !_muted ? Colors.amberAccent : Colors.white70),
                     ),
                   ),
-                  if (!_hasAudio) const Text('(مفيش صوت)  ', style: TextStyle(fontSize: 9, color: Colors.white38)),
-                  if (_speed > 4.01) const Text('(الصوت مقفول فوق 4x)  ', style: TextStyle(fontSize: 9, color: Colors.white38)),
+                  if (!_hasAudio) const Text('الفيديو ده من غير صوت  ', textDirection: TextDirection.rtl, style: TextStyle(fontSize: 9, color: Colors.white38)),
+                  if (_speed > 4.01) const Text('السرعة العالية من غير صوت  ', textDirection: TextDirection.rtl, style: TextStyle(fontSize: 9, color: Colors.white38)),
                   PopupMenuButton<double>(
                     tooltip: 'السرعة',
                     initialValue: _speed,
@@ -663,14 +665,20 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
         child: Text(label, style: const TextStyle(fontSize: 11, color: Colors.white)),
       );
 
-  Widget _seekBtn(String label, VoidCallback onTap) {
+  Widget _seekBtn(IconData icon, String? label, VoidCallback onTap) {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(10),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
         decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(10)),
-        child: Text(label, style: const TextStyle(fontSize: 11, color: Colors.white)),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 22, color: Colors.white),
+            if (label != null) Text(label, style: const TextStyle(fontSize: 9, color: Colors.white70)),
+          ],
+        ),
       ),
     );
   }

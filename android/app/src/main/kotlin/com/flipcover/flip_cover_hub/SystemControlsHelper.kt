@@ -428,7 +428,11 @@ class SystemControlsHelper(private val context: Context) {
         }
     }
 
-    fun getRecentMedia(limit: Int = 20): List<Map<String, Any?>> {
+    /**
+     * [kind]: "video" = videos only (the recordings), "app" = photos/videos FlipGuard made
+     * (FLIP_* names, Pictures/FlipGuard), "all" = everything on the phone.
+     */
+    fun getRecentMedia(limit: Int = 20, kind: String = "all"): List<Map<String, Any?>> {
         val result = mutableListOf<Map<String, Any?>>()
         val projection = arrayOf(
             MediaStore.Files.FileColumns._ID,
@@ -441,11 +445,15 @@ class SystemControlsHelper(private val context: Context) {
             MediaStore.Files.FileColumns.DATA,
             MediaStore.MediaColumns.DATE_TAKEN
         )
-        val selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE}=? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"
-        val selectionArgs = arrayOf(
-            MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
-            MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()
-        )
+        val typeCol = MediaStore.Files.FileColumns.MEDIA_TYPE
+        val img = MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString()
+        val vid = MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()
+        val (selection, selectionArgs) = when (kind) {
+            "video" -> "$typeCol=?" to arrayOf(vid)
+            "app" -> "($typeCol=? OR $typeCol=?) AND (${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ? OR " +
+                "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?)" to arrayOf(img, vid, "FLIP%", "Pictures/FlipGuard%")
+            else -> "$typeCol=? OR $typeCol=?" to arrayOf(img, vid)
+        }
         val sortOrder = "${MediaStore.Files.FileColumns.DATE_ADDED} DESC"
         val queryUri = MediaStore.Files.getContentUri("external")
 

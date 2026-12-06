@@ -16,6 +16,14 @@ class _GalleryTabState extends State<GalleryTab> {
   List<Map<String, dynamic>> _media = [];
   final Map<String, Uint8List?> _thumbCache = {};
   bool _loading = true;
+  // Recordings first: before, the newest 20 photos hid every video.
+  static String _kind = 'video';
+
+  static const _kinds = [
+    ('video', '🎥 الفيديوهات'),
+    ('app', '📸 صور البرنامج'),
+    ('all', '🖼️ كل اللي على الموبايل'),
+  ];
 
   @override
   void initState() {
@@ -25,7 +33,7 @@ class _GalleryTabState extends State<GalleryTab> {
 
   Future<void> _load() async {
     setState(() => _loading = true);
-    final list = await _bridge.getRecentMedia();
+    final list = await _bridge.getRecentMedia(kind: _kind, limit: _kind == 'all' ? 150 : 400);
     if (mounted) {
       setState(() {
         _media = list;
@@ -79,6 +87,36 @@ class _GalleryTabState extends State<GalleryTab> {
 
   @override
   Widget build(BuildContext context) {
+    return Column(
+      children: [
+        SizedBox(
+          height: 46,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+            children: [
+              for (final k in _kinds)
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 6),
+                  child: ChoiceChip(
+                    label: Text(k.$2, style: const TextStyle(fontSize: 13)),
+                    selected: _kind == k.$1,
+                    onSelected: (_) {
+                      if (_kind == k.$1) return;
+                      _kind = k.$1;
+                      _load();
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Expanded(child: _body()),
+      ],
+    );
+  }
+
+  Widget _body() {
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -87,7 +125,7 @@ class _GalleryTabState extends State<GalleryTab> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text('لا توجد صور أو فيديوهات حديثة', style: TextStyle(fontSize: 12)),
+            Text(_kind == 'video' ? 'مفيش فيديوهات لسه' : 'مفيش صور أو فيديوهات', style: const TextStyle(fontSize: 14)),
             const SizedBox(height: 8),
             ElevatedButton(onPressed: _load, child: const Text('تحديث')),
           ],
@@ -145,6 +183,7 @@ class _GalleryTabState extends State<GalleryTab> {
                     child: Text(
                       _whenLabel(dateMs, isVideo ? durMs : 0),
                       style: const TextStyle(fontSize: 8, color: Colors.white),
+                      textDirection: TextDirection.ltr, // "22:33→23:03", not reversed
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.center,
                     ),

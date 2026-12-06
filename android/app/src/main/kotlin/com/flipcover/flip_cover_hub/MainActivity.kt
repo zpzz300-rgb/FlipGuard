@@ -356,7 +356,10 @@ class MainActivity : FlutterActivity() {
 
                     // Media Gallery & Thumbnails
                     "recentMedia" -> bgExecutor.execute {
-                        val list = systemControls.getRecentMedia()
+                        val list = systemControls.getRecentMedia(
+                            limit = (call.argument<Number>("limit")?.toInt() ?: 20).coerceIn(1, 1000),
+                            kind = call.argument<String>("kind") ?: "all"
+                        )
                         mainHandler.post { result.success(list) }
                     }
                     "mediaThumb" -> {
