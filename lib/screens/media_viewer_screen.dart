@@ -61,6 +61,22 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   Offset? _doubleTapPos;
   String? _flash;
 
+  // Swipe gestures (like the well-known phone players): right half ↕ volume, left half ↕
+  // picture light, ↔ seek. Only with one finger and no zoom, so pinch/pan still work.
+  static double _keepBright = 0;
+  double _bright = 0; // -0.6 (darker) .. 1.0 (much lighter): night recordings are dark
+  int _sysCur = 0, _sysMax = 15;
+  int _pointers = 0;
+  Offset? _swStart;
+  String? _swAxis; // 'v' or 'h' once decided
+  bool _swLeft = false;
+  double _swBase = 0;
+  int _swTarget = 0;
+  IconData? _hudIcon;
+  String? _hudText;
+  double? _hudValue; // 0..1 bar under the text
+  Timer? _hudTimer;
+
   final _tc = TransformationController();
 
   int _quarterTurns = 0;
@@ -91,6 +107,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     _pollTimer?.cancel();
     _hideTimer?.cancel();
     _flashTimer?.cancel();
+    _hudTimer?.cancel();
     final id = _vid;
     if (id != null) _ch.invokeMethod('dispose', {'id': id});
     if (_full || _landscape) {
@@ -117,7 +134,9 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
         _volume = _keepVolume;
         _muted = _keepMuted;
         _speed = _keepSpeed;
+        _bright = _keepBright;
       });
+      _readSysVol();
       await _applyVolume();
       if (_speed != 1.0) await _call('setSpeed', {'speed': _speed});
       _pollTimer = Timer.periodic(const Duration(milliseconds: 250), (_) => _poll());
@@ -153,6 +172,130 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   }
 
   Future<void> _applyVolume() => _call('setVolume', {'volume': _muted ? 0.0 : _volume});
+
+  Future<void> _readSysVol() async {
+    try {
+      final r = await _ch.invokeMethod<Map>('getSysVol');
+      _sysCur = (r?['cur'] as num?)?.toInt() ?? _sysCur;
+      _sysMax = ((r?['max'] as num?)?.toInt() ?? _sysMax).clamp(1, 100);
+    } catch (_) {}
+  }
+
+  /// 0..1 = the phone's media volume, 1..2 = extra boost inside the player (up to 200%).
+  double _level() => _muted ? 0 : (_volume > 1.0 ? _volume : _sysCur / _sysMax);
+
+  void _setLevel(double l) {
+    l = l.clamp(0.0, 2.0);
+    final sys = l <= 1.0 ? (l * _sysMax).round() : _sysMax;
+    final vol = l <= 1.0 ? 1.0 : l;
+    if (sys != _sysCur) {
+      _sysCur = sys;
+      _ch.invokeMethod('setSysVol', {'v': sys});
+    }
+    if (vol != _volume || _muted) {
+      _volume = vol;
+      _muted = false;
+      _applyVolume();
+    }
+    _keepVolume = _volume;
+    _keepMuted = false;
+  }
+
+  // ------------------------------------------------------------------ swipes
+
+  void _hud3(IconData icon, String text, double? value) {
+    _hudTimer?.cancel();
+    setState(() {
+      _hudIcon = icon;
+      _hudText = text;
+      _hudValue = value;
+    });
+  }
+
+  void _hudHideSoon() {
+    _hudTimer?.cancel();
+    _hudTimer = Timer(const Duration(milliseconds: 700), () {
+      if (mounted) setState(() => _hudText = null);
+    });
+  }
+
+  void _swDown(PointerDownEvent e) {
+    _pointers++;
+    if (_pointers == 1) {
+      _swStart = e.localPosition;
+      _swAxis = null;
+      if (widget.isVideo) _readSysVol(); // the volume keys may have changed it
+    } else {
+      _swCancel(); // second finger = pinch zoom, not a swipe
+    }
+  }
+
+  void _swUp() {
+    _pointers = (_pointers - 1).clamp(0, 10);
+    if (_swAxis == 'h') {
+      _call('seekTo', {'ms': _swTarget, 'exact': true});
+      _dragging = false;
+    }
+    if (_swAxis == 'v' && _swLeft) _keepBright = _bright;
+    if (_swAxis != null) _hudHideSoon();
+    _swAxis = null;
+    _swStart = null;
+  }
+
+  void _swCancel() {
+    if (_swAxis == 'h') _dragging = false;
+    if (_swAxis != null) _hudHideSoon();
+    _swAxis = null;
+    _swStart = null;
+  }
+
+  void _swMove(PointerMoveEvent e, Size box) {
+    final start = _swStart;
+    if (start == null || _pointers != 1 || !widget.isVideo || _zoom > 1.05 || _holdRestoreSpeed != null) return;
+    final d = e.localPosition - start;
+    if (_swAxis == null) {
+      if (d.distance < 18) return;
+      _swAxis = d.dx.abs() > d.dy.abs() ? 'h' : 'v';
+      _swLeft = start.dx < box.width / 2;
+      if (_swAxis == 'h') {
+        _swBase = _posMs.toDouble();
+        _dragging = true;
+      } else {
+        _swBase = _swLeft ? _bright : _level();
+      }
+      _kickHide();
+    }
+    if (_swAxis == 'h') {
+      // Full width = up to 3 minutes (less for short videos), finger right = forward.
+      final span = _durMs > 0 ? _durMs.clamp(20000, 180000) : 60000;
+      final t = (_swBase + d.dx / box.width * span).round().clamp(0, _durMs > 0 ? _durMs : 1 << 30);
+      _swTarget = t;
+      _call('seekTo', {'ms': t, 'exact': false});
+      final delta = ((t - _swBase) / 1000).round();
+      setState(() => _posMs = t);
+      _hud3(delta >= 0 ? Icons.fast_forward : Icons.fast_rewind,
+          '${delta >= 0 ? '+' : '-'}${_fmtMs(delta.abs() * 1000)}   ${_fmtMs(t)}', _durMs > 0 ? t / _durMs : null);
+    } else {
+      final frac = -d.dy / (box.height * 0.85);
+      if (_swLeft) {
+        final b = (_swBase + frac * 1.6).clamp(-0.6, 1.0);
+        setState(() => _bright = b);
+        _hud3(b >= 0 ? Icons.wb_sunny : Icons.nights_stay, 'الإضاءة ${b >= 0 ? '+' : ''}${(b * 100).round()}%', (b + 0.6) / 1.6);
+      } else {
+        _setLevel(_swBase + frac * 2.0);
+        final l = _level();
+        setState(() {});
+        _hud3(l == 0 ? Icons.volume_off : Icons.volume_up,
+            l > 1.0 ? 'الصوت ${(l * 100).round()}% (تعلية زيادة)' : 'الصوت ${(l * 100).round()}%', l / 2);
+      }
+    }
+  }
+
+  ColorFilter _lightFilter(double b) {
+    final g = b >= 0 ? 1 + b * 1.3 : 1 + b * 0.8;
+    final o = b >= 0 ? b * 28 : 0.0;
+    return ColorFilter.matrix(<double>[g, 0, 0, 0, o, 0, g, 0, 0, o, 0, 0, g, 0, o, 0, 0, 0, 1, 0]);
+  }
 
   Future<void> _setSpeed(double s, {bool remember = true}) async {
     setState(() => _speed = s);
@@ -366,6 +509,39 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
 
   List<Widget> _hud() {
     return [
+      if (_hudText != null)
+        Center(
+          child: IgnorePointer(
+            child: Container(
+              width: 210,
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+              decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.72), borderRadius: BorderRadius.circular(18)),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(_hudIcon, size: 30, color: Colors.white),
+                  const SizedBox(height: 6),
+                  Text(_hudText!,
+                      textDirection: TextDirection.rtl,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 14, color: Colors.white, fontWeight: FontWeight.w600)),
+                  if (_hudValue != null) ...[
+                    const SizedBox(height: 8),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: LinearProgressIndicator(
+                        value: _hudValue!.clamp(0.0, 1.0),
+                        minHeight: 5,
+                        color: Fg.pinkOnVideo,
+                        backgroundColor: Colors.white24,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
       if (_flash != null)
         Center(
           child: Container(
@@ -424,7 +600,12 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
         final ar = (_vw > 0 && _vh > 0) ? _vw / _vh : 16 / 9;
         content = RotatedBox(
           quarterTurns: (_rot ~/ 90) % 4,
-          child: AspectRatio(aspectRatio: ar, child: Texture(textureId: id)),
+          child: AspectRatio(
+            aspectRatio: ar,
+            child: _bright.abs() < 0.01
+                ? Texture(textureId: id)
+                : ColorFiltered(colorFilter: _lightFilter(_bright), child: Texture(textureId: id)),
+          ),
         );
       }
     } else {
@@ -439,7 +620,13 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     return LayoutBuilder(builder: (context, c) {
       final box = Size(c.maxWidth, c.maxHeight);
       return ClipRect(
-        child: GestureDetector(
+        child: Listener(
+          // Raw pointers: watching doesn't steal anything from zoom/tap/double-tap.
+          onPointerDown: _swDown,
+          onPointerMove: (e) => _swMove(e, box),
+          onPointerUp: (_) => _swUp(),
+          onPointerCancel: (_) => _swUp(),
+          child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: _onTap,
           onDoubleTapDown: (d) => _doubleTapPos = d.localPosition,
@@ -456,6 +643,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
               child: Center(child: RotatedBox(quarterTurns: _quarterTurns, child: content)),
             ),
           ),
+        ),
         ),
       );
     });
@@ -554,62 +742,27 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                 Text(_fmtMs(_durMs), style: const TextStyle(fontSize: 11, color: Colors.white70)),
               ],
             ),
+            // Transport row: mute and full screen ride along here, so the panel stays small;
+            // volume and light moved to swipes on the picture.
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
+                _iconBtn(volIcon, () async {
+                  setState(() => _muted = !_muted);
+                  _keepMuted = _muted;
+                  await _applyVolume();
+                  _kickHide();
+                }, color: _muted ? Colors.redAccent : Colors.white, tip: 'كتم', size: 22),
                 _seekBtn(Icons.replay_10, null, () => _seekBy(-10000)),
-                _seekBtn(Icons.skip_previous, 'فريم', () => _frame(-1)),
+                _seekBtn(Icons.skip_previous, null, () => _frame(-1)),
                 IconButton.filled(
                   visualDensity: VisualDensity.compact,
                   onPressed: _togglePlay,
-                  icon: Icon(_ended ? Icons.replay : (_isPlaying ? Icons.pause : Icons.play_arrow), size: 24),
+                  icon: Icon(_ended ? Icons.replay : (_isPlaying ? Icons.pause : Icons.play_arrow), size: 26),
                 ),
-                _seekBtn(Icons.skip_next, 'فريم', () => _frame(1)),
+                _seekBtn(Icons.skip_next, null, () => _frame(1)),
                 _seekBtn(Icons.forward_10, null, () => _seekBy(10000)),
-              ],
-            ),
-            const SizedBox(height: 2),
-            // Volume gets its own full-width row: inside the old sideways-scrolling row the
-            // scroll stole the slider's drag, so the volume barely moved.
-            Row(
-              children: [
-                  _iconBtn(volIcon, () async {
-                    setState(() => _muted = !_muted);
-                    _keepMuted = _muted;
-                    await _applyVolume();
-                    _kickHide();
-                  }, color: _muted ? Colors.redAccent : Colors.white, tip: 'كتم'),
-                  Expanded(
-                    child: SliderTheme(
-                      data: SliderTheme.of(context).copyWith(
-                        trackHeight: 3,
-                        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
-                      ),
-                      child: Slider(
-                        value: _muted ? 0 : _volume,
-                        min: 0,
-                        max: 2,
-                        divisions: 20,
-                        onChanged: (v) {
-                          setState(() {
-                            _volume = v;
-                            _muted = false;
-                          });
-                          _keepVolume = v;
-                          _keepMuted = false;
-                          _applyVolume();
-                        },
-                        onChangeEnd: (_) => _kickHide(),
-                      ),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 40,
-                    child: Text(
-                      _muted ? 'صامت' : '${(_volume * 100).round()}%',
-                      style: TextStyle(fontSize: 10, color: _volume > 1 && !_muted ? Colors.amberAccent : Colors.white70),
-                    ),
-                  ),
+                _iconBtn(_full ? Icons.fullscreen_exit : Icons.fullscreen, () => _setFull(!_full), tip: 'ملء الشاشة', size: 26),
               ],
             ),
             if (!_hasAudio || _speed > 4.01)
@@ -618,44 +771,56 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                 textDirection: TextDirection.rtl,
                 style: const TextStyle(fontSize: 9, color: Colors.white38),
               ),
-            const SizedBox(height: 2),
-            // Every button visible at once (wraps to a second line), no sideways scrolling.
+            const SizedBox(height: 4),
             Wrap(
               alignment: WrapAlignment.center,
               spacing: 6,
               runSpacing: 6,
               children: [
-                  PopupMenuButton<double>(
-                    tooltip: 'السرعة',
-                    initialValue: _speed,
-                    onSelected: (s) => _setSpeed(s),
-                    itemBuilder: (_) => [
-                      for (final s in _speeds)
-                        PopupMenuItem(value: s, height: 34, child: Text(_fmtSpeed(s), style: const TextStyle(fontSize: 13))),
-                    ],
-                    child: _chip('⚡ ${_fmtSpeed(_speed)}', active: _speed != 1.0),
+                PopupMenuButton<double>(
+                  tooltip: 'السرعة',
+                  initialValue: _speed,
+                  onSelected: (s) => _setSpeed(s),
+                  itemBuilder: (_) => [
+                    for (final s in _speeds)
+                      PopupMenuItem(value: s, height: 34, child: Text(_fmtSpeed(s), style: const TextStyle(fontSize: 13))),
+                  ],
+                  child: _chip('⚡ ${_fmtSpeed(_speed)}', active: _speed != 1.0),
+                ),
+                GestureDetector(
+                  onTap: () => _setSpeed(slow ? 1.0 : 0.25),
+                  child: _chip('🐢 بطيء', active: slow),
+                ),
+                GestureDetector(
+                  onTap: _toggleLandscape,
+                  child: _chip('📱↔ بالعرض', active: _landscape),
+                ),
+                GestureDetector(
+                  onTap: _toggleClipRecord,
+                  child: _chip(
+                    _busyClip ? 'جاري الحفظ...' : (_clipStartMs != null ? '⏹ حفظ' : '✂ مقطع'),
+                    active: _clipStartMs != null,
                   ),
+                ),
+                if (_bright.abs() >= 0.01)
                   GestureDetector(
-                    onTap: () => _setSpeed(slow ? 1.0 : 0.25),
-                    child: _chip('🐢 بطيء', active: slow),
-                  ),
-                  GestureDetector(
-                    onTap: () => _setFull(!_full),
-                    child: _chip(_full ? '⤡ خروج' : '⛶ ملء الشاشة', active: _full),
-                  ),
-                  GestureDetector(
-                    onTap: _toggleLandscape,
-                    child: _chip('📱↔ بالعرض', active: _landscape),
-                  ),
-                  GestureDetector(
-                    onTap: _toggleClipRecord,
-                    child: _chip(
-                      _busyClip ? 'جاري الحفظ...' : (_clipStartMs != null ? '⏹ حفظ المقطع' : '✂ تسجيل مقطع'),
-                      active: _clipStartMs != null,
-                    ),
+                    onTap: () {
+                      setState(() => _bright = 0);
+                      _keepBright = 0;
+                    },
+                    child: _chip('☀️ ${(_bright * 100).round()}% ✕', active: true),
                   ),
               ],
             ),
+            if (!overlay)
+              const Padding(
+                padding: EdgeInsets.only(top: 5),
+                child: Text(
+                  'اسحب على الفيديو:  ↕ يمين الصوت  •  ↕ شمال الإضاءة  •  ↔ تقديم وتأخير',
+                  textDirection: TextDirection.rtl,
+                  style: TextStyle(fontSize: 9.5, color: Colors.white38),
+                ),
+              ),
           ],
         ),
       ),

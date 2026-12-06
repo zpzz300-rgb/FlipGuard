@@ -19,8 +19,9 @@ object GeminiVoice {
     // Tried in order; the one that answers is remembered. Google renames preview models.
     private val MODELS = listOf(
         "gemini-2.5-flash-preview-tts",
-        "gemini-2.5-flash-tts",
-        "gemini-2.5-pro-preview-tts",
+        "gemini-3.8-flash-tts",
+        "gemini-3.1-flash-tts-preview",
+        "gemini-3.8-flash-lite-tts",
     )
     const val VOICE = "Charon" // a calm, clear man's voice
     private const val URL_FMT = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent"

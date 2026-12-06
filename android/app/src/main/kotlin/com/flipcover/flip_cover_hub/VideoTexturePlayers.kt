@@ -53,6 +53,19 @@ class VideoTexturePlayers(
                     result.success(create(call.argument<String>("uri") ?: ""))
                     return@setMethodCallHandler
                 }
+                // Phone media volume, for the swipe-up/down gesture (no system popup).
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                val music = android.media.AudioManager.STREAM_MUSIC
+                if (call.method == "getSysVol") {
+                    result.success(mapOf("cur" to am.getStreamVolume(music), "max" to am.getStreamMaxVolume(music)))
+                    return@setMethodCallHandler
+                }
+                if (call.method == "setSysVol") {
+                    val v = (call.argument<Number>("v")?.toInt() ?: 0).coerceIn(0, am.getStreamMaxVolume(music))
+                    try { am.setStreamVolume(music, v, 0) } catch (_: Exception) {}
+                    result.success(am.getStreamVolume(music))
+                    return@setMethodCallHandler
+                }
                 val id = (call.argument<Number>("id"))?.toLong() ?: -1L
                 val e = players[id]
                 if (e == null) {

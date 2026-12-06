@@ -85,13 +85,19 @@ object GeminiClient {
         return false to (err ?: "مفيش رد")
     }
 
-    private const val BUSY = "سيرفر جوجل زحمة"
+    private const val BUSY_PREFIX = "سيرفر جوجل زحمة"
+    private const val BUSY = BUSY_PREFIX
 
     // Tried in order: when one model is overloaded (503) or gone (404), the next one answers.
+    // Checked 2026-12-06 with a new key: 2.5/2.0 answer 404 "no longer available to new users"
+    // and gemini-flash-latest was 503 (high demand), while the 3.x models answered in 1-5 s.
+    // From the Flip, gemini-3.5-flash hung > 40 s while 3.5-flash-lite answered in 0.7 s:
+    // the quick ones first, and a model that doesn't answer in time hands over to the next.
     private val MODELS = listOf(
-        "gemini-flash-latest", "gemini-3-flash-preview", "gemini-2.5-flash",
-        "gemini-flash-lite-latest", "gemini-2.5-flash-lite", "gemini-2.0-flash"
+        "gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite",
+        "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-flash-latest"
     )
+    private const val SLOW = "$BUSY_PREFIX (مفيش رد في الوقت)"
 
     private fun looksLikeKey(k: String) = k.length in 30..80 && k.none { it.isWhitespace() }
 
@@ -120,7 +126,8 @@ object GeminiClient {
                 if (r.first != null) return r
                 last = r
                 val err = r.second ?: ""
-                if (!err.startsWith(BUSY)) break // only "busy" is worth a second try
+                // Only "busy" is worth a second try; a model that timed out goes straight to the next.
+                if (!err.startsWith(BUSY) || err == SLOW) break
                 Thread.sleep(if (attempt == 0) 1500L else 0L)
             }
             val err = last.second ?: ""
@@ -148,7 +155,7 @@ object GeminiClient {
             c.requestMethod = "POST"
             c.doOutput = true
             c.connectTimeout = 10_000
-            c.readTimeout = 25_000
+            c.readTimeout = 15_000
             c.setRequestProperty("Content-Type", "application/json")
             c.setRequestProperty("x-goog-api-key", key)
             c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
@@ -180,7 +187,13 @@ object GeminiClient {
             val s = out.toString().trim()
             if (s.isEmpty()) null to "رد فاضي" else s.take(600) to null
         } catch (e: Exception) {
-            null to "مفيش إنترنت"
+            android.util.Log.w("GeminiClient", "model=$model ${e.javaClass.simpleName}: ${e.message?.take(120)}")
+            // Before, every failure (even a slow model) read "no internet" and stopped the search.
+            null to when (e) {
+                is java.net.SocketTimeoutException -> SLOW
+                is java.net.UnknownHostException, is java.net.ConnectException, is java.net.NoRouteToHostException -> "مفيش إنترنت"
+                else -> "$BUSY (${e.javaClass.simpleName})"
+            }
         }
     }
 
