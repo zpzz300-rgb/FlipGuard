@@ -1369,7 +1369,9 @@ class SurveillanceForegroundService : LifecycleService() {
 
     @OptIn(ExperimentalCamera2Interop::class)
     private fun startHeadlessCamera() {
-        if (isStopping) return
+        // Low-battery pause keeps the camera closed (recovery, heat steps or the viewer
+        // would otherwise open it again); resuming clears the flag first.
+        if (isStopping || isLowBatteryPause) return
         val cfg = CctvPrefs.getConfig(this)
         // The viewer may have switched to the other camera for now (v2.4).
         val lensKey = remoteFront?.let { if (it) "front" else "back_main" } ?: (cfg["lensKey"] as? String ?: "back_main")
@@ -1763,14 +1765,21 @@ class SurveillanceForegroundService : LifecycleService() {
                     activeRecording?.stop()
                 } catch (_: Exception) {
                 }
+                // Stopping the clip alone left the camera and motion analysis running: the Flip
+                // still drew ~600 mA and went from 14% to empty in 40 min (2026-12-06). Close
+                // the camera once the clip is finalized; it comes back with the charger.
+                handler.removeCallbacks(recoveryRunnable)
+                handler.postDelayed({
+                    if (isLowBatteryPause) try { cameraProvider?.unbindAll() } catch (_: Exception) {}
+                }, 1500L)
             } else if (isLowBatteryPause && (charging || level >= limit + 10)) {
                 isLowBatteryPause = false
                 updateNotification("استئناف التسجيل (البطارية $level%)")
-                startNewChunk()
+                startHeadlessCamera()
             }
         } else if (isLowBatteryPause) {
             isLowBatteryPause = false
-            startNewChunk()
+            startHeadlessCamera()
         }
 
         // Charger plugged / unplugged: someone may be tampering with the camera.
