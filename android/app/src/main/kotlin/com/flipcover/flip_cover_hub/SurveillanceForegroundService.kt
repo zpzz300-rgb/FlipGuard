@@ -138,6 +138,11 @@ class SurveillanceForegroundService : LifecycleService() {
             return s.takeSnapshot(flash = false, stamp = false)
         }
 
+        /** A line to the owner's Telegram, when the bot is running. */
+        fun tell(text: String) {
+            instance?.bot?.send(text)
+        }
+
         /** Switches a running surveillance to the saved capture mode (sound / picture / both). */
         fun applyCaptureMode(context: Context) {
             val s = instance ?: return
@@ -422,6 +427,7 @@ class SurveillanceForegroundService : LifecycleService() {
             // The PC archiver fetches each day over Wi-Fi: keep the little server up.
             if (CctvPrefs.pcArchive(this)) LocalFileServer.shared(this).start()
             DailyPackJobService.schedule(this)
+            ShopAnnouncer.start(this)
             DailyStats.event(this, "🎥", "المراقبة اشتغلت")
             bot?.send("🎥 المراقبة اشتغلت على ${CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }}", keyboard = true)
                 ?: sendTelegramAlert("🎥 بدأت خدمة المراقبة الخلفية على FlipGuard")
@@ -1347,6 +1353,7 @@ class SurveillanceForegroundService : LifecycleService() {
         currentStatusText = "متوقف"
         handler.removeCallbacksAndMessages(null)
         ActivityLog.flush(this)
+        ShopAnnouncer.stop()
         DailyStats.event(this, "⏹️", "المراقبة اتقفلت")
         bot?.send("⏹️ المراقبة اتقفلت من الموبايل نفسه")
         bot?.stop()

@@ -383,6 +383,11 @@ class HubBridge {
     await _methods.invokeMethod('speakerTest', {'kind': kind, 'text': text});
   }
 
+  /// Today's prayer times for the chosen city, as ready text.
+  Future<String> prayerTimes() async {
+    return await _methods.invokeMethod<String>('prayerTimes') ?? '';
+  }
+
   /// Live view link (WebRTC viewer page): {enabled, url, running}.
   Future<Map<String, dynamic>> liveInfo() async {
     final res = await _methods.invokeMethod<Map>('liveInfo');

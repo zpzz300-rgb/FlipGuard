@@ -548,10 +548,13 @@ class MainActivity : FlutterActivity() {
                     "speakerTest" -> {
                         when (call.argument<String>("kind")) {
                             "say" -> ShopSpeaker.say(this, call.argument<String>("text") ?: "أهلاً بيك")
+                            "salawat" -> ShopSpeaker.say(this, CctvPrefs.salawatText(this), chime = false)
+                            "adhan" -> ShopAnnouncer.playAdhan(this, "الظهر")
                             else -> ShopSpeaker.ringBell(this, 2)
                         }
                         result.success(true)
                     }
+                    "prayerTimes" -> result.success(ShopAnnouncer.timesText(this))
                     "liveInfo" -> {
                         result.success(
                             mapOf(

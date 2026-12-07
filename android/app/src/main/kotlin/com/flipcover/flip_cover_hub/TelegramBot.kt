@@ -203,6 +203,9 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                         "audio" to "صوت بس (الكاميرا تتقفل)",
                         "video" to "صورة بس (من غير مايك)",
                         "av" to "صوت وصورة",
+                        "prayer" to "مواعيد الصلاة النهارده",
+                        "adhan" to "الأذان في المحل: on / off / test",
+                        "salawat" to "تذكير صلّوا على النبي: on / off / 30",
                         "pause" to "وقّف التسجيل مؤقتاً",
                         "resume" to "كمّل التسجيل",
                         "help" to "المساعدة"
@@ -258,6 +261,12 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         if (ageSec > 120) return
 
         val voice = msg.optJSONObject("voice") ?: msg.optJSONObject("audio")
+            ?: msg.optJSONObject("document")?.takeIf { it.optString("mime_type").startsWith("audio") }
+        val caption = msg.optString("caption").trim()
+        if (voice != null && (caption.contains("اذان") || caption.contains("أذان") || caption.lowercase().contains("adhan"))) {
+            saveAdhan(voice.optString("file_id"), voice.optLong("file_size", 0))
+            return
+        }
         if (voice != null) {
             playVoice(voice.optString("file_id"), voice.optLong("file_size", 0))
             return
@@ -317,6 +326,47 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                     keyboard = true
                 )
             }
+            cmd == "/prayer" || text == "مواعيد الصلاة" || text == "الصلاة" -> send(ShopAnnouncer.timesText(ctx), keyboard = true)
+            cmd == "/salawat" -> {
+                when (arg.lowercase()) {
+                    "on", "شغل", "شغّل" -> CctvPrefs.saveConfig(ctx, mapOf("salawatOn" to true))
+                    "off", "اقفل", "وقف" -> CctvPrefs.saveConfig(ctx, mapOf("salawatOn" to false))
+                    "", "test", "دلوقتي" -> {}
+                    else -> arg.toIntOrNull()?.let { CctvPrefs.saveConfig(ctx, mapOf("salawatMin" to it, "salawatOn" to true)) }
+                        ?: CctvPrefs.saveConfig(ctx, mapOf("salawatText" to arg, "salawatOn" to true))
+                }
+                if (arg.isEmpty() || arg == "test" || arg == "دلوقتي") {
+                    if (!CctvPrefs.allowTalk(ctx)) return send("الصوت من بعيد مقفول من إعدادات التطبيق")
+                    ShopSpeaker.say(ctx, CctvPrefs.salawatText(ctx), chime = false)
+                }
+                send(
+                    "📿 التذكير: " + (if (CctvPrefs.salawatOn(ctx)) "شغال كل ${CctvPrefs.salawatMin(ctx)} دقيقة" else "مقفول") +
+                        " (من ${CctvPrefs.salawatFrom(ctx)} لـ ${CctvPrefs.salawatTo(ctx)})\n\"${CctvPrefs.salawatText(ctx)}\"\n" +
+                        "/salawat on • /salawat off • /salawat 20 (كل 20 دقيقة) • /salawat الكلام اللي يتقال",
+                    keyboard = true
+                )
+            }
+            cmd == "/adhan" -> {
+                when (arg.lowercase()) {
+                    "on", "شغل", "شغّل" -> CctvPrefs.saveConfig(ctx, mapOf("adhanOn" to true))
+                    "off", "اقفل", "وقف" -> CctvPrefs.saveConfig(ctx, mapOf("adhanOn" to false))
+                    "fajr", "الفجر" -> CctvPrefs.saveConfig(ctx, mapOf("adhanFajr" to !CctvPrefs.adhanFajr(ctx)))
+                    "test", "جرب", "جرّب" -> {
+                        if (!CctvPrefs.allowTalk(ctx)) return send("الصوت من بعيد مقفول من إعدادات التطبيق")
+                        ShopAnnouncer.playAdhan(ctx, "الظهر")
+                    }
+                    else -> PrayerTimes.CITIES.firstOrNull { it.name == arg || it.key == arg.lowercase() }?.let {
+                        CctvPrefs.saveConfig(ctx, mapOf("adhanCity" to it.key))
+                    }
+                }
+                val hasFile = ShopAnnouncer.adhanFile(ctx).exists()
+                send(
+                    ShopAnnouncer.timesText(ctx) + "\n\n" +
+                        (if (hasFile) "🎵 صوت الأذان: التسجيل اللي بعته" else "🎵 صوت الأذان: إعلان بالكلام. ابعت ملف أذان صوتي واكتب عليه \"اذان\" ويتشغل هو") +
+                        "\n/adhan on • /adhan off • /adhan test • /adhan fajr (الفجر كمان) • /adhan اسم المدينة",
+                    keyboard = true
+                )
+            }
             cmd == "/pause" -> {
                 handler.setRemotePause(true)
                 send("⏸️ التسجيل وقف مؤقتاً. ابعت /resume عشان يكمّل")
@@ -372,6 +422,41 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         }
     }
 
+    /** An audio file sent with the caption "اذان" becomes the shop's adhan sound. */
+    private fun saveAdhan(fileId: String, size: Long) {
+        if (size > 19_000_000) return send("الملف كبير. ابعت ملف أذان أقل من 19 ميجا")
+        val t = token
+        val info = post(t, "getFile", mapOf("file_id" to fileId)) ?: return send("ما قدرتش أنزّل الملف")
+        val path = info.optJSONObject("result")?.optString("file_path") ?: return send("ما قدرتش أنزّل الملف")
+        val tmp = File(ctx.filesDir, "adhan_audio.part")
+        try {
+            val c = URL("https://api.telegram.org/file/bot$t/$path").openConnection() as HttpURLConnection
+            c.connectTimeout = 15000
+            c.readTimeout = 90000
+            c.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
+            c.disconnect()
+            val mmr = android.media.MediaMetadataRetriever()
+            val ms = try {
+                mmr.setDataSource(tmp.absolutePath)
+                mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            } finally {
+                mmr.release()
+            }
+            if (ms < 5_000) {
+                tmp.delete()
+                return send("الملف ده مش صوت أو قصير أوي")
+            }
+            val dest = ShopAnnouncer.adhanFile(ctx)
+            dest.delete()
+            tmp.renameTo(dest)
+            CctvPrefs.saveConfig(ctx, mapOf("adhanOn" to true))
+            send("🕌 تمام، ده بقى صوت الأذان في المحل (${ms / 1000} ثانية). والأذان اتشغّل.\n" + ShopAnnouncer.timesText(ctx), keyboard = true)
+        } catch (_: Exception) {
+            tmp.delete()
+            send("ما قدرتش أنزّل الملف")
+        }
+    }
+
     private fun helpText() = buildString {
         appendLine("🎛️ التحكم في كاميرا ${CctvPrefs.camLabel(ctx).ifBlank { "FlipGuard" }}")
         appendLine()
@@ -383,6 +468,8 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         appendLine("/bell جرس • /status الحالة")
         appendLine("/light_on و /light_off الفلاش")
         appendLine("/audio صوت بس • /video صورة بس • /av الاتنين")
+        appendLine("🕌 /prayer مواعيد الصلاة • /adhan الأذان في المحل")
+        appendLine("📿 /salawat تذكير صلّوا على النبي")
         appendLine("/pause و /resume التسجيل")
         append("/arm و /disarm إنذار الحركة")
     }

@@ -31,6 +31,9 @@ object ShopSpeaker {
 
     private fun am(ctx: Context) = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
+    /** Something is sounding now (bell, voice, siren, or the owner talking from the live page). */
+    val busy: Boolean get() = activeJobs > 0
+
     /** Raises the media volume to the "talk volume" until the matching [endLoud]. Nests. */
     @Synchronized
     fun beginLoud(ctx: Context, percent: Int = -1) {
@@ -251,10 +254,13 @@ object ShopSpeaker {
         }.start()
     }
 
-    /** Plays an audio file (e.g. a Telegram voice note) after a short chime. */
-    fun playFile(ctx: Context, file: File, onDone: ((Boolean) -> Unit)? = null) {
+    /**
+     * Plays an audio file (e.g. a Telegram voice note) after a short chime. The file is deleted
+     * afterwards unless [keep] (the owner's adhan recording stays for the next time).
+     */
+    fun playFile(ctx: Context, file: File, keep: Boolean = false, chime: Boolean = true, onDone: ((Boolean) -> Unit)? = null) {
         val app = ctx.applicationContext
-        ringBell(app, times = 1) {
+        val start = {
             beginLoud(app)
             try {
                 val mp = MediaPlayer()
@@ -263,13 +269,13 @@ object ShopSpeaker {
                 mp.setOnCompletionListener {
                     it.release()
                     endLoud(app)
-                    file.delete()
+                    if (!keep) file.delete()
                     onDone?.invoke(true)
                 }
                 mp.setOnErrorListener { p, _, _ ->
                     p.release()
                     endLoud(app)
-                    file.delete()
+                    if (!keep) file.delete()
                     onDone?.invoke(false)
                     true
                 }
@@ -277,10 +283,11 @@ object ShopSpeaker {
                 mp.start()
             } catch (_: Exception) {
                 endLoud(app)
-                file.delete()
+                if (!keep) file.delete()
                 onDone?.invoke(false)
             }
         }
+        if (chime) ringBell(app, times = 1) { start() } else main.post { start() }
     }
 
     /**
@@ -288,16 +295,18 @@ object ShopSpeaker {
      * owner has a Gemini key (kept on the phone after the first time), else with the phone's
      * own Arabic voice. [onDone] gets null for Gemini, or why the phone's voice was used.
      */
-    fun say(ctx: Context, text: String, onDone: ((String?) -> Unit)? = null) {
+    fun say(ctx: Context, text: String, chime: Boolean = true, onDone: ((String?) -> Unit)? = null) {
         val app = ctx.applicationContext
         Thread {
             var pcm: GeminiVoice.Pcm? = null
             val gen = Thread { pcm = try { GeminiVoice.get(app, text) } catch (_: Exception) { null } }
             gen.start()
             // The chime plays while Gemini makes the voice, so people look up first.
-            val chimed = java.util.concurrent.CountDownLatch(1)
-            ringBell(app, times = 1) { chimed.countDown() }
-            chimed.await(6, java.util.concurrent.TimeUnit.SECONDS)
+            if (chime) {
+                val chimed = java.util.concurrent.CountDownLatch(1)
+                ringBell(app, times = 1) { chimed.countDown() }
+                chimed.await(6, java.util.concurrent.TimeUnit.SECONDS)
+            }
             gen.join(30_000)
             val p = pcm
             if (p != null) {

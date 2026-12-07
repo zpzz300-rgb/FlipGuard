@@ -193,9 +193,28 @@ object CctvPrefs {
             "dailyPack" to p.getBoolean("daily_pack", true),
             "packQuality" to (p.getString("pack_quality", "balanced") ?: "balanced"),
             "pcArchive" to p.getBoolean("pc_archive", false),
-            "pcUrl" to pcArchiveUrl(ctx)
+            "pcUrl" to pcArchiveUrl(ctx),
+            "salawatOn" to salawatOn(ctx),
+            "salawatMin" to salawatMin(ctx),
+            "salawatText" to salawatText(ctx),
+            "salawatFrom" to salawatFrom(ctx),
+            "salawatTo" to salawatTo(ctx),
+            "adhanOn" to adhanOn(ctx),
+            "adhanCity" to adhanCity(ctx),
+            "adhanFajr" to adhanFajr(ctx)
         )
     }
+
+    // ── Sounds in the shop by themselves (ShopAnnouncer) ──
+    const val SALAWAT_DEFAULT = "صلّوا على النبي، عليه الصلاة والسلام"
+    fun salawatOn(ctx: Context) = prefs(ctx).getBoolean("salawat_on", false)
+    fun salawatMin(ctx: Context) = prefs(ctx).getInt("salawat_min", 30).coerceIn(5, 240)
+    fun salawatText(ctx: Context) = (prefs(ctx).getString("salawat_text", "") ?: "").trim().ifEmpty { SALAWAT_DEFAULT }
+    fun salawatFrom(ctx: Context) = prefs(ctx).getInt("salawat_from", 9).coerceIn(0, 23)
+    fun salawatTo(ctx: Context) = prefs(ctx).getInt("salawat_to", 23).coerceIn(0, 24)
+    fun adhanOn(ctx: Context) = prefs(ctx).getBoolean("adhan_on", false)
+    fun adhanCity(ctx: Context) = prefs(ctx).getString("adhan_city", "cairo") ?: "cairo"
+    fun adhanFajr(ctx: Context) = prefs(ctx).getBoolean("adhan_fajr", false)
 
     /**
      * What the surveillance captures: "av" picture + sound, "audio" sound only (camera off),
@@ -420,6 +439,14 @@ object CctvPrefs {
         newMode?.let { ed.putString("capture_mode", it) }
         (map["packQuality"] as? String)?.let { if (it in listOf("small", "balanced", "original")) ed.putString("pack_quality", it) }
         (map["pcArchive"] as? Boolean)?.let { ed.putBoolean("pc_archive", it) }
+        (map["salawatOn"] as? Boolean)?.let { ed.putBoolean("salawat_on", it) }
+        (map["salawatMin"] as? Number)?.let { ed.putInt("salawat_min", it.toInt().coerceIn(5, 240)) }
+        (map["salawatText"] as? String)?.let { ed.putString("salawat_text", it.trim().take(200)) }
+        (map["salawatFrom"] as? Number)?.let { ed.putInt("salawat_from", it.toInt().coerceIn(0, 23)) }
+        (map["salawatTo"] as? Number)?.let { ed.putInt("salawat_to", it.toInt().coerceIn(0, 24)) }
+        (map["adhanOn"] as? Boolean)?.let { ed.putBoolean("adhan_on", it) }
+        (map["adhanCity"] as? String)?.let { k -> if (PrayerTimes.CITIES.any { it.key == k }) ed.putString("adhan_city", k) }
+        (map["adhanFajr"] as? Boolean)?.let { ed.putBoolean("adhan_fajr", it) }
         ed.apply()
         (map["pcArchive"] as? Boolean)?.let { on ->
             val srv = LocalFileServer.shared(ctx)

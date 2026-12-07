@@ -297,6 +297,34 @@ List<SNode> buildSettingsTree() => [
         Icons.record_voice_over,
         (c, m) => m.bridge.speakerTest('say', text: 'أهلاً بيك، المكان ده مراقب بالكاميرات'),
       ),
+      SNode.group('صلّوا على النبي والأذان', Icons.mosque, sub: 'بيتقالوا لوحدهم في المحل طول ما المراقبة شغالة', [
+        SNode.toggle('ذكّر الناس: صلّوا على النبي', 'salawatOn', false, sub: 'بصوت Gemini الواضح، ومش بيقاطع حد بيتكلم'),
+        SNode.choice('كل قد إيه', 'salawatMin', 30, [
+          (15, 'ربع ساعة'),
+          (30, 'نص ساعة'),
+          (60, 'ساعة'),
+          (120, 'ساعتين'),
+        ], visible: (m) => m.cctv['salawatOn'] == true),
+        SNode.text('الكلام اللي يتقال', 'salawatText', sub: 'فاضي = صلّوا على النبي، عليه الصلاة والسلام'),
+        SNode.choice('من الساعة', 'salawatFrom', 9, [(7, '7 ص'), (9, '9 ص'), (11, '11 ص'), (13, '1 م')],
+            visible: (m) => m.cctv['salawatOn'] == true),
+        SNode.choice('لحد الساعة', 'salawatTo', 23, [(21, '9 م'), (22, '10 م'), (23, '11 م'), (24, '12 بالليل')],
+            visible: (m) => m.cctv['salawatOn'] == true),
+        SNode.action('جرّب التذكير هنا', Icons.volume_up, (c, m) => m.bridge.speakerTest('salawat')),
+        SNode.toggle('الأذان في مواعيد الصلاة', 'adhanOn', false,
+            sub: 'المواعيد بتتحسب على الموبايل من غير نت (الهيئة المصرية للمساحة). عشان يتشغل صوت أذان حقيقي: ابعت ملف الأذان لبوت تليجرام واكتب عليه "اذان"'),
+        SNode.choice('المدينة', 'adhanCity', 'cairo', const [
+          ('cairo', 'القاهرة'), ('giza', 'الجيزة'), ('alex', 'الإسكندرية'), ('qalyubia', 'بنها'),
+          ('mansoura', 'المنصورة'), ('tanta', 'طنطا'), ('zagazig', 'الزقازيق'), ('shebin', 'شبين الكوم'),
+          ('kafr', 'كفر الشيخ'), ('damanhur', 'دمنهور'), ('portsaid', 'بورسعيد'), ('ismailia', 'الإسماعيلية'),
+          ('suez', 'السويس'), ('fayoum', 'الفيوم'), ('benisuef', 'بني سويف'), ('minya', 'المنيا'),
+          ('assiut', 'أسيوط'), ('sohag', 'سوهاج'), ('qena', 'قنا'), ('luxor', 'الأقصر'),
+          ('aswan', 'أسوان'), ('hurghada', 'الغردقة'),
+        ]),
+        SNode.toggle('أذان الفجر كمان', 'adhanFajr', false, sub: 'مقفول عادةً لأن المحل بيبقى مقفول', visible: (m) => m.cctv['adhanOn'] == true),
+        SNode.custom('مواعيد النهارده', (c, m) => _PrayerTimesCard(model: m)),
+        SNode.action('جرّب الأذان هنا', Icons.mosque, (c, m) => m.bridge.speakerTest('adhan')),
+      ]),
     ]),
     SNode.toggle('اسمح بالفلاش من بعيد', 'allowFlash', true),
     SNode.info(
@@ -1278,6 +1306,27 @@ class _GeminiKeyCardState extends State<_GeminiKeyCard> {
 }
 
 /// One line saying what the zones are now.
+/// Today's prayer times for the chosen city (worked out on the phone).
+class _PrayerTimesCard extends StatelessWidget {
+  final SettingsModel model;
+  const _PrayerTimesCard({required this.model});
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<String>(
+      // Keyed by city so a new choice shows its own times.
+      key: ValueKey(model.cctv['adhanCity']),
+      future: model.bridge.prayerTimes(),
+      builder: (c, snap) => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(color: Fg.tint, borderRadius: BorderRadius.circular(12)),
+        child: Text(snap.data ?? '...', style: const TextStyle(fontSize: 15, height: 1.6)),
+      ),
+    );
+  }
+}
+
 class _ZonesSummary extends StatelessWidget {
   final SettingsModel model;
   const _ZonesSummary({required this.model});
