@@ -306,6 +306,42 @@ class FlipRemoteAccessibility : AccessibilityService() {
         }
     }
 
+    fun setClipboard(text: String): Boolean = copyClipboardOnly(text)
+
+    /** Reads current clipboard text or visible screen text so another phone can pull it. */
+    fun pullClipboardOrVisibleText(): String {
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = cm.primaryClip
+            if (clip != null && clip.itemCount > 0) {
+                val cs = clip.getItemAt(0).coerceToText(this)?.toString()?.trim()
+                if (!cs.isNullOrEmpty()) return cs.take(2000)
+            }
+        } catch (_: Exception) {
+        }
+        val sb = StringBuilder()
+        try {
+            val root = rootInActiveWindow ?: return ""
+            collectVisibleText(root, sb, 0)
+        } catch (_: Exception) {
+        }
+        return sb.toString().trim().take(2000)
+    }
+
+    private fun collectVisibleText(node: AccessibilityNodeInfo, sb: StringBuilder, depth: Int) {
+        if (depth > 14 || sb.length >= 1800) return
+        val t = node.text?.toString()?.trim()
+        if (!t.isNullOrEmpty()) {
+            if (sb.isNotEmpty()) sb.append('\n')
+            sb.append(t)
+        }
+        for (i in 0 until node.childCount) {
+            val ch = node.getChild(i) ?: continue
+            collectVisibleText(ch, sb, depth + 1)
+            ch.recycle()
+        }
+    }
+
     private fun findEditable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         if (node.isEditable) return AccessibilityNodeInfo.obtain(node)
         for (i in 0 until node.childCount) {

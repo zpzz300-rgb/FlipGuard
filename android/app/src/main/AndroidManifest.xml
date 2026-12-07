@@ -136,6 +136,14 @@
             android:hardwareAccelerated="true" />
 
         <activity
+            android:name=".MultiRemoteActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Black.NoTitleBar"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true" />
+
+        <activity
             android:name=".ScanActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Black.NoTitleBar"

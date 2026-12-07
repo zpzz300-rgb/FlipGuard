@@ -130,22 +130,61 @@ class _WatchTabState extends State<WatchTab> {
 
   @override
   Widget build(BuildContext context) {
+    final s = FgStyle.current;
     return Scaffold(
       body: RefreshIndicator(
         onRefresh: _load,
         child: ListView(
           padding: const EdgeInsets.fromLTRB(14, 14, 14, 24),
           children: [
-            const Text('📺 شوف كاميراتك وتحكم في أجهزتك', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 4),
-            const Text(
-              'افتح كاميرا أي موبايل أو افتح شاشته الكاملة واتحكم باللمس وابعتله ملفات من بعيد.',
-              style: TextStyle(fontSize: 13, color: Fg.soft),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [s.primary, s.secondary],
+                  begin: Alignment.topRight,
+                  end: Alignment.bottomLeft,
+                ),
+                borderRadius: BorderRadius.circular(20),
+                boxShadow: [BoxShadow(color: s.primary.withValues(alpha: 0.25), blurRadius: 14, offset: const Offset(0, 6))],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          '📺 غرفتك للتحكم في كل الموبايلات',
+                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: Colors.white),
+                        ),
+                      ),
+                      InkWell(
+                        onTap: () {
+                          final next = FgStyle.cycleNext();
+                          _snack('الستايل: ${next.label}');
+                        },
+                        borderRadius: BorderRadius.circular(14),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(14)),
+                          child: const Text('🎨 ستايل', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700)),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'افتح شاشات موبايلاتك جنب بعض، اسحب النصوص والملفات بين تليفون وتليفون، أو افتح الكاميرا لايف من أي مكان.',
+                    style: TextStyle(fontSize: 12, color: Colors.white, height: 1.4),
+                  ),
+                ],
+              ),
             ),
             if (loaded && !a11yOn) ...[
               const SizedBox(height: 10),
               Card(
-                color: const Color(0xFF1F2A38),
+                color: Fg.tint,
                 child: ListTile(
                   leading: const Icon(Icons.touch_app, color: Fg.warn),
                   title: const Text('تفعيل التحكم بالشاشة للموبايل ده', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
@@ -163,23 +202,40 @@ class _WatchTabState extends State<WatchTab> {
             if (loaded && cams.isEmpty)
               Container(
                 padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(color: Fg.accentSoft, borderRadius: BorderRadius.circular(16)),
+                decoration: BoxDecoration(color: s.tint, borderRadius: BorderRadius.circular(16), border: Border.all(color: s.primary.withValues(alpha: 0.3))),
                 child: const Text(
-                  'لسه مفيش كاميرات هنا.\n١. على موبايل الكاميرا: افتح "مشاهدة" ← "اعرض كود الربط".\n٢. هنا: امسح الكود أو اكتب الرقم.',
+                  'لسه مفيش موبايلات مربوطة هنا على التليفون ده.\n١. على الموبايل التاني (مثلاً الفليب أو التاب): افتح "أجهزتنا" ← "الموبايل ده هو الكاميرا؟" ← هيطلع كود ٦ أرقام.\n٢. هنا على الفولد: اضغط "امسح الكود" أو "اكتب الرقم" وبعدها هيظهر هنا فوراً!',
                   style: TextStyle(fontSize: 14, height: 1.6),
                 ),
               ),
+            if (cams.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: FilledButton.icon(
+                  onPressed: () async {
+                    await bridge.remoteOpenAll();
+                    await _load();
+                  },
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(52),
+                    backgroundColor: s.secondary,
+                  ),
+                  icon: const Icon(Icons.phonelink_setup),
+                  label: Text('🧱 فتح شاشات الأجهزة جنب بعض + سحب بينهم (${cams.length > 4 ? 4 : cams.length})', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+                ),
+              ),
+            ],
             if (cams.length >= 2)
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
-                child: FilledButton.icon(
+                child: OutlinedButton.icon(
                   onPressed: () async {
                     await bridge.watchOpenAll();
                     await _load();
                   },
-                  style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(54)),
+                  style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
                   icon: const Icon(Icons.grid_view),
-                  label: Text('شوف الكل جنب بعض (${cams.length > 6 ? 6 : cams.length})', style: const TextStyle(fontSize: 16)),
+                  label: Text('📺 كل الكاميرات جنب بعض (${cams.length > 6 ? 6 : cams.length})', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
                 ),
               ),
             for (final c in cams) _camCard(c),

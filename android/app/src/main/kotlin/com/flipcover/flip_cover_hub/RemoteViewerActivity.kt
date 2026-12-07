@@ -127,8 +127,8 @@ class RemoteViewerActivity : Activity() {
             return
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        window.statusBarColor = Color.parseColor("#0B0F14")
-        window.navigationBarColor = Color.parseColor("#0B0F14")
+        window.statusBarColor = Color.parseColor("#D81B60")
+        window.navigationBarColor = Color.parseColor("#FFFFFF")
 
         buildUi()
         connectRtc()
@@ -137,20 +137,20 @@ class RemoteViewerActivity : Activity() {
     private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0B0F14"))
+            setBackgroundColor(Color.parseColor("#FFF5F8"))
         }
 
-        // Top bar
+        // Top bar (Light Pink + My WE Magenta/Purple gradient feel)
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(24, 16, 24, 14)
-            setBackgroundColor(Color.parseColor("#111722"))
+            setPadding(22, 16, 22, 14)
+            setBackgroundColor(Color.parseColor("#D81B60"))
         }
-        val closeBtn = chipButton("✕", "#1F2937") { finish() }
+        val closeBtn = chipButton("✕", "#AD1457") { finish() }
         val titleBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(18, 0, 18, 0)
+            setPadding(16, 0, 14, 0)
         }
         val titleTv = TextView(this).apply {
             text = "📱 $devName"
@@ -160,12 +160,12 @@ class RemoteViewerActivity : Activity() {
         }
         statusTv = TextView(this).apply {
             text = "⏳ بيتصل بشاشة الموبايل..."
-            setTextColor(Color.parseColor("#93C5FD"))
+            setTextColor(Color.parseColor("#FCE4EC"))
             textSize = 12f
         }
         infoTv = TextView(this).apply {
             text = ""
-            setTextColor(Color.parseColor("#9CA3AF"))
+            setTextColor(Color.WHITE)
             textSize = 11f
             visibility = View.GONE
         }
@@ -173,17 +173,24 @@ class RemoteViewerActivity : Activity() {
         titleBox.addView(statusTv)
         titleBox.addView(infoTv)
 
-        qualityBtn = chipButton("SD", "#1E293B") {
+        val multiBtn = chipButton("🧱 الكل", "#6A1B9A") {
+            MultiRemoteActivity.open(this)
+            finish()
+        }
+        qualityBtn = chipButton("SD", "#880E4F") {
             highQual = !highQual
             qualityBtn.text = if (highQual) "HD" else "SD"
             sendCmd(if (highQual) "screen:hq" else "screen:1")
         }
-        val wakeBtn = chipButton("☀️ إيقاظ", "#1E3A5F") { sendCmd("rmt:nav:wake") }
+        val wakeBtn = chipButton("☀️", "#5D8A14") { sendCmd("rmt:nav:wake") }
 
         topBar.addView(closeBtn)
         topBar.addView(titleBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        topBar.addView(multiBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = 8
+        })
         topBar.addView(qualityBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = 10
+            marginEnd = 8
         })
         topBar.addView(wakeBtn)
         root.addView(topBar)
@@ -191,15 +198,15 @@ class RemoteViewerActivity : Activity() {
         // Screen surface
         screenIv = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
-            setBackgroundColor(Color.parseColor("#05080D"))
+            setBackgroundColor(Color.parseColor("#140D12"))
             setOnTouchListener { _, ev -> handleScreenTouch(ev) }
         }
         root.addView(screenIv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        // Bottom control panel
+        // Bottom control panel (White + Rose Pink + WE / e&)
         val bot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#111722"))
+            setBackgroundColor(Color.WHITE)
             setPadding(16, 12, 16, 18)
         }
 
@@ -215,7 +222,9 @@ class RemoteViewerActivity : Activity() {
             "🔒 قفل" to { sendCmd("rmt:nav:lock") }
         )
         r1Btns.forEachIndexed { idx, (label, act) ->
-            val b = chipButton(label, "#1E293B", 12f, act)
+            val b = chipButton(label, "#FCE4EC", 12f, act).apply {
+                setTextColor(Color.parseColor("#880E4F"))
+            }
             val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 if (idx > 0) marginStart = 8
             }
@@ -228,15 +237,17 @@ class RemoteViewerActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(0, 10, 0, 0)
         }
-        val bText = chipButton("⌨️ كتابة نص", "#1D4ED8", 12f) { promptAndSendText() }
-        val bFile = chipButton("📤 إرسال ملف", "#0F766E", 12f) { pickFileToSend() }
-        val bCam = chipButton("📹 الكاميرا", "#374151", 12f) {
+        val bText = chipButton("⌨️ نص", "#6A1B9A", 12f) { promptAndSendText() }
+        val bPull = chipButton("📋 سحب نص", "#D81B60", 12f) { sendCmd("rmt:getclip") }
+        val bFile = chipButton("📤 ملف", "#5D8A14", 12f) { pickFileToSend() }
+        val bCam = chipButton("📹 الكاميرا", "#AD1457", 12f) {
             if (devId.isNotEmpty()) ViewerActivity.open(this, devId)
             finish()
         }
         row2.addView(bText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row2.addView(bFile, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = 10 })
-        row2.addView(bCam, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = 10 })
+        row2.addView(bPull, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = 8 })
+        row2.addView(bFile, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = 8 })
+        row2.addView(bCam, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = 8 })
         bot.addView(row2)
 
         root.addView(bot)
@@ -640,6 +651,18 @@ class RemoteViewerActivity : Activity() {
                 val msg = j.optString("msg")
                 if (msg.isNotEmpty()) {
                     runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
+                }
+            }
+            "clip" -> {
+                val txt = j.optString("text", "")
+                runOnUiThread {
+                    if (txt.isEmpty()) {
+                        Toast.makeText(this, "مفيش نص اتنسخ من الشاشة البعيدة", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("FlipGuard", txt))
+                        Toast.makeText(this, "📋 اتسحب النص واتنسخ لحافظة موبايلك", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
             "end" -> setStatus(j.optString("msg", "انتهى الاتصال"))

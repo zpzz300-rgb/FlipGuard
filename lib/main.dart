@@ -31,11 +31,16 @@ class FlipCoverHubApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      title: 'FlipGuard',
-      theme: Fg.theme(),
-      home: const Directionality(textDirection: TextDirection.rtl, child: CoverHomeScreen()),
+    return ValueListenableBuilder<FgPreset>(
+      valueListenable: FgStyle.notifier,
+      builder: (context, preset, _) {
+        return MaterialApp(
+          debugShowCheckedModeBanner: false,
+          title: 'FlipGuard',
+          theme: FgStyle.buildTheme(preset),
+          home: const Directionality(textDirection: TextDirection.rtl, child: CoverHomeScreen()),
+        );
+      },
     );
   }
 }
@@ -342,6 +347,7 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
               body: SafeArea(
                 child: Column(
                   children: [
+                    if (!_touchLocked) _buildTopPopupBar(),
                     Expanded(
                       child: IndexedStack(
                         index: _tabIndex,
@@ -365,66 +371,6 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                         ],
                       ),
                     ),
-                    if (!_touchLocked)
-                      Container(
-                        height: 48,
-                        decoration: const BoxDecoration(
-                          color: Fg.card,
-                          border: Border(top: BorderSide(color: Fg.line)),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceAround,
-                          children: [
-                            _navItem(0, Icons.camera_alt, 'كاميرا'),
-                            _navItem(1, Icons.tune, 'خدمات'),
-                            _navItem(2, Icons.mic, 'صوت'),
-                            _navItem(3, Icons.schedule, 'مراقبة'),
-                            _navItem(4, Icons.photo_library, 'استوديو'),
-                            _navItem(5, Icons.live_tv, 'مشاهدة'),
-                            InkWell(
-                              onTap: _openSettings,
-                              child: const Padding(
-                                padding: EdgeInsets.symmetric(horizontal: 4),
-                                child: Icon(Icons.settings, size: 18, color: Fg.soft),
-                              ),
-                            ),
-                            InkWell(
-                              onTap: () {
-                                setState(() => _showUpdateDialog = true);
-                                _checkGitHubUpdate(silent: false);
-                              },
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 4),
-                                child: Stack(
-                                  clipBehavior: Clip.none,
-                                  children: [
-                                    Icon(
-                                      Icons.system_update,
-                                      size: 18,
-                                      color: _updateAvailable ? Fg.warn : Fg.soft,
-                                    ),
-                                    // Red dot = a newer version is on GitHub (found here or by the background job).
-                                    if (_updateAvailable)
-                                      Positioned(
-                                        top: -3,
-                                        right: -3,
-                                        child: Container(
-                                          width: 9,
-                                          height: 9,
-                                          decoration: BoxDecoration(
-                                            color: Fg.danger,
-                                            shape: BoxShape.circle,
-                                            border: Border.all(color: Fg.card, width: 1.5),
-                                          ),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
                   ],
                 ),
               ),
@@ -737,37 +683,346 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
     );
   }
 
-  Widget _navItem(int index, IconData icon, String label) {
-    final selected = _tabIndex == index;
-    return InkWell(
-      onTap: () {
-        setState(() => _tabIndex = index);
-        if (index == 0) {
-          _bridge.bindUiCamera();
-        }
-      },
-      borderRadius: BorderRadius.circular(14),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-        decoration: BoxDecoration(
-          color: selected ? Fg.accentSoft : Colors.transparent,
-          borderRadius: BorderRadius.circular(14),
+  static const _tabMeta = [
+    (Icons.camera_alt, 'كاميرا', Color(0xFFD81B60)),
+    (Icons.tune, 'خدمات وتحكم', Color(0xFF6A1B9A)),
+    (Icons.mic, 'صوت', Color(0xFF00838F)),
+    (Icons.shield_moon, 'مراقبة والوشوش', Color(0xFF5D8A14)),
+    (Icons.photo_library, 'استوديو والوشوش', Color(0xFFC2185B)),
+    (Icons.phonelink, 'مشاهدة وأجهزتنا', Color(0xFF7B1FA2)),
+  ];
+
+  void _selectTab(int index) {
+    setState(() => _tabIndex = index);
+    if (index == 0) _bridge.bindUiCamera();
+  }
+
+  Widget _buildTopPopupBar() {
+    final s = FgStyle.current;
+    final activeMeta = _tabMeta[_tabIndex];
+    return Container(
+      height: 54,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: s.dark
+              ? [s.card, s.tint]
+              : [s.card, s.tint.withValues(alpha: 0.72), s.card],
+          begin: Alignment.centerRight,
+          end: Alignment.centerLeft,
         ),
-        // Icon above the label: six tabs fit across even a narrow screen.
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 18, color: selected ? Fg.accent : Fg.soft),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: selected ? FontWeight.bold : FontWeight.normal,
-                color: selected ? Fg.accent : Fg.soft,
+        border: Border(bottom: BorderSide(color: s.primary.withValues(alpha: 0.22))),
+      ),
+      child: Row(
+        children: [
+          // Top Popup Menu Button replacing old bottom bar!
+          FilledButton.icon(
+            onPressed: _openTopMenuPopup,
+            style: FilledButton.styleFrom(
+              backgroundColor: s.primary,
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              minimumSize: const Size(0, 38),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            ),
+            icon: const Icon(Icons.menu_open, size: 19),
+            label: const Text('القائمة', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: InkWell(
+              onTap: _openTopMenuPopup,
+              borderRadius: BorderRadius.circular(14),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: s.card.withValues(alpha: 0.9),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: s.primary.withValues(alpha: 0.22)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(activeMeta.$1, size: 16, color: s.primary),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        activeMeta.$2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: s.dark ? Colors.white : Fg.text),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(Icons.keyboard_arrow_down, size: 16, color: s.primary),
+                  ],
+                ),
               ),
             ),
-          ],
+          ),
+          const SizedBox(width: 6),
+          // Quick shortcut to Watch / Multi-device control
+          InkWell(
+            onTap: () => _selectTab(5),
+            borderRadius: BorderRadius.circular(16),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+              decoration: BoxDecoration(
+                color: _tabIndex == 5 ? s.secondary : s.tint,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: s.secondary.withValues(alpha: 0.35)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.devices, size: 16, color: _tabIndex == 5 ? Colors.white : s.secondary),
+                  const SizedBox(width: 4),
+                  Text(
+                    'أجهزتنا',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: _tabIndex == 5 ? Colors.white : s.secondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          // Style switcher pill
+          IconButton(
+            tooltip: 'تغيير ستايل الألوان',
+            onPressed: _openStylePicker,
+            icon: Icon(Icons.palette_outlined, size: 20, color: s.primary),
+            padding: const EdgeInsets.all(6),
+            constraints: const BoxConstraints(),
+          ),
+          // Update button with red dot
+          InkWell(
+            onTap: () {
+              setState(() => _showUpdateDialog = true);
+              _checkGitHubUpdate(silent: false);
+            },
+            borderRadius: BorderRadius.circular(16),
+            child: Padding(
+              padding: const EdgeInsets.all(7),
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(Icons.system_update, size: 20, color: _updateAvailable ? Fg.warn : s.primary),
+                  if (_updateAvailable)
+                    Positioned(
+                      top: -3,
+                      right: -3,
+                      child: Container(
+                        width: 9,
+                        height: 9,
+                        decoration: BoxDecoration(
+                          color: Fg.danger,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: s.card, width: 1.5),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openTopMenuPopup() {
+    final s = FgStyle.current;
+    showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'menu',
+      barrierColor: Colors.black54,
+      transitionDuration: const Duration(milliseconds: 200),
+      pageBuilder: (ctx, _, _) {
+        return SafeArea(
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: Material(
+              color: Colors.transparent,
+              child: Directionality(
+                textDirection: TextDirection.rtl,
+                child: Container(
+                  margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                  padding: const EdgeInsets.all(14),
+                  constraints: const BoxConstraints(maxWidth: 520),
+                  decoration: BoxDecoration(
+                    color: s.card,
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: s.primary.withValues(alpha: 0.3), width: 1.5),
+                    boxShadow: [BoxShadow(color: s.primary.withValues(alpha: 0.2), blurRadius: 22, offset: const Offset(0, 8))],
+                  ),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(color: s.tint, borderRadius: BorderRadius.circular(12)),
+                              child: Icon(Icons.dashboard_customize, color: s.primary, size: 22),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'قائمة FlipGuard السريعة',
+                                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: s.dark ? Colors.white : Fg.text),
+                              ),
+                            ),
+                            IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close)),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: List.generate(_tabMeta.length, (i) {
+                            final item = _tabMeta[i];
+                            final selected = _tabIndex == i;
+                            return SizedBox(
+                              width: 148,
+                              child: InkWell(
+                                onTap: () {
+                                  Navigator.pop(ctx);
+                                  _selectTab(i);
+                                },
+                                borderRadius: BorderRadius.circular(16),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                                  decoration: BoxDecoration(
+                                    color: selected ? s.primary : s.tint.withValues(alpha: 0.65),
+                                    borderRadius: BorderRadius.circular(16),
+                                    border: Border.all(color: selected ? s.primary : s.primary.withValues(alpha: 0.2)),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(item.$1, size: 20, color: selected ? Colors.white : item.$3),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          item.$2,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w800,
+                                            color: selected ? Colors.white : (s.dark ? Colors.white : Fg.text),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          }),
+                        ),
+                        const SizedBox(height: 10),
+                        const Divider(),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: FilledButton.icon(
+                                onPressed: () async {
+                                  Navigator.pop(ctx);
+                                  final ok = await _bridge.remoteOpenAll();
+                                  if (!ok && mounted) _selectTab(5);
+                                },
+                                style: FilledButton.styleFrom(backgroundColor: s.secondary),
+                                icon: const Icon(Icons.grid_view, size: 18),
+                                label: const Text('شاشات الأجهزة معاً', style: TextStyle(fontSize: 12)),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: () {
+                                  Navigator.pop(ctx);
+                                  _openStylePicker();
+                                },
+                                icon: const Icon(Icons.palette, size: 18),
+                                label: const Text('ستايل الألوان', style: TextStyle(fontSize: 12)),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: () {
+                                  Navigator.pop(ctx);
+                                  _openSettings();
+                                },
+                                icon: const Icon(Icons.settings, size: 18),
+                                label: const Text('الإعدادات', style: TextStyle(fontSize: 12)),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: () {
+                                  Navigator.pop(ctx);
+                                  setState(() => _showUpdateDialog = true);
+                                  _checkGitHubUpdate(silent: false);
+                                },
+                                icon: Icon(Icons.system_update, size: 18, color: _updateAvailable ? Fg.warn : s.primary),
+                                label: Text(_updateAvailable ? 'تحديث متاح!' : 'فحص التحديث', style: const TextStyle(fontSize: 12)),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _openStylePicker() {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text('🎨 اختار ستايل الألوان', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 10),
+                for (final p in FgPreset.values)
+                  Card(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: ListTile(
+                      leading: CircleAvatar(backgroundColor: p.primary, child: CircleAvatar(radius: 7, backgroundColor: p.secondary)),
+                      title: Text(p.label, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                      trailing: FgStyle.current == p ? Icon(Icons.check_circle, color: p.primary) : null,
+                      onTap: () {
+                        FgStyle.setById(p.id);
+                        Navigator.pop(ctx);
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
     );

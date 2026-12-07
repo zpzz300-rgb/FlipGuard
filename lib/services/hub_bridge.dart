@@ -436,6 +436,9 @@ class HubBridge {
 
   Future<bool> remoteOpen(String id) async => await _methods.invokeMethod<bool>('remoteOpen', {'id': id}) ?? false;
 
+  Future<bool> remoteOpenAll([List<String>? ids]) async =>
+      await _methods.invokeMethod<bool>('remoteOpenAll', {'ids': ids}) ?? false;
+
   Future<bool> isRemoteAccessibilityOn() async =>
       await _methods.invokeMethod<bool>('isRemoteAccessibilityOn') ?? false;
 

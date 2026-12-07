@@ -1058,6 +1058,24 @@ class LiveStreamer(ctx: Context, private val host: Host, private val standbyOnly
                     val ok = a11y.injectText(txt)
                     post { if (live(s)) sendDc(s, note(if (ok) "⌨️ تم إدخال النص" else "📋 اتنسخ النص للحافظة")) }
                 }
+                "setclip" -> {
+                    val b64 = cmd.removePrefix("rmt:setclip:")
+                    val txt = try {
+                        String(android.util.Base64.decode(b64, android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING), Charsets.UTF_8)
+                    } catch (_: Exception) {
+                        b64
+                    }
+                    val ok = a11y.setClipboard(txt)
+                    post { if (live(s)) sendDc(s, note(if (ok) "📋 تم النسخ إلى حافظة الجهاز" else "⚠️ تعذر النسخ")) }
+                }
+                "getclip" -> {
+                    val pulled = a11y.pullClipboardOrVisibleText()
+                    post {
+                        if (live(s)) {
+                            sendDc(s, JSONObject().put("type", "clip").put("text", pulled))
+                        }
+                    }
+                }
             }
         }
     }

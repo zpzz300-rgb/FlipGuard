@@ -1,21 +1,124 @@
 import 'package:flutter/material.dart';
 
-/// FlipGuard v2.1 look: light background with pink.
-/// Every colour on a normal screen comes from here, so the whole app can be
-/// retuned in one place. Screens that show live video keep a black background
-/// behind the picture (camera, player, zones) and use [Fg.onVideo] there.
+/// FlipGuard visual styles: Light Pink + White + My WE / e& palettes, inspired by Pro Ledger.
+enum FgPreset {
+  pinkWe('pink_we', '🌸 وردي فاتح & أبيض (ماي وي / اتصالات)', Color(0xFFD81B60), Color(0xFF6A1B9A), Color(0xFFFFF5F8), Color(0xFFFFFFFF), Color(0xFFFCE4EC), false),
+  myWe('my_we', '🟣 My WE بنفسجي × وردي', Color(0xFF6A1B9A), Color(0xFFC2185B), Color(0xFFFAF5FF), Color(0xFFFFFFFF), Color(0xFFF3E5F5), false),
+  etisalat('etisalat', '🟢 اتصالات e& أخضر × أبيض', Color(0xFF5D8A14), Color(0xFFD81B60), Color(0xFFF6FBF2), Color(0xFFFFFFFF), Color(0xFFE8F5E9), false),
+  vodafone('vodafone', '🔴 فودافون أحمر × أبيض', Color(0xFFD32F2F), Color(0xFFC2185B), Color(0xFFFFF5F5), Color(0xFFFFFFFF), Color(0xFFFFEBEE), false),
+  darkPro('dark_pro', '🖤 داكن فوشيا احترافي', Color(0xFFFF4081), Color(0xFF7C4DFF), Color(0xFF10141C), Color(0xFF19212E), Color(0xFF263042), true);
+
+  final String id;
+  final String label;
+  final Color primary;
+  final Color secondary;
+  final Color bg;
+  final Color card;
+  final Color tint;
+  final bool dark;
+
+  const FgPreset(this.id, this.label, this.primary, this.secondary, this.bg, this.card, this.tint, this.dark);
+}
+
+class FgStyle {
+  FgStyle._();
+
+  static final ValueNotifier<FgPreset> notifier = ValueNotifier<FgPreset>(FgPreset.pinkWe);
+
+  static FgPreset get current => notifier.value;
+
+  static void setById(String? id) {
+    final match = FgPreset.values.where((e) => e.id == id).firstOrNull;
+    if (match != null && match != notifier.value) {
+      notifier.value = match;
+    }
+  }
+
+  static FgPreset cycleNext() {
+    final list = FgPreset.values;
+    final idx = (list.indexOf(notifier.value) + 1) % list.length;
+    notifier.value = list[idx];
+    return notifier.value;
+  }
+
+  static ThemeData buildTheme([FgPreset? p]) {
+    final s = p ?? notifier.value;
+    if (s.id == 'pink_we') return Fg.theme(s);
+    final br = s.dark ? Brightness.dark : Brightness.light;
+    final txt = s.dark ? Colors.white : const Color(0xFF23192D);
+    final soft = s.dark ? const Color(0xFFB8C2D4) : const Color(0xFF6B556B);
+    final line = s.dark ? const Color(0xFF2D394D) : s.primary.withValues(alpha: 0.18);
+    final scheme = ColorScheme.fromSeed(seedColor: s.primary, brightness: br).copyWith(
+      primary: s.primary,
+      onPrimary: Colors.white,
+      primaryContainer: s.tint,
+      secondary: s.secondary,
+      onSecondary: Colors.white,
+      surface: s.card,
+      onSurface: txt,
+      onSurfaceVariant: soft,
+      outline: line,
+      error: Fg.danger,
+    );
+    return ThemeData(useMaterial3: true, colorScheme: scheme, brightness: br).copyWith(
+      scaffoldBackgroundColor: s.bg,
+      canvasColor: s.bg,
+      dividerColor: line,
+      appBarTheme: AppBarTheme(
+        backgroundColor: s.card,
+        foregroundColor: txt,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        titleTextStyle: TextStyle(color: txt, fontSize: 18, fontWeight: FontWeight.w700),
+      ),
+      cardTheme: CardThemeData(
+        color: s.card,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: BorderSide(color: line)),
+      ),
+      chipTheme: ChipThemeData(
+        backgroundColor: s.card,
+        selectedColor: s.tint,
+        side: BorderSide(color: line),
+        labelStyle: TextStyle(color: txt),
+        checkmarkColor: s.primary,
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: s.primary,
+          foregroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: s.primary,
+          side: BorderSide(color: s.primary.withValues(alpha: 0.45)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        ),
+      ),
+      dialogTheme: DialogThemeData(backgroundColor: s.card, surfaceTintColor: Colors.transparent),
+      bottomSheetTheme: BottomSheetThemeData(backgroundColor: s.card, surfaceTintColor: Colors.transparent),
+    );
+  }
+}
+
+/// FlipGuard v2.8 look: Light Pink + White + My WE / e& palette defaults.
 class Fg {
   Fg._();
 
-  static const bg = Color(0xFFFFF6F9); // page: very light pink
-  static const card = Color(0xFFFFFFFF); // cards and bars
-  static const tint = Color(0xFFFCE8EF); // soft pink panel / chip / pressed
-  static const line = Color(0xFFF0D0DC); // borders and dividers
-  static const text = Color(0xFF2B1A23); // main text
-  static const soft = Color(0xFF6E5560); // secondary text (7:1 on white)
-  static const faint = Color(0xFF9C8590); // hints, disabled
-  static const accent = Color(0xFFC2185B); // pink: buttons, "on", selected (5.9:1 on white)
-  static const accentSoft = Color(0xFFFCE4EC); // pink container
+  static const bg = Color(0xFFFFF5F8); // very light rose pink
+  static const card = Color(0xFFFFFFFF); // clean white cards
+  static const tint = Color(0xFFFCE4EC); // soft pink panel / chip
+  static const line = Color(0xFFF2C8D8); // pink hairline border
+  static const text = Color(0xFF281726); // crisp deep plum text
+  static const soft = Color(0xFF6E5366); // secondary text
+  static const faint = Color(0xFF9C8494); // hints, disabled
+  static const accent = Color(0xFFD81B60); // bright pink-magenta (WE/Pink accent)
+  static const wePurple = Color(0xFF6A1B9A); // My WE purple
+  static const eGreen = Color(0xFF689F38); // Etisalat e& green
+  static const accentSoft = Color(0xFFFCE4EC);
   static const onAccent = Colors.white;
   static const ok = Color(0xFF17804F);
   static const warn = Color(0xFFA05F00);
@@ -26,11 +129,11 @@ class Fg {
   static const onVideo = Colors.white;
   static const videoBg = Colors.black;
 
-  /// Light pink that reads on black (accent is too dark there).
+  /// Light pink that reads on black.
   static const pinkOnVideo = Color(0xFFFF80AB);
   static const videoPanel = Color(0xFF1A1216);
 
-  /// Dark theme for screens over live video / photos, same pink family.
+  /// Dark theme for screens over live video / photos.
   static ThemeData videoTheme() {
     final base = ThemeData(
       useMaterial3: true,
@@ -53,13 +156,14 @@ class Fg {
     );
   }
 
-  static ThemeData theme() {
-    final scheme = ColorScheme.fromSeed(seedColor: accent, brightness: Brightness.light).copyWith(
-      primary: accent,
+  static ThemeData theme([FgPreset? preset]) {
+    final s = preset ?? FgStyle.current;
+    final scheme = ColorScheme.fromSeed(seedColor: s.primary, brightness: Brightness.light).copyWith(
+      primary: s.primary,
       onPrimary: onAccent,
-      primaryContainer: accentSoft,
+      primaryContainer: s.tint,
       onPrimaryContainer: const Color(0xFF5E0B2E),
-      secondary: accent,
+      secondary: s.secondary,
       onSecondary: onAccent,
       secondaryContainer: tint,
       onSecondaryContainer: text,
@@ -77,11 +181,11 @@ class Fg {
     );
     final base = ThemeData(useMaterial3: true, colorScheme: scheme, brightness: Brightness.light);
     return base.copyWith(
-      scaffoldBackgroundColor: bg,
-      canvasColor: bg,
+      scaffoldBackgroundColor: s.bg,
+      canvasColor: s.bg,
       dividerColor: line,
       appBarTheme: const AppBarTheme(
-        backgroundColor: bg,
+        backgroundColor: card,
         foregroundColor: text,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
@@ -92,14 +196,14 @@ class Fg {
         color: card,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: const BorderSide(color: line)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18), side: const BorderSide(color: line)),
       ),
       dividerTheme: const DividerThemeData(color: line, thickness: 1, space: 1),
       switchTheme: SwitchThemeData(
-        thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? onAccent : faint),
-        trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? accent : tint),
+        thumbColor: WidgetStateProperty.resolveWith((st) => st.contains(WidgetState.selected) ? onAccent : faint),
+        trackColor: WidgetStateProperty.resolveWith((st) => st.contains(WidgetState.selected) ? s.primary : tint),
         trackOutlineColor: WidgetStateProperty.resolveWith(
-          (s) => s.contains(WidgetState.selected) ? accent : const Color(0xFFD9AFC0),
+          (st) => st.contains(WidgetState.selected) ? s.primary : const Color(0xFFD9AFC0),
         ),
       ),
       chipTheme: const ChipThemeData(
@@ -108,6 +212,13 @@ class Fg {
         side: BorderSide(color: line),
         labelStyle: TextStyle(color: text),
         checkmarkColor: accent,
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: s.primary,
+          foregroundColor: onAccent,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
@@ -119,7 +230,7 @@ class Fg {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: accent, width: 2),
+          borderSide: BorderSide(color: s.primary, width: 2),
         ),
         labelStyle: const TextStyle(color: soft),
         hintStyle: const TextStyle(color: faint),
@@ -133,8 +244,8 @@ class Fg {
       ),
       listTileTheme: const ListTileThemeData(iconColor: soft, textColor: text),
       iconTheme: const IconThemeData(color: soft),
-      sliderTheme: const SliderThemeData(activeTrackColor: accent, thumbColor: accent, inactiveTrackColor: tint),
-      progressIndicatorTheme: const ProgressIndicatorThemeData(color: accent, linearTrackColor: tint),
+      sliderTheme: SliderThemeData(activeTrackColor: s.primary, thumbColor: s.primary, inactiveTrackColor: tint),
+      progressIndicatorTheme: ProgressIndicatorThemeData(color: s.primary, linearTrackColor: tint),
     );
   }
 }

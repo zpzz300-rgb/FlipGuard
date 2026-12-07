@@ -618,6 +618,7 @@ class MainActivity : FlutterActivity() {
                     }
                     "watchOpen" -> result.success(ViewerActivity.open(this, call.argument<String>("id") ?: ""))
                     "remoteOpen" -> result.success(RemoteViewerActivity.open(this, call.argument<String>("id") ?: ""))
+                    "remoteOpenAll" -> result.success(MultiRemoteActivity.open(this, call.argument<List<String>>("ids")))
                     "isRemoteAccessibilityOn" -> result.success(FlipRemoteAccessibility.isEnabled(this))
                     "openRemoteAccessibilitySettings" -> {
                         FlipRemoteAccessibility.openSettings(this)
