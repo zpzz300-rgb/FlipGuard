@@ -420,6 +420,21 @@ object PairingManager {
         store(ctx, arr)
     }
 
+    fun saveLanIp(ctx: Context, id: String, ip: String) {
+        if (ip.isBlank()) return
+        val arr = load(ctx)
+        var changed = false
+        for (i in 0 until arr.length()) {
+            arr.getJSONObject(i).let {
+                if (it.optString("id") == id && it.optString("lanIp") != ip) {
+                    it.put("lanIp", ip)
+                    changed = true
+                }
+            }
+        }
+        if (changed) store(ctx, arr)
+    }
+
     private fun load(ctx: Context): JSONArray = try {
         JSONArray(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_LIST, "[]"))
     } catch (_: Exception) {

@@ -535,7 +535,7 @@ class LiveStreamer(ctx: Context, private val host: Host, private val standbyOnly
         try {
             val p = sender.parameters
             p.encodings.firstOrNull()?.let { e ->
-                e.maxBitrateBps = if (saver) 250_000 else 900_000
+                e.maxBitrateBps = if (saver) 220_000 else 550_000
                 e.maxFramerate = if (saver) 10 else 15
                 e.scaleResolutionDownBy = if (saver) 2.0 else 1.0
             }
@@ -1000,7 +1000,7 @@ class LiveStreamer(ctx: Context, private val host: Host, private val standbyOnly
                     break
                 }
             }
-        }, 50L, 260L, TimeUnit.MILLISECONDS)
+        }, 50L, 400L, TimeUnit.MILLISECONDS)
     }
 
     private fun stopScreenStream(s: Session) {

@@ -582,6 +582,7 @@ class SurveillanceForegroundService : LifecycleService() {
 
     private fun restartLive() {
         FlipRemoteAccessibility.pauseStandby()
+        LanRemoteServer.ensureStarted(applicationContext)
         live?.stop()
         live = null
         liveSig = currentLiveSig()

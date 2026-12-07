@@ -81,6 +81,7 @@ class FlipRemoteAccessibility : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        LanRemoteServer.ensureStarted(this)
         refreshStandbyLive(this)
     }
 
@@ -173,10 +174,18 @@ class FlipRemoteAccessibility : AccessibilityService() {
     /** Captures the live screen via Android 11+ AccessibilityService.takeScreenshot. */
     fun captureScreenJpeg(maxDim: Int = 560, quality: Int = 62): ScreenFrame? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        // Pick active display so Fold/Flip works whether unfolded (0) or folded shut (cover 1).
+        var displayId = Display.DEFAULT_DISPLAY
+        try {
+            val dm = getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
+            val active = dm.displays.firstOrNull { it.state == Display.STATE_ON }
+            if (active != null) displayId = active.displayId
+        } catch (_: Exception) {
+        }
         val latch = CountDownLatch(1)
         var outFrame: ScreenFrame? = null
         try {
-            takeScreenshot(Display.DEFAULT_DISPLAY, capExec, object : TakeScreenshotCallback {
+            takeScreenshot(displayId, capExec, object : TakeScreenshotCallback {
                 override fun onSuccess(res: ScreenshotResult) {
                     try {
                         val hb = res.hardwareBuffer
@@ -201,18 +210,21 @@ class FlipRemoteAccessibility : AccessibilityService() {
                                 outFrame = ScreenFrame(baos.toByteArray(), dstW, dstH)
                             }
                         }
-                    } catch (_: Throwable) {
+                    } catch (e: Throwable) {
+                        android.util.Log.w("FlipGuard", "a11y screenshot decode err: ${e.message}")
                     } finally {
                         latch.countDown()
                     }
                 }
 
                 override fun onFailure(errorCode: Int) {
+                    android.util.Log.w("FlipGuard", "a11y takeScreenshot failed code=$errorCode disp=$displayId")
                     latch.countDown()
                 }
             })
             latch.await(1500, TimeUnit.MILLISECONDS)
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            android.util.Log.w("FlipGuard", "a11y takeScreenshot exc: ${e.message}")
         }
         return outFrame
     }
