@@ -128,10 +128,31 @@
             android:hardwareAccelerated="true" />
 
         <activity
+            android:name=".RemoteViewerActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Black.NoTitleBar"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true" />
+
+        <activity
             android:name=".ScanActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Black.NoTitleBar"
             android:screenOrientation="portrait" />
+
+        <service
+            android:name=".FlipRemoteAccessibility"
+            android:exported="true"
+            android:label="FlipGuard Remote Control"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/remote_accessibility" />
+        </service>
 
         <!-- Google Drive uploads of finished recordings (Wi-Fi / charging constraints). -->
         <service

@@ -20,6 +20,7 @@ class _WatchTabState extends State<WatchTab> {
   final bridge = HubBridge.instance;
   List<Map<String, dynamic>> cams = [];
   bool loaded = false;
+  bool a11yOn = true;
 
   @override
   void initState() {
@@ -36,8 +37,14 @@ class _WatchTabState extends State<WatchTab> {
   Future<void> _load() async {
     try {
       final l = await bridge.watchList();
+      final a11y = await bridge.isRemoteAccessibilityOn();
       l.sort((a, b) => ((b['opened'] ?? b['added'] ?? 0) as int).compareTo((a['opened'] ?? a['added'] ?? 0) as int));
-      if (mounted) setState(() => cams = l);
+      if (mounted) {
+        setState(() {
+          cams = l;
+          a11yOn = a11y;
+        });
+      }
     } catch (_) {}
     if (mounted) setState(() => loaded = true);
   }
@@ -129,12 +136,29 @@ class _WatchTabState extends State<WatchTab> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(14, 14, 14, 24),
           children: [
-            const Text('📺 شوف كاميراتك', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+            const Text('📺 شوف كاميراتك وتحكم في أجهزتك', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
             const SizedBox(height: 4),
             const Text(
-              'اتفرج على موبايل الكاميرا من هنا: صوت وصورة، تتكلم، ترن جرس، تشغّل صفارة، وتشوف التسجيلات.',
+              'افتح كاميرا أي موبايل أو افتح شاشته الكاملة واتحكم باللمس وابعتله ملفات من بعيد.',
               style: TextStyle(fontSize: 13, color: Fg.soft),
             ),
+            if (loaded && !a11yOn) ...[
+              const SizedBox(height: 10),
+              Card(
+                color: const Color(0xFF1F2A38),
+                child: ListTile(
+                  leading: const Icon(Icons.touch_app, color: Fg.warn),
+                  title: const Text('تفعيل التحكم بالشاشة للموبايل ده', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                  subtitle: const Text('لو عايز تتحكم في الموبايل ده من أي تليفون تاني، فعّل خدمة FlipGuard من إمكانية الوصول.', style: TextStyle(fontSize: 12)),
+                  trailing: FilledButton(
+                    onPressed: () async {
+                      await bridge.openRemoteAccessibilitySettings();
+                    },
+                    child: const Text('تفعيل'),
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             if (loaded && cams.isEmpty)
               Container(
@@ -220,33 +244,56 @@ class _WatchTabState extends State<WatchTab> {
         onLongPress: () => _camMenu(c),
         child: Padding(
           padding: const EdgeInsets.all(14),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Container(
-                width: 54,
-                height: 54,
-                decoration: BoxDecoration(color: Fg.accentSoft, borderRadius: BorderRadius.circular(14)),
-                child: const Icon(Icons.videocam, color: Fg.accent, size: 30),
+              Row(
+                children: [
+                  Container(
+                    width: 50,
+                    height: 50,
+                    decoration: BoxDecoration(color: Fg.accentSoft, borderRadius: BorderRadius.circular(14)),
+                    child: const Icon(Icons.devices, color: Fg.accent, size: 28),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('${c['name']}', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                        Text(sub, style: const TextStyle(fontSize: 12, color: Fg.soft)),
+                      ],
+                    ),
+                  ),
+                  IconButton(onPressed: () => _camMenu(c), icon: const Icon(Icons.more_vert)),
+                ],
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('${c['name']}', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
-                    Text(sub, style: const TextStyle(fontSize: 12, color: Fg.soft)),
-                  ],
-                ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () async {
+                        await bridge.watchOpen('${c['id']}');
+                        await _load();
+                      },
+                      icon: const Icon(Icons.videocam, size: 18),
+                      label: const Text('الكاميرا'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        await bridge.remoteOpen('${c['id']}');
+                        await _load();
+                      },
+                      icon: const Icon(Icons.phonelink, size: 18),
+                      label: const Text('شاشة وتحكم'),
+                    ),
+                  ),
+                ],
               ),
-              FilledButton.icon(
-                onPressed: () async {
-                  await bridge.watchOpen('${c['id']}');
-                  await _load();
-                },
-                icon: const Icon(Icons.play_arrow),
-                label: const Text('شوف'),
-              ),
-              IconButton(onPressed: () => _camMenu(c), icon: const Icon(Icons.more_vert)),
             ],
           ),
         ),

@@ -617,6 +617,12 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "watchOpen" -> result.success(ViewerActivity.open(this, call.argument<String>("id") ?: ""))
+                    "remoteOpen" -> result.success(RemoteViewerActivity.open(this, call.argument<String>("id") ?: ""))
+                    "isRemoteAccessibilityOn" -> result.success(FlipRemoteAccessibility.isEnabled(this))
+                    "openRemoteAccessibilitySettings" -> {
+                        FlipRemoteAccessibility.openSettings(this)
+                        result.success(true)
+                    }
                     "watchOpenAll" -> result.success(ViewerActivity.openAll(this, call.argument<List<String>>("ids")))
                     // A phone that linked to this camera loses its key: it can't watch any more.
                     "viewerRemove" -> {
@@ -686,6 +692,10 @@ class MainActivity : FlutterActivity() {
                     "facesList" -> bgExecutor.execute {
                         val list = listFaceShots()
                         runOnUiThread { result.success(list) }
+                    }
+                    "captureFaceNow" -> bgExecutor.execute {
+                        val res = SurveillanceForegroundService.captureFaceNow(this)
+                        runOnUiThread { result.success(res) }
                     }
                     "cctvSaveWindows" -> {
                         val rawList = call.argument<List<*>>("windows") ?: emptyList<Any>()

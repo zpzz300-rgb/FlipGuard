@@ -40,6 +40,9 @@ class _CameraTabState extends State<CameraTab> {
   int _timerSec = 0;
   int _countdown = 0;
   Timer? _countdownTimer;
+  bool _videoTimedEnabled = false;
+  int _videoAutoStopSec = 0;
+  Timer? _videoAutoStopTimer;
 
   // Pocket Touch Lock
   bool _touchLocked = false;
@@ -165,6 +168,7 @@ class _CameraTabState extends State<CameraTab> {
     _bridge.setHorizonEnabled(false);
     _sub?.cancel();
     _countdownTimer?.cancel();
+    _videoAutoStopTimer?.cancel();
     _timeLapseTimer?.cancel();
     _aiTargetsCtrl.dispose();
     _geminiKeyCtrl.dispose();
@@ -244,6 +248,33 @@ class _CameraTabState extends State<CameraTab> {
   }
 
   void _cycleTimer() {
+    if (_isVideoMode) {
+      if (!_videoTimedEnabled) {
+        setState(() {
+          _videoTimedEnabled = true;
+          _timerSec = 3;
+          _videoAutoStopSec = 300; // 5m default when activated
+        });
+        _showToast('⏱️ تم تفعيل مؤقت الفيديو: يبدأ بعد 3ث ولمدة 5د');
+      } else if (_videoAutoStopSec == 300) {
+        setState(() {
+          _timerSec = 10;
+          _videoAutoStopSec = 900; // 15m
+        });
+        _showToast('⏱️ مؤقت الفيديو: يبدأ بعد 10ث ولمدة 15د');
+      } else {
+        setState(() {
+          _videoTimedEnabled = false;
+          _timerSec = 0;
+          _videoAutoStopSec = 0;
+          _countdown = 0;
+        });
+        _countdownTimer?.cancel();
+        _videoAutoStopTimer?.cancel();
+        _showToast('تم إلغاء تفعيل مؤقت التسجيل');
+      }
+      return;
+    }
     setState(() => _timerSec = _timerSec == 0 ? 3 : (_timerSec == 3 ? 10 : 0));
   }
 
@@ -264,12 +295,45 @@ class _CameraTabState extends State<CameraTab> {
     _bridge.setZoom(target);
   }
 
+  Future<void> _startVideoNowWithOptionalStop() async {
+    await _bridge.startRecording(withAudio: true);
+    _videoAutoStopTimer?.cancel();
+    if (_videoTimedEnabled && _videoAutoStopSec > 0) {
+      _videoAutoStopTimer = Timer(Duration(seconds: _videoAutoStopSec), () async {
+        if (!mounted) return;
+        await _bridge.stopRecording();
+        _showToast('⏱️ انتهى مؤقت التسجيل وتوقف الفيديو تلقائياً');
+      });
+    }
+  }
+
   Future<void> _onShutterPressed() async {
     if (_isVideoMode) {
       if (_isRecording) {
+        _videoAutoStopTimer?.cancel();
         await _bridge.stopRecording();
+      } else if (_countdown > 0) {
+        _countdownTimer?.cancel();
+        setState(() => _countdown = 0);
+        _showToast('تم إلغاء عدّاد البدء');
+      } else if (_videoTimedEnabled && _timerSec > 0) {
+        setState(() => _countdown = _timerSec);
+        _countdownTimer?.cancel();
+        _countdownTimer = Timer.periodic(const Duration(seconds: 1), (t) async {
+          if (!mounted || !_videoTimedEnabled) {
+            t.cancel();
+            return;
+          }
+          if (_countdown <= 1) {
+            t.cancel();
+            setState(() => _countdown = 0);
+            await _startVideoNowWithOptionalStop();
+          } else {
+            setState(() => _countdown -= 1);
+          }
+        });
       } else {
-        await _bridge.startRecording(withAudio: true);
+        await _startVideoNowWithOptionalStop();
       }
       return;
     }
@@ -524,8 +588,14 @@ class _CameraTabState extends State<CameraTab> {
                       _cycleFlash,
                     ),
                     const SizedBox(width: 4),
-                    if (!_isVideoMode)
-                      _pillButton(Icons.timer, _timerSec == 0 ? '0s' : '${_timerSec}s', _timerSec > 0, _cycleTimer),
+                    _pillButton(
+                      Icons.timer,
+                      _isVideoMode
+                          ? (_videoTimedEnabled ? '${_timerSec}s/${_videoAutoStopSec ~/ 60}m' : 'مؤقت: لا')
+                          : (_timerSec == 0 ? '0s' : '${_timerSec}s'),
+                      _isVideoMode ? _videoTimedEnabled : _timerSec > 0,
+                      _cycleTimer,
+                    ),
                     const SizedBox(width: 4),
                     _pillButton(Icons.tune, 'إعدادات', _showSettingsPanel, () {
                       setState(() {

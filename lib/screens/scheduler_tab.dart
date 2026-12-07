@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../theme.dart';
 import '../services/hub_bridge.dart';
+import 'faces_screen.dart';
+import 'zones_screen.dart';
 
 class SchedulerTab extends StatefulWidget {
   final VoidCallback onOpenCamera;
@@ -39,6 +41,20 @@ class _SchedulerTabState extends State<SchedulerTab> {
   bool _motionOnly = false;
   bool _schedulerEnabled = false;
   bool _blackoutOnStart = false;
+
+  // Toggleable timed recording (start delay + auto-stop duration, or disabled completely)
+  bool _timedModeEnabled = false;
+  int _startDelayMin = 0;
+  int _recordForMin = 30;
+  int _pendingStartSec = 0;
+  int _pendingStopSec = 0;
+  Timer? _timedRecTicker;
+
+  // Face & person monitor controls right inside SchedulerTab
+  bool _personOnly = true;
+  bool _faceShots = true;
+  bool _faceToTelegram = true;
+  String _zones = '';
 
   bool _serverRunning = false;
   String? _serverUrl;
@@ -80,6 +96,7 @@ class _SchedulerTabState extends State<SchedulerTab> {
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _timedRecTicker?.cancel();
     _tgTokenCtrl.dispose();
     _tgChatCtrl.dispose();
     _camLabelCtrl.dispose();
@@ -110,6 +127,10 @@ class _SchedulerTabState extends State<SchedulerTab> {
       _thermalGuard = cfg['thermalGuard'] != false;
       _motionOnly = cfg['motionOnly'] == true;
       _schedulerEnabled = cfg['schedulerEnabled'] == true;
+      _personOnly = cfg['personOnly'] != false;
+      _faceShots = cfg['faceShots'] != false;
+      _faceToTelegram = cfg['faceToTelegram'] != false;
+      _zones = (cfg['zones'] as String?) ?? '';
 
       if (_tgTokenCtrl.text.isEmpty && (cfg['tgToken'] as String?)?.isNotEmpty == true) {
         _tgTokenCtrl.text = cfg['tgToken'] as String;
@@ -181,16 +202,87 @@ class _SchedulerTabState extends State<SchedulerTab> {
 
   Future<void> _toggleService() async {
     await _saveConfig();
+    _timedRecTicker?.cancel();
     if (_serviceRunning) {
       await _bridge.stopCctvService();
+      setState(() {
+        _pendingStartSec = 0;
+        _pendingStopSec = 0;
+      });
       widget.onBlackoutChanged(false);
+    } else if (_pendingStartSec > 0) {
+      setState(() {
+        _pendingStartSec = 0;
+        _statusText = 'تم إلغاء مؤقت التشغيل';
+      });
+      return;
+    } else if (_timedModeEnabled && _startDelayMin > 0) {
+      setState(() {
+        _pendingStartSec = _startDelayMin * 60;
+        _pendingStopSec = _recordForMin > 0 ? _recordForMin * 60 : 0;
+        _statusText = '⏱️ سيبدأ التسجيل تلقائياً بعد $_startDelayMin دقيقة';
+      });
+      _timedRecTicker = Timer.periodic(const Duration(seconds: 1), (t) async {
+        if (!mounted || !_timedModeEnabled) {
+          t.cancel();
+          return;
+        }
+        if (_pendingStartSec > 1) {
+          setState(() => _pendingStartSec -= 1);
+        } else {
+          t.cancel();
+          setState(() {
+            _pendingStartSec = 0;
+            _statusText = 'جاري تشغيل خدمة المراقبة الخلفية...';
+          });
+          await _bridge.startCctvService();
+          if (_blackoutOnStart) widget.onBlackoutChanged(true);
+          if (_timedModeEnabled && _recordForMin > 0) {
+            _startAutoStopCountdown();
+          }
+          await Future.delayed(const Duration(milliseconds: 900));
+          await _loadAll();
+        }
+      });
+      return;
     } else {
       setState(() => _statusText = 'جاري تشغيل خدمة المراقبة الخلفية...');
       await _bridge.startCctvService();
       if (_blackoutOnStart) widget.onBlackoutChanged(true);
+      if (_timedModeEnabled && _recordForMin > 0) {
+        setState(() => _pendingStopSec = _recordForMin * 60);
+        _startAutoStopCountdown();
+      }
     }
     await Future.delayed(const Duration(milliseconds: 900));
     await _loadAll();
+  }
+
+  void _startAutoStopCountdown() {
+    _timedRecTicker?.cancel();
+    if (_pendingStopSec <= 0) return;
+    _timedRecTicker = Timer.periodic(const Duration(seconds: 1), (t) async {
+      if (!mounted || !_timedModeEnabled) {
+        t.cancel();
+        return;
+      }
+      if (_pendingStopSec > 1) {
+        setState(() => _pendingStopSec -= 1);
+      } else {
+        t.cancel();
+        setState(() => _pendingStopSec = 0);
+        await _bridge.stopCctvService();
+        widget.onBlackoutChanged(false);
+        await Future.delayed(const Duration(milliseconds: 700));
+        await _loadAll();
+      }
+    });
+  }
+
+  String _fmtSecClock(int s) {
+    final m = (s ~/ 60).toString().padLeft(2, '0');
+    final r = (s % 60).toString().padLeft(2, '0');
+    return '$m:$r';
   }
 
   Future<void> _applyDefaultCoolingPreset() async {
@@ -273,17 +365,121 @@ class _SchedulerTabState extends State<SchedulerTab> {
               ),
               const SizedBox(height: 4),
               Text(_statusText, style: const TextStyle(fontSize: 10, color: Fg.soft)),
+              const SizedBox(height: 6),
+              // Toggleable Timed Recording Control
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Fg.tint,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: _timedModeEnabled ? Fg.accent : Fg.line),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.timer_outlined, size: 15, color: Fg.accent),
+                        const SizedBox(width: 6),
+                        const Expanded(
+                          child: Text(
+                            'تسجيل مؤقت بوقت (تشغيل / إلغاء تفعيل)',
+                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                        Switch(
+                          value: _timedModeEnabled,
+                          onChanged: (v) {
+                            setState(() {
+                              _timedModeEnabled = v;
+                              if (!v) {
+                                _timedRecTicker?.cancel();
+                                _pendingStartSec = 0;
+                                _pendingStopSec = 0;
+                              }
+                            });
+                          },
+                        ),
+                      ],
+                    ),
+                    if (_timedModeEnabled) ...[
+                      Row(
+                        children: [
+                          const Text('يبدأ بعد:', style: TextStyle(fontSize: 10, color: Fg.soft)),
+                          const SizedBox(width: 6),
+                          DropdownButton<int>(
+                            value: _startDelayMin,
+                            isDense: true,
+                            underline: const SizedBox.shrink(),
+                            style: const TextStyle(fontSize: 11, color: Colors.white),
+                            items: const [
+                              DropdownMenuItem(value: 0, child: Text('فوراً')),
+                              DropdownMenuItem(value: 1, child: Text('1 دقيقة')),
+                              DropdownMenuItem(value: 5, child: Text('5 دقايق')),
+                              DropdownMenuItem(value: 15, child: Text('15 دقيقة')),
+                              DropdownMenuItem(value: 30, child: Text('30 دقيقة')),
+                            ],
+                            onChanged: (v) => setState(() => _startDelayMin = v ?? 0),
+                          ),
+                          const Spacer(),
+                          const Text('المدة:', style: TextStyle(fontSize: 10, color: Fg.soft)),
+                          const SizedBox(width: 6),
+                          DropdownButton<int>(
+                            value: _recordForMin,
+                            isDense: true,
+                            underline: const SizedBox.shrink(),
+                            style: const TextStyle(fontSize: 11, color: Colors.white),
+                            items: const [
+                              DropdownMenuItem(value: 0, child: Text('مفتوح')),
+                              DropdownMenuItem(value: 10, child: Text('10 دقايق')),
+                              DropdownMenuItem(value: 15, child: Text('15 دقيقة')),
+                              DropdownMenuItem(value: 30, child: Text('30 دقيقة')),
+                              DropdownMenuItem(value: 60, child: Text('ساعة')),
+                              DropdownMenuItem(value: 120, child: Text('ساعتين')),
+                            ],
+                            onChanged: (v) => setState(() => _recordForMin = v ?? 30),
+                          ),
+                        ],
+                      ),
+                      if (_pendingStartSec > 0)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            '⏳ يبدأ التسجيل خلال ${_fmtSecClock(_pendingStartSec)}',
+                            style: const TextStyle(fontSize: 11, color: Colors.amberAccent, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      if (_serviceRunning && _pendingStopSec > 0)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            '⏱️ متبقي على الإيقاف التلقائي: ${_fmtSecClock(_pendingStopSec)}',
+                            style: const TextStyle(fontSize: 11, color: Fg.accent, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
               const SizedBox(height: 8),
               SizedBox(
                 width: double.infinity,
                 child: FilledButton.icon(
                   style: FilledButton.styleFrom(
-                    backgroundColor: _serviceRunning ? Fg.danger : Fg.accent,
+                    backgroundColor: _serviceRunning
+                        ? Fg.danger
+                        : (_pendingStartSec > 0 ? Colors.amber.shade800 : Fg.accent),
                     foregroundColor: Fg.onAccent,
                   ),
                   onPressed: _toggleService,
-                  icon: Icon(_serviceRunning ? Icons.stop : Icons.play_arrow),
-                  label: Text(_serviceRunning ? 'إيقاف المراقبة الفوري' : 'تشغيل المراقبة بالخلفية الآن'),
+                  icon: Icon(_serviceRunning ? Icons.stop : (_pendingStartSec > 0 ? Icons.cancel : Icons.play_arrow)),
+                  label: Text(
+                    _serviceRunning
+                        ? 'إيقاف المراقبة الفوري'
+                        : (_pendingStartSec > 0
+                            ? 'إلغاء مؤقت البدء (${_fmtSecClock(_pendingStartSec)})'
+                            : (_timedModeEnabled ? 'بدء المراقبة بالمؤقت' : 'تشغيل المراقبة بالخلفية الآن')),
+                  ),
                 ),
               ),
             ],
@@ -480,6 +676,95 @@ class _SchedulerTabState extends State<SchedulerTab> {
                     },
                     child: const Text('اسمح بالظهور فوق التطبيقات', style: TextStyle(fontSize: 10)),
                   ),
+              ],
+            ),
+          ),
+        ),
+
+        const SizedBox(height: 8),
+
+        // 2.5 Face & Person Monitoring Card
+        Card(
+          margin: EdgeInsets.zero,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.face_retouching_natural, size: 17, color: Fg.accent),
+                    const SizedBox(width: 6),
+                    const Expanded(
+                      child: Text('المراقب بالوشوش والأشخاص', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                    ),
+                    TextButton.icon(
+                      icon: const Icon(Icons.photo_library_outlined, size: 15),
+                      label: const Text('ألبوم وفلترة الوشوش', style: TextStyle(fontSize: 11)),
+                      onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const FacesScreen())),
+                    ),
+                  ],
+                ),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('أخذ أوضح لقطة لوش كل شخص يدخل', style: TextStyle(fontSize: 11)),
+                  value: _faceShots,
+                  onChanged: (v) async {
+                    setState(() => _faceShots = v);
+                    await _bridge.saveCctvConfig({'faceShots': v});
+                  },
+                ),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('تنبيه عند وجود أشخاص فقط (منع الإنذار الكاذب)', style: TextStyle(fontSize: 11)),
+                  value: _personOnly,
+                  onChanged: (v) async {
+                    setState(() => _personOnly = v);
+                    await _bridge.saveCctvConfig({'personOnly': v});
+                  },
+                ),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('إرسال لقطة الوش على تليجرام تلقائياً', style: TextStyle(fontSize: 11)),
+                  value: _faceToTelegram,
+                  onChanged: (v) async {
+                    setState(() => _faceToTelegram = v);
+                    await _bridge.saveCctvConfig({'faceToTelegram': v});
+                  },
+                ),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    ActionChip(
+                      avatar: const Icon(Icons.gesture, size: 14),
+                      label: const Text('تحديد مناطق المراقبة', style: TextStyle(fontSize: 10)),
+                      onPressed: () async {
+                        final res = await Navigator.of(context).push<String>(
+                          MaterialPageRoute(builder: (_) => Theme(data: Fg.videoTheme(), child: ZonesScreen(initial: _zones))),
+                        );
+                        if (res != null) {
+                          setState(() => _zones = res);
+                          await _bridge.saveCctvConfig({'zones': res});
+                        }
+                      },
+                    ),
+                    ActionChip(
+                      avatar: const Icon(Icons.camera_alt, size: 14),
+                      label: const Text('التقاط وش الآن', style: TextStyle(fontSize: 10)),
+                      onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        final r = await _bridge.captureFaceNow();
+                        if (!mounted) return;
+                        messenger.showSnackBar(SnackBar(
+                          content: Text(r == 1 ? '✓ تم حفظ لقطة الوش!' : (r == 0 ? 'مفيش وش قدام الكاميرا دلوقتي' : 'شغّل المراقبة الخلفية الأول')),
+                        ));
+                      },
+                    ),
+                  ],
+                ),
               ],
             ),
           ),

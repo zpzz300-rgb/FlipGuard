@@ -71,7 +71,7 @@ import kotlin.math.roundToInt
 
 // On-device AI timing (v1.10)
 private const val PERSON_WATCH_MS = 4_000L   // look for people this long after motion
-private const val VISIT_GAP_MS = 60_000L     // no person this long = the visit is over
+private const val VISIT_GAP_MS = 20_000L     // no person this long = the visit is over
 private const val MAX_SHOTS = 6              // face photos per visit
 private const val SHOT_EVERY_MS = 2_500L
 
@@ -136,6 +136,30 @@ class SurveillanceForegroundService : LifecycleService() {
             val s = instance ?: return null
             if (!isServiceRunning) return null
             return s.takeSnapshot(flash = false, stamp = false)
+        }
+
+        /** Immediately scans a fresh frame for faces and saves the best crop if found (1 = saved, 0 = no face, -1 = service stopped). */
+        fun captureFaceNow(context: Context): Int {
+            val s = instance ?: return -1
+            if (!isServiceRunning) return -1
+            val raw = s.takeSnapshot(flash = false, stamp = false) ?: return -1
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return 0
+            val fc = FaceCollector(context.applicationContext)
+            return try {
+                fc.offer(bmp)
+                val jpeg = fc.finishVisit() ?: return 0
+                DailyStats.add(context, DailyStats.FACES)
+                DailyStats.saveFaceThumb(context, jpeg)
+                DailyStats.event(context, "👤", "لقطة وش يدوية")
+                if (CctvPrefs.faceToTelegram(context) && CctvPrefs.alertsArmed(context) && CctvPrefs.telegramReady(context)) {
+                    val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+                    val label = CctvPrefs.camLabel(context).ifBlank { "FlipGuard" }
+                    TelegramBot.sendPhoto(CctvPrefs.tgToken(context), CctvPrefs.tgChatId(context), jpeg, "👤 لقطة وش فورية $label — $time")
+                }
+                1
+            } finally {
+                fc.close()
+            }
         }
 
         /** A line to the owner's Telegram, when the bot is running. */
@@ -557,6 +581,7 @@ class SurveillanceForegroundService : LifecycleService() {
         if (CctvPrefs.liveEnabled(this)) "on|" + CctvPrefs.liveSecrets(this).first else "off"
 
     private fun restartLive() {
+        FlipRemoteAccessibility.pauseStandby()
         live?.stop()
         live = null
         liveSig = currentLiveSig()
@@ -1253,8 +1278,9 @@ class SurveillanceForegroundService : LifecycleService() {
     /** Runs on the analysis thread after the motion grid, for every analysed frame. */
     private fun aiStep(img: ImageProxy, now: Long) {
         endVisitIfIdle(now)
-        if (now > personCheckUntil) return
         val wantFaces = CctvPrefs.faceShots(this)
+        val calmScan = wantFaces && (now - lastPersonRunMs >= 4_000L)
+        if (now > personCheckUntil && !calmScan) return
         val wantAlert = personAlertsActive() && alertPossible(now)
         // Fast while there's something to gain, slow just to keep a visit alive.
         val every = when {
@@ -1262,6 +1288,7 @@ class SurveillanceForegroundService : LifecycleService() {
             visitActive -> 2_000L
             // Nothing to send: still note who was there, slowly, for the day's summary.
             CctvPrefs.dailyPack(this) -> 3_000L
+            wantFaces -> 4_000L
             else -> return
         }
         if (now - lastPersonRunMs < every) return
@@ -1378,6 +1405,7 @@ class SurveillanceForegroundService : LifecycleService() {
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+        FlipRemoteAccessibility.syncStandby(this)
         handler.postDelayed({ CameraEngine.bindUseCases() }, 400L)
     }
 

@@ -450,6 +450,8 @@ class SystemControlsHelper(private val context: Context) {
         val vid = MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()
         val (selection, selectionArgs) = when (kind) {
             "video" -> "$typeCol=?" to arrayOf(vid)
+            "faces" -> "$typeCol=? AND (${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?)" to
+                arrayOf(img, "FACE_%", "${FaceCollector.RELATIVE_DIR}/%")
             "app" -> "($typeCol=? OR $typeCol=?) AND (${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ? OR " +
                 "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?)" to arrayOf(img, vid, "FLIP%", "Pictures/FlipGuard%")
             else -> "$typeCol=? OR $typeCol=?" to arrayOf(img, vid)

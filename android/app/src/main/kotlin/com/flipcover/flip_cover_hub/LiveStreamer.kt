@@ -45,7 +45,7 @@ import kotlin.math.abs
  *  - Up to [MAX_VIEWERS] watch at the same time. Each one can talk, ring the bell, sound the
  *    siren, switch the torch and play back recordings (only in their own stream).
  */
-class LiveStreamer(ctx: Context, private val host: Host) {
+class LiveStreamer(ctx: Context, private val host: Host, private val standbyOnly: Boolean = false) {
 
     /** What the camera service does for the stream. Called on worker threads. */
     interface Host {
@@ -127,6 +127,9 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         Thread(r, "live-rtc").apply { isDaemon = true }
     }
     private val net = Executors.newSingleThreadExecutor { r -> Thread(r, "live-net").apply { isDaemon = true } }
+    private val screenPool = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "live-scr").apply { isDaemon = true }
+    }
 
     // WebRTC calls back on its own threads, also while we shut down: a rejected task must
     // never throw back into native code (that would crash the app).
@@ -185,6 +188,14 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         var player: ClipPlayer? = null
         var pbSource: VideoSource? = null // guarded by frameLock
         var pbTrack: VideoTrack? = null
+        @Volatile var screenOn = false
+        var screenHigh = false
+        var screenTask: ScheduledFuture<*>? = null
+        var screenFrameSeq = 0
+        var rfId = ""
+        var rfName = ""
+        var rfParts: Array<ByteArray?>? = null
+        var rfGot = 0
         val tasks = ArrayList<ScheduledFuture<*>?>()
     }
 
@@ -246,6 +257,7 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         } catch (_: Exception) {
         }
         net.shutdown()
+        screenPool.shutdownNow()
         watchingNow = emptyList()
     }
 
@@ -448,31 +460,40 @@ class LiveStreamer(ctx: Context, private val host: Host) {
     }
 
     private fun onRemoteSet(s: Session) {
-        val mode = CctvPrefs.captureMode(app)
-        // The audio line is always negotiated both ways (talk-back), so the sound can be
-        // switched on later without a new connection; only the track is left out.
-        val withMic = CctvPrefs.liveAudio(app)
-        for (t in s.pc.transceivers) {
-            when (t.mediaType) {
-                MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO -> {
-                    t.sender.setTrack(if (mode == "audio") null else videoTrack, false)
-                    t.sender.setStreams(listOf("fg"))
-                    t.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)
+        if (standbyOnly) {
+            for (t in s.pc.transceivers) {
+                try {
+                    t.setDirection(RtpTransceiver.RtpTransceiverDirection.INACTIVE)
+                } catch (_: Exception) {
                 }
-                MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO -> {
-                    if (withMic && micTrack != null) {
-                        t.sender.setTrack(if (mode == "video") null else micTrack, false)
+            }
+        } else {
+            val mode = CctvPrefs.captureMode(app)
+            // The audio line is always negotiated both ways (talk-back), so the sound can be
+            // switched on later without a new connection; only the track is left out.
+            val withMic = CctvPrefs.liveAudio(app)
+            for (t in s.pc.transceivers) {
+                when (t.mediaType) {
+                    MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO -> {
+                        t.sender.setTrack(if (mode == "audio") null else videoTrack, false)
                         t.sender.setStreams(listOf("fg"))
-                        t.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
-                    } else {
-                        t.setDirection(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
+                        t.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)
                     }
-                    (t.receiver.track() as? org.webrtc.AudioTrack)?.let {
-                        s.remoteAudio = it
-                        it.setEnabled(CctvPrefs.allowTalk(app))
+                    MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO -> {
+                        if (withMic && micTrack != null) {
+                            t.sender.setTrack(if (mode == "video") null else micTrack, false)
+                            t.sender.setStreams(listOf("fg"))
+                            t.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+                        } else {
+                            t.setDirection(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
+                        }
+                        (t.receiver.track() as? org.webrtc.AudioTrack)?.let {
+                            s.remoteAudio = it
+                            it.setEnabled(CctvPrefs.allowTalk(app))
+                        }
                     }
+                    else -> {}
                 }
-                else -> {}
             }
         }
         s.pc.createAnswer(
@@ -611,7 +632,9 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         st.put("mode", CctvPrefs.captureMode(app))
         st.put("armed", CctvPrefs.alertsArmed(app))
         // What this camera version can do, so a newer viewer page only shows working buttons.
-        st.put("feat", "siren,say,clips,viewers,again,cam,hqsnap,speed16,lightfx,vol,gvoice,vclip")
+        st.put("feat", "siren,say,clips,viewers,again,cam,hqsnap,speed16,lightfx,vol,gvoice,vclip,screen,rmt")
+        st.put("screenReady", FlipRemoteAccessibility.instance != null)
+        st.put("standby", standbyOnly)
         st.put("siren", ShopSpeaker.sirenOn)
         val (vol, volMax) = ShopSpeaker.talkLevel(app)
         st.put("vol", vol).put("volMax", volMax)
@@ -677,14 +700,19 @@ class LiveStreamer(ctx: Context, private val host: Host) {
 
             override fun onMessage(buffer: DataChannel.Buffer) {
                 if (buffer.binary) {
-                    // v2.6 voice clip pieces: "vc:id:i:n:ext\n" + raw audio bytes.
-                    if (buffer.data.remaining() > 17_000) return
-                    val raw = ByteArray(buffer.data.remaining()).also { buffer.data.get(it) }
+                    val rem = buffer.data.remaining()
+                    if (rem > 40_000) return
+                    val raw = ByteArray(rem).also { buffer.data.get(it) }
+                    if (raw.size > 3 && raw[0] == 'r'.code.toByte() && raw[1] == 'f'.code.toByte() && raw[2] == ':'.code.toByte()) {
+                        post { if (live(s)) onRemoteFilePiece(s, raw) }
+                        return
+                    }
+                    if (rem > 17_000) return
                     post { if (live(s)) onVoicePiece(s, raw) }
                     return
                 }
                 val bytes = ByteArray(buffer.data.remaining()).also { buffer.data.get(it) }
-                if (bytes.size > 512) return
+                if (bytes.size > 4096) return
                 val text = String(bytes, Charsets.UTF_8)
                 post { if (live(s)) onControl(s, text) }
             }
@@ -917,6 +945,198 @@ class LiveStreamer(ctx: Context, private val host: Host) {
                 }
                 text.startsWith("pb:seek:") -> text.removePrefix("pb:seek:").toLongOrNull()?.let { s.player?.seek(it) }
                 text.startsWith("pb:speed:") -> text.removePrefix("pb:speed:").toDoubleOrNull()?.let { s.player?.setSpeed(it) }
+                text == "screen:1" -> startScreenStream(s, high = false)
+                text == "screen:hq" -> startScreenStream(s, high = true)
+                text == "screen:0" -> stopScreenStream(s)
+                text.startsWith("rmt:") -> handleRemoteInput(s, text)
+            }
+        }
+    }
+
+    // ───────────────────────── remote screen, touch & file transfer (v2.7) ─────────────────────────
+
+    private fun startScreenStream(s: Session, high: Boolean) {
+        s.screenHigh = high
+        if (s.screenOn && s.screenTask != null) return
+        val a11y = FlipRemoteAccessibility.instance
+        if (a11y == null) {
+            sendDc(
+                s,
+                JSONObject().put("type", "rmt_err")
+                    .put("msg", "فعّل 'إمكانية الوصول' لتطبيق FlipGuard على الموبايل البعيد عشان شاشة التحكم تفتح")
+            )
+            return
+        }
+        s.screenOn = true
+        a11y.navAction("wake")
+        s.screenTask?.cancel(false)
+        s.screenTask = screenPool.scheduleWithFixedDelay({
+            if (!s.screenOn || !live(s)) return@scheduleWithFixedDelay
+            val dc = s.dc ?: return@scheduleWithFixedDelay
+            try {
+                if (dc.state() != DataChannel.State.OPEN) return@scheduleWithFixedDelay
+                if (dc.bufferedAmount() > 350_000L) return@scheduleWithFixedDelay
+            } catch (_: Exception) {
+                return@scheduleWithFixedDelay
+            }
+            val srv = FlipRemoteAccessibility.instance ?: return@scheduleWithFixedDelay
+            val dim = if (s.screenHigh) 720 else 540
+            val qual = if (s.screenHigh) 72 else 60
+            val frame = srv.captureScreenJpeg(dim, qual) ?: return@scheduleWithFixedDelay
+            val fid = ++s.screenFrameSeq
+            val chunkSize = 14_000
+            val total = ((frame.jpeg.size + chunkSize - 1) / chunkSize).coerceAtLeast(1)
+            for (i in 0 until total) {
+                if (!s.screenOn) break
+                val start = i * chunkSize
+                val end = minOf(frame.jpeg.size, start + chunkSize)
+                val head = "sc:$fid:$i:$total:${frame.width}:${frame.height}\n".toByteArray(Charsets.US_ASCII)
+                val pkt = ByteArray(head.size + (end - start))
+                System.arraycopy(head, 0, pkt, 0, head.size)
+                System.arraycopy(frame.jpeg, start, pkt, head.size, end - start)
+                try {
+                    dc.send(DataChannel.Buffer(ByteBuffer.wrap(pkt), true))
+                } catch (_: Exception) {
+                    break
+                }
+            }
+        }, 50L, 260L, TimeUnit.MILLISECONDS)
+    }
+
+    private fun stopScreenStream(s: Session) {
+        s.screenOn = false
+        s.screenTask?.cancel(false)
+        s.screenTask = null
+    }
+
+    private fun handleRemoteInput(s: Session, cmd: String) {
+        val a11y = FlipRemoteAccessibility.instance
+        if (cmd == "rmt:nav:wake") {
+            if (a11y != null) {
+                a11y.navAction("wake")
+            } else {
+                try {
+                    val pm = app.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+                    @Suppress("DEPRECATION")
+                    pm.newWakeLock(
+                        android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                        "FlipGuard:Wake"
+                    ).acquire(8_000L)
+                } catch (_: Exception) {
+                }
+            }
+            return
+        }
+        if (a11y == null) {
+            sendDc(s, JSONObject().put("type", "rmt_err").put("msg", "فعّل إمكانية الوصول لتطبيق FlipGuard على الموبايل ده"))
+            return
+        }
+        io {
+            val parts = cmd.split(':')
+            when (parts.getOrNull(1)) {
+                "tap" -> {
+                    val x = parts.getOrNull(2)?.toFloatOrNull() ?: return@io
+                    val y = parts.getOrNull(3)?.toFloatOrNull() ?: return@io
+                    a11y.tapNorm(x, y)
+                }
+                "swipe" -> {
+                    val x1 = parts.getOrNull(2)?.toFloatOrNull() ?: return@io
+                    val y1 = parts.getOrNull(3)?.toFloatOrNull() ?: return@io
+                    val x2 = parts.getOrNull(4)?.toFloatOrNull() ?: return@io
+                    val y2 = parts.getOrNull(5)?.toFloatOrNull() ?: return@io
+                    val dur = parts.getOrNull(6)?.toLongOrNull() ?: 260L
+                    a11y.swipeNorm(x1, y1, x2, y2, dur)
+                }
+                "nav" -> a11y.navAction(parts.getOrNull(2) ?: "")
+                "text" -> {
+                    val b64 = cmd.removePrefix("rmt:text:")
+                    val txt = try {
+                        String(android.util.Base64.decode(b64, android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING), Charsets.UTF_8)
+                    } catch (_: Exception) {
+                        b64
+                    }
+                    val ok = a11y.injectText(txt)
+                    post { if (live(s)) sendDc(s, note(if (ok) "⌨️ تم إدخال النص" else "📋 اتنسخ النص للحافظة")) }
+                }
+            }
+        }
+    }
+
+    private fun onRemoteFilePiece(s: Session, raw: ByteArray) {
+        val nl = raw.indexOfFirst { it == '\n'.code.toByte() }
+        if (nl !in 1..256) return
+        val head = String(raw, 0, nl, Charsets.US_ASCII).split(':')
+        if (head.size != 5 || head[0] != "rf") return
+        val id = head[1].take(16)
+        val i = head[2].toIntOrNull() ?: return
+        val n = head[3].toIntOrNull() ?: return
+        val rawName = try {
+            String(android.util.Base64.decode(head[4], android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING), Charsets.UTF_8)
+        } catch (_: Exception) {
+            "file_${System.currentTimeMillis()}"
+        }
+        val safeName = rawName.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(80).ifBlank { "file_${System.currentTimeMillis()}" }
+        if (n !in 1..2048 || i !in 0 until n) return
+        if (s.rfId != id || s.rfParts?.size != n) {
+            s.rfId = id
+            s.rfName = safeName
+            s.rfParts = arrayOfNulls(n)
+            s.rfGot = 0
+        }
+        val parts = s.rfParts ?: return
+        if (parts[i] == null) {
+            parts[i] = raw.copyOfRange(nl + 1, raw.size)
+            s.rfGot++
+        }
+        if (s.rfGot < n) return
+        s.rfParts = null
+        s.rfId = ""
+        val who = s.who
+        io {
+            val savedName = saveIncomingFile(safeName, parts)
+            post {
+                if (!live(s)) return@post
+                if (savedName != null) {
+                    DailyStats.event(app, "📥", "ملف مستلم ($who): $savedName")
+                    sendDc(s, JSONObject().put("type", "rf").put("id", id).put("st", "saved").put("msg", "📥 اتحفظ في Downloads/FlipGuard: $savedName"))
+                } else {
+                    sendDc(s, JSONObject().put("type", "rf").put("id", id).put("st", "err").put("msg", "❌ تعذر حفظ الملف"))
+                }
+            }
+        }
+    }
+
+    private fun saveIncomingFile(name: String, parts: Array<ByteArray?>): String? {
+        return try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                val cv = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/FlipGuard")
+                    put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = app.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                if (uri != null) {
+                    app.contentResolver.openOutputStream(uri)?.use { out ->
+                        parts.forEach { p -> if (p != null) out.write(p) }
+                    }
+                    cv.clear()
+                    cv.put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+                    app.contentResolver.update(uri, cv, null, null)
+                    return name
+                }
+            }
+            @Suppress("DEPRECATION")
+            val dir = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "FlipGuard").apply { mkdirs() }
+            val outF = java.io.File(dir, name)
+            outF.outputStream().use { out -> parts.forEach { p -> if (p != null) out.write(p) } }
+            name
+        } catch (_: Exception) {
+            try {
+                val fallback = java.io.File(app.getExternalFilesDir("Received"), name).apply { parentFile?.mkdirs() }
+                fallback.outputStream().use { out -> parts.forEach { p -> if (p != null) out.write(p) } }
+                name
+            } catch (_: Exception) {
+                null
             }
         }
     }
@@ -1068,6 +1288,7 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         if (reason != null) sendDc(s, JSONObject().put("type", "end").put("msg", reason))
         sessions.remove(s.sid)
         s.tasks.forEach { it?.cancel(false) }
+        stopScreenStream(s)
         stopPlayback(s)
         releasePtt(s)
         try {
@@ -1157,6 +1378,12 @@ class LiveStreamer(ctx: Context, private val host: Host) {
                     PeerConnectionFactory.InitializationOptions.builder(app).createInitializationOptions()
                 )
                 webrtcLoaded = true
+            }
+            if (standbyOnly) {
+                val f = PeerConnectionFactory.builder()
+                    .createPeerConnectionFactory()
+                factory = f
+                return true
             }
             // The viewer's voice plays on the loudspeaker at media volume, not the earpiece.
             val attrs = AudioAttributes.Builder()

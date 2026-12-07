@@ -434,6 +434,13 @@ class HubBridge {
 
   Future<bool> watchOpen(String id) async => await _methods.invokeMethod<bool>('watchOpen', {'id': id}) ?? false;
 
+  Future<bool> remoteOpen(String id) async => await _methods.invokeMethod<bool>('remoteOpen', {'id': id}) ?? false;
+
+  Future<bool> isRemoteAccessibilityOn() async =>
+      await _methods.invokeMethod<bool>('isRemoteAccessibilityOn') ?? false;
+
+  Future<void> openRemoteAccessibilitySettings() async => _methods.invokeMethod('openRemoteAccessibilitySettings');
+
   /// All saved cameras side by side (or only [ids]).
   Future<bool> watchOpenAll([List<String>? ids]) async =>
       await _methods.invokeMethod<bool>('watchOpenAll', {'ids': ids}) ?? false;
@@ -472,6 +479,11 @@ class HubBridge {
   Future<List<Map<String, dynamic>>> facesList() async {
     final res = await _methods.invokeMethod<List>('facesList') ?? [];
     return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  /// Captures and saves a face shot right now from running surveillance (-1=not running, 0=no face, 1=saved).
+  Future<int> captureFaceNow() async {
+    return await _methods.invokeMethod<int>('captureFaceNow') ?? -1;
   }
 
   Future<void> saveCctvWindows(List<Map<String, dynamic>> windows) async {

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../theme.dart';
 import '../services/hub_bridge.dart';
 import 'media_viewer_screen.dart';
+import 'faces_screen.dart';
 
 class GalleryTab extends StatefulWidget {
   const GalleryTab({super.key});
@@ -18,11 +19,13 @@ class _GalleryTabState extends State<GalleryTab> {
   bool _loading = true;
   // Recordings first: before, the newest 20 photos hid every video.
   static String _kind = 'video';
+  static String _dayFilter = 'all'; // all | today | yesterday | week
 
   static const _kinds = [
     ('video', '🎥 الفيديوهات'),
+    ('faces', '🧑 الوشوش'),
     ('app', '📸 صور البرنامج'),
-    ('all', '🖼️ كل اللي على الموبايل'),
+    ('all', '🖼️ كل الملفات'),
   ];
 
   @override
@@ -111,6 +114,32 @@ class _GalleryTabState extends State<GalleryTab> {
             ],
           ),
         ),
+        SizedBox(
+          height: 36,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            children: [
+              for (final df in const [('all', 'الكل'), ('today', 'النهارده'), ('yesterday', 'امبارح'), ('week', '7 أيام')])
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 6),
+                  child: ChoiceChip(
+                    label: Text(df.$2, style: const TextStyle(fontSize: 11)),
+                    selected: _dayFilter == df.$1,
+                    onSelected: (_) => setState(() => _dayFilter = df.$1),
+                  ),
+                ),
+              ActionChip(
+                avatar: const Icon(Icons.face, size: 15),
+                label: const Text('إدارة وفلترة الوشوش', style: TextStyle(fontSize: 11)),
+                onPressed: () async {
+                  await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const FacesScreen()));
+                  await _load();
+                },
+              ),
+            ],
+          ),
+        ),
         Expanded(child: _body()),
       ],
     );
@@ -120,12 +149,27 @@ class _GalleryTabState extends State<GalleryTab> {
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (_media.isEmpty) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final items = _media.where((item) {
+      if (_dayFilter == 'all') return true;
+      final dateMs = (item['dateMs'] as int?) ?? 0;
+      if (dateMs <= 0) return false;
+      final d = DateTime.fromMillisecondsSinceEpoch(dateMs);
+      final that = DateTime(d.year, d.month, d.day);
+      final diff = today.difference(that).inDays;
+      if (_dayFilter == 'today') return diff == 0;
+      if (_dayFilter == 'yesterday') return diff == 1;
+      if (_dayFilter == 'week') return diff >= 0 && diff <= 6;
+      return true;
+    }).toList();
+
+    if (items.isEmpty) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(_kind == 'video' ? 'مفيش فيديوهات لسه' : 'مفيش صور أو فيديوهات', style: const TextStyle(fontSize: 14)),
+            Text(_kind == 'faces' ? 'مفيش لقطات وشوش في الفلتر ده' : (_kind == 'video' ? 'مفيش فيديوهات لسه' : 'مفيش صور أو فيديوهات'), style: const TextStyle(fontSize: 14)),
             const SizedBox(height: 8),
             ElevatedButton(onPressed: _load, child: const Text('تحديث')),
           ],
@@ -142,9 +186,9 @@ class _GalleryTabState extends State<GalleryTab> {
           crossAxisSpacing: 4,
           mainAxisSpacing: 4,
         ),
-        itemCount: _media.length,
+        itemCount: items.length,
         itemBuilder: (ctx, i) {
-          final item = _media[i];
+          final item = items[i];
           final uri = (item['uri'] as String?) ?? '';
           final isVideo = item['isVideo'] == true;
           final dateMs = (item['dateMs'] as int?) ?? 0;
