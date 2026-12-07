@@ -65,6 +65,8 @@ dependencies {
     implementation("androidx.camera:camera-view:$cameraxVersion")
     implementation("androidx.camera:camera-extensions:$cameraxVersion")
     implementation("androidx.media3:media3-exoplayer:1.9.0")
+    // Day pack: cuts the moments with people out of the day and re-encodes them (HEVC).
+    implementation("androidx.media3:media3-transformer:1.9.0")
     // GPU overlay used to burn the date/time stamp into recorded video.
     implementation("androidx.camera:camera-effects:$cameraxVersion")
     // Google account authorization for Drive uploads (drive.file scope only).

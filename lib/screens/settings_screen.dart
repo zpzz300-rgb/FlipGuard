@@ -1,6 +1,7 @@
-import 'dart:typed_data';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../theme.dart';
 import '../services/hub_bridge.dart';
 import 'faces_screen.dart';
@@ -222,6 +223,26 @@ List<SNode> buildSettingsTree() => [
       (22, '10 بالليل'),
       (23, '11 بالليل'),
     ], visible: (m) => m.cctv['dailyReport'] != false),
+  ]),
+  SNode.group('ملخص اليوم وأرشيف الكمبيوتر', Icons.inventory_2, sub: 'فيديو قصير باللحظات اللي فيها ناس + تقرير، والكمبيوتر ياخده لوحده', [
+    SNode.custom('حالة الملخص', (c, m) => const _DayPackCard()),
+    SNode.toggle(
+      'اعمل ملخص لكل يوم بالليل',
+      'dailyPack',
+      true,
+      sub: 'بيقص اللحظات اللي كان فيها حد ويضغطها (HEVC). بيشتغل وهو على الشاحن بس',
+    ),
+    SNode.choice('حجم الملخص', 'packQuality', 'balanced', [
+      ('small', 'صغير'),
+      ('balanced', 'متوازن'),
+      ('original', 'جودة عالية'),
+    ], sub: 'المتوازن شكله زي الأصل تقريبًا وحجمه أقل كتير', visible: (m) => m.cctv['dailyPack'] != false),
+    SNode.toggle(
+      'الكمبيوتر ياخد ملف كل يوم لوحده',
+      'pcArchive',
+      false,
+      sub: 'بيسيب سيرفر صغير شغال على الواي فاي بمفتاح سري، وبرنامج الأرشيف على الكمبيوتر يسحب ملف ZIP لكل يوم ويرتبه بالتاريخ',
+    ),
   ]),
   SNode.group('الوقت ومؤشر التسجيل', Icons.schedule, sub: 'التاريخ على الفيديو، النقطة الحمرا', [
     SNode.toggle('اطبع التاريخ والوقت على الفيديو', 'stampEnabled', true, sub: 'على الفيديو والصور اللي بتتبعت'),
@@ -1035,6 +1056,106 @@ class _LiveLinkCardState extends State<_LiveLinkCard> {
 }
 
 /// Paste / test / remove the owner's Gemini API key.
+/// Today's numbers, "make today's summary now", and the link for the PC archiver.
+class _DayPackCard extends StatefulWidget {
+  const _DayPackCard();
+
+  @override
+  State<_DayPackCard> createState() => _DayPackCardState();
+}
+
+class _DayPackCardState extends State<_DayPackCard> {
+  final bridge = HubBridge.instance;
+  Map<String, dynamic> st = {};
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    // Follow the encoder while it works.
+    _timer = Timer.periodic(const Duration(seconds: 4), (_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final s = await bridge.packStatus();
+      if (mounted) setState(() => st = s);
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final making = (st['making'] as String?) ?? '';
+    final at = (st['todayPackAt'] as num?)?.toInt() ?? 0;
+    final err = st['todayPackError'] as String?;
+    final url = (st['pcUrl'] as String?) ?? '';
+    String last = 'لسه ما اتعملش ملخص النهارده';
+    if (at > 0) {
+      final t = DateTime.fromMillisecondsSinceEpoch(at);
+      final mb = ((st['todayPackMb'] as num?) ?? 0).toStringAsFixed(0);
+      last = 'آخر ملخص ${t.hour}:${t.minute.toString().padLeft(2, '0')}: ${st['todayPackMin']} دقيقة، $mb ميجا';
+      if (err != null) last += '\nمشكلة: $err';
+    }
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('النهارده: ${st['todayVisits'] ?? 0} زيارة، ${st['todayStretches'] ?? 0} مرة حد ظهر',
+                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 6),
+            Text(making.isNotEmpty ? making : last, style: const TextStyle(fontSize: 13, color: Fg.soft)),
+            const SizedBox(height: 10),
+            FilledButton.icon(
+              onPressed: making.isNotEmpty
+                  ? null
+                  : () async {
+                      await bridge.packToday();
+                      await Future.delayed(const Duration(milliseconds: 600));
+                      _load();
+                    },
+              icon: making.isNotEmpty
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.movie_creation_outlined),
+              label: Text(making.isNotEmpty ? 'بيجهز…' : 'اعمل ملخص النهارده دلوقتي'),
+            ),
+            if (url.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              const Text('لينك برنامج الأرشيف على الكمبيوتر:', style: TextStyle(fontSize: 13)),
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Expanded(
+                    child: SelectableText(url, textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 13)),
+                  ),
+                  IconButton(
+                    tooltip: 'انسخ',
+                    icon: const Icon(Icons.copy, size: 20),
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: url));
+                      _snack(context, 'اتنسخ اللينك');
+                    },
+                  ),
+                ],
+              ),
+              Text(st['serverOn'] == true ? '🟢 السيرفر شغال' : '⚪ السيرفر مقفول (شغّل "الكمبيوتر ياخد ملف كل يوم")',
+                  style: const TextStyle(fontSize: 12, color: Fg.soft)),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _GeminiKeyCard extends StatefulWidget {
   const _GeminiKeyCard();
 

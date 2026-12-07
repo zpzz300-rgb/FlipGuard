@@ -510,6 +510,17 @@ class HubBridge {
     return await _methods.invokeMethod<String>('toggleFileServer', {'enable': enable});
   }
 
+  /// Makes "today so far" pack (summary video + report) now.
+  Future<void> packToday() async {
+    await _methods.invokeMethod('packToday');
+  }
+
+  /// Today's pack status and the PC archiver link.
+  Future<Map<String, dynamic>> packStatus() async {
+    final r = await _methods.invokeMethod<Map>('packStatus');
+    return Map<String, dynamic>.from(r ?? {});
+  }
+
   // Active tasks, Force Stop, Media Clipping & AI
   Future<Map<String, dynamic>> getActiveTasks() async {
     final res = await _methods.invokeMethod<Map>('getActiveTasks') ?? {};

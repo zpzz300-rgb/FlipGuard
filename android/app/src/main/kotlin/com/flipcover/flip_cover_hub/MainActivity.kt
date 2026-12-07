@@ -74,7 +74,7 @@ class MainActivity : FlutterActivity() {
         systemControls = SystemControlsHelper(this)
         bgExecutor.execute { systemControls.cleanupTempFiles() }
         voiceRecorder = VoiceRecorderHelper(this) { event -> emitEvent(event) }
-        fileServer = LocalFileServer(this)
+        fileServer = LocalFileServer.shared(this)
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         CameraEngine.addListener(engineListener)
         videoPlayers?.disposeAll()
@@ -711,12 +711,38 @@ class MainActivity : FlutterActivity() {
                     }
                     "toggleFileServer" -> {
                         val enable = call.argument<Boolean>("enable") ?: false
+                        fileServer.browserOn = enable
                         if (enable) {
                             result.success(fileServer.start())
                         } else {
-                            fileServer.stop()
+                            // The PC archiver still needs it.
+                            if (!CctvPrefs.pcArchive(this)) fileServer.stop()
                             result.success(null)
                         }
+                    }
+                    "packToday" -> {
+                        DailyPack.makeTodayAsync(this)
+                        result.success(true)
+                    }
+                    "packStatus" -> {
+                        val d = DailyPack.today()
+                        val st = DailyPack.state(this, d)
+                        val log = ActivityLog.read(this, d)
+                        var visits = 0
+                        log.optJSONArray("visits")?.let { a -> for (i in 0 until a.length()) visits += a.optInt(i) }
+                        result.success(
+                            mapOf(
+                                "making" to DailyPack.status,
+                                "todayVisits" to visits,
+                                "todayStretches" to (log.optJSONArray("seg")?.length() ?: 0),
+                                "todayPackAt" to (st?.optLong("madeAt") ?: 0L),
+                                "todayPackMb" to ((st?.optLong("bytes") ?: 0L) / 1048576.0),
+                                "todayPackMin" to ((st?.optLong("seconds") ?: 0L) / 60),
+                                "todayPackError" to st?.optString("error")?.takeIf { it.isNotEmpty() && it != "null" },
+                                "pcUrl" to fileServer.archiveUrl(),
+                                "serverOn" to fileServer.isRunning()
+                            )
+                        )
                     }
                     else -> result.notImplemented()
                 }
@@ -916,7 +942,8 @@ class MainActivity : FlutterActivity() {
         sensorManager?.unregisterListener(tiltListener)
         videoPlayers?.disposeAll()
         videoPlayers = null
-        fileServer.stop()
+        fileServer.browserOn = false
+        if (!CctvPrefs.pcArchive(this)) fileServer.stop()
         voiceRecorder.destroy()
         systemControls.destroy()
         bgExecutor.shutdownNow()

@@ -139,6 +139,12 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!-- Night-time day pack: summary video + report for the PC archive. -->
+        <service
+            android:name=".DailyPackJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- Background GitHub update checks (every ~6h). -->
         <service
             android:name=".UpdateJobService"

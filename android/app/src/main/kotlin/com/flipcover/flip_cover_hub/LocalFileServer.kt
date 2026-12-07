@@ -3,6 +3,13 @@ package com.flipcover.flip_cover_hub
 import android.content.ContentUris
 import android.content.Context
 import android.provider.MediaStore
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedOutputStream
+import java.io.File
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStream
@@ -21,6 +28,27 @@ import java.util.concurrent.Executors
  * Supports HTTP Range so videos can be streamed and seeked in the browser.
  */
 class LocalFileServer(private val context: Context, private val port: Int = 8080) {
+    companion object {
+        @Volatile private var instance: LocalFileServer? = null
+
+        /** One server for the app: the browser switch and the PC archiver share it. */
+        fun shared(ctx: Context): LocalFileServer =
+            instance ?: synchronized(this) {
+                instance ?: LocalFileServer(ctx.applicationContext).also { instance = it }
+            }
+    }
+
+    /** Turned on from the app's "open from the browser" switch (not only for the PC archiver). */
+    @Volatile var browserOn = false
+
+    private val archiveKey: String get() = CctvPrefs.archiveKey(context)
+
+    /** The fixed link the PC archiver uses (valid whenever the server is on). */
+    fun archiveUrl(): String {
+        val ip = getLocalIpAddress() ?: return ""
+        return "http://$ip:$port/?k=$archiveKey"
+    }
+
     private var serverSocket: ServerSocket? = null
 
     @Volatile
@@ -96,9 +124,42 @@ class LocalFileServer(private val context: Context, private val port: Int = 8080
                 }.toMap()
                 val out = s.getOutputStream()
 
-                if (params["k"] != accessKey) {
+                val key = params["k"]
+                if (key == null || (key != accessKey && key != archiveKey)) {
                     writeSimple(out, "403 Forbidden", "مفتاح الدخول غير صحيح — افتح الرابط الكامل الظاهر في التطبيق")
                     return
+                }
+
+                // PC archiver API.
+                when {
+                    path == "/api/ping" -> {
+                        writeJson(out, JSONObject().put("app", "flipguard").put("camera", CctvPrefs.camLabel(context).ifBlank { "FlipGuard" })
+                            .put("today", DailyPack.today()).put("making", DailyPack.status))
+                        return
+                    }
+                    path == "/api/days" -> {
+                        writeJson(out, JSONObject().put("days", daysJson()).put("making", DailyPack.status))
+                        return
+                    }
+                    path == "/api/make" -> {
+                        DailyPack.makeTodayAsync(context)
+                        writeJson(out, JSONObject().put("ok", true))
+                        return
+                    }
+                    path.startsWith("/api/pack/") -> {
+                        val day = path.removePrefix("/api/pack/").removeSuffix(".zip")
+                        if (day.length == 8 && day.all { it.isDigit() }) {
+                            servePackZip(out, day)
+                            return
+                        }
+                    }
+                    path.startsWith("/api/raw/") -> {
+                        val day = path.removePrefix("/api/raw/")
+                        if (day.length == 8 && day.all { it.isDigit() }) {
+                            writeJson(out, JSONObject().put("files", rawJson(day)))
+                            return
+                        }
+                    }
                 }
 
                 if (path.startsWith("/download/")) {
@@ -110,6 +171,102 @@ class LocalFileServer(private val context: Context, private val port: Int = 8080
                 }
                 serveIndex(out)
             }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun writeJson(out: OutputStream, o: JSONObject) {
+        val body = o.toString().toByteArray(Charsets.UTF_8)
+        out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${body.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+        out.write(body)
+        out.flush()
+    }
+
+    /** The last month: which days have recordings and whether their pack is ready. */
+    private fun daysJson(): JSONArray {
+        val arr = JSONArray()
+        val cal = java.util.Calendar.getInstance()
+        val fmt = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
+        repeat(31) {
+            val d = fmt.format(cal.time)
+            cal.add(java.util.Calendar.DAY_OF_YEAR, -1)
+            val chunks = DailyPack.chunks(context, d).size
+            val st = DailyPack.state(context, d)
+            if (chunks == 0 && st == null) return@repeat
+            arr.put(
+                JSONObject().put("day", d).put("chunks", chunks)
+                    .put("packed", st != null && File(DailyPack.packDir(context, d), "report.html").exists())
+                    .put("final", st?.optBoolean("final") == true)
+                    .put("summaryBytes", st?.optLong("bytes") ?: 0L)
+                    .put("madeAt", st?.optLong("madeAt") ?: 0L)
+            )
+        }
+        return arr
+    }
+
+    /** The day's full recordings (for "also copy the originals"): id, name, size. */
+    private fun rawJson(day: String): JSONArray {
+        val arr = JSONArray()
+        try {
+            context.contentResolver.query(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.SIZE),
+                "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?", arrayOf("FLIP_SURV_${day}_%"),
+                "${MediaStore.Video.Media.DISPLAY_NAME} ASC"
+            )?.use { c ->
+                while (c.moveToNext()) arr.put(JSONObject().put("id", c.getLong(0)).put("name", c.getString(1)).put("size", c.getLong(2)))
+            }
+        } catch (_: Exception) {
+        }
+        return arr
+    }
+
+    /**
+     * The day pack as one ZIP, written while it is sent (no copy on the phone): report,
+     * summary video, face shots. The videos are already compressed, so they are stored as is.
+     */
+    private fun servePackZip(out: OutputStream, day: String) {
+        val dir = DailyPack.packDir(context, day)
+        val report = File(dir, "report.html")
+        if (!report.exists()) {
+            writeSimple(out, "404 Not Found", "لسه مفيش ملف لليوم ده")
+            return
+        }
+        val folder = "FlipGuard_${day.substring(0, 4)}-${day.substring(4, 6)}-${day.substring(6, 8)}"
+        out.write(
+            ("HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Disposition: attachment; filename=\"$folder.zip\"\r\n" +
+                "Cache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII)
+        )
+        val z = ZipOutputStream(BufferedOutputStream(out, 256 * 1024))
+        try {
+            z.setLevel(Deflater.DEFAULT_COMPRESSION)
+            for (name in listOf("report.html", "report.json")) {
+                val f = File(dir, name)
+                if (!f.exists()) continue
+                z.putNextEntry(ZipEntry("$folder/$name"))
+                f.inputStream().use { it.copyTo(z) }
+                z.closeEntry()
+            }
+            z.setLevel(Deflater.NO_COMPRESSION)
+            DailyPack.summaryUri(context, day)?.let { uri ->
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    z.putNextEntry(ZipEntry("$folder/FLIP_SUMMARY_$day.mp4"))
+                    input.copyTo(z, 256 * 1024)
+                    z.closeEntry()
+                }
+            }
+            for ((uri, name) in DailyPack.faceShots(context, day)) {
+                try {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        z.putNextEntry(ZipEntry("$folder/faces/$name"))
+                        input.copyTo(z)
+                        z.closeEntry()
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            z.finish()
+            z.flush()
         } catch (_: Exception) {
         }
     }

@@ -408,6 +408,9 @@ class SurveillanceForegroundService : LifecycleService() {
             handler.postDelayed(thermalMonitorRunnable, 15_000L)
             restartBot()
             restartLive()
+            // The PC archiver fetches each day over Wi-Fi: keep the little server up.
+            if (CctvPrefs.pcArchive(this)) LocalFileServer.shared(this).start()
+            DailyPackJobService.schedule(this)
             DailyStats.event(this, "🎥", "المراقبة اشتغلت")
             bot?.send("🎥 المراقبة اشتغلت على ${CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }}", keyboard = true)
                 ?: sendTelegramAlert("🎥 بدأت خدمة المراقبة الخلفية على FlipGuard")
@@ -1240,6 +1243,8 @@ class SurveillanceForegroundService : LifecycleService() {
         val every = when {
             wantAlert || (wantFaces && visitShots < MAX_SHOTS) -> 500L
             visitActive -> 2_000L
+            // Nothing to send: still note who was there, slowly, for the day's summary.
+            CctvPrefs.dailyPack(this) -> 3_000L
             else -> return
         }
         if (now - lastPersonRunMs < every) return
@@ -1251,10 +1256,13 @@ class SurveillanceForegroundService : LifecycleService() {
             return
         }
         val mask = currentZones()
-        if (people.none { mask == null || boxInZone(it.box, mask) }) return
+        val seen = people.count { mask == null || boxInZone(it.box, mask) }
+        if (seen == 0) return
+        ActivityLog.person(this, now, seen)
         if (now - lastPersonMs > VISIT_GAP_MS) {
             DailyStats.add(this, DailyStats.VISITS)
             DailyStats.event(this, "🚶", "شخص دخل")
+            ActivityLog.visit(this, now)
         }
         lastPersonMs = now
         personCheckUntil = now + PERSON_WATCH_MS // keep looking while they're here
@@ -1327,6 +1335,7 @@ class SurveillanceForegroundService : LifecycleService() {
         isServiceRunning = false
         currentStatusText = "متوقف"
         handler.removeCallbacksAndMessages(null)
+        ActivityLog.flush(this)
         DailyStats.event(this, "⏹️", "المراقبة اتقفلت")
         bot?.send("⏹️ المراقبة اتقفلت من الموبايل نفسه")
         bot?.stop()

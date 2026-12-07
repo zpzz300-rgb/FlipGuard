@@ -188,9 +188,35 @@ object CctvPrefs {
             "geminiDescribe" to p.getBoolean(KEY_GEMINI_DESCRIBE, true),
             "geminiCap" to p.getInt(KEY_GEMINI_CAP, 300),
             "dailyReport" to p.getBoolean(KEY_REPORT, true),
-            "reportHour" to p.getInt(KEY_REPORT_HOUR, 22)
+            "reportHour" to p.getInt(KEY_REPORT_HOUR, 22),
+            "dailyPack" to p.getBoolean("daily_pack", true),
+            "packQuality" to (p.getString("pack_quality", "balanced") ?: "balanced"),
+            "pcArchive" to p.getBoolean("pc_archive", false),
+            "pcUrl" to pcArchiveUrl(ctx)
         )
     }
+
+    /** The day's summary video + report is made at night (on the charger). */
+    fun dailyPack(ctx: Context) = prefs(ctx).getBoolean("daily_pack", true)
+
+    /** small / balanced / original: how hard the summary video is squeezed. */
+    fun packQuality(ctx: Context) = prefs(ctx).getString("pack_quality", "balanced") ?: "balanced"
+
+    /** The Wi-Fi server stays on with the surveillance so the PC can fetch each day by itself. */
+    fun pcArchive(ctx: Context) = prefs(ctx).getBoolean("pc_archive", false)
+
+    /** A fixed key for the PC archiver (the browser link's key changes every start). */
+    fun archiveKey(ctx: Context): String {
+        val p = prefs(ctx)
+        p.getString("archive_key", null)?.let { if (it.length >= 12) return it }
+        val alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+        val rnd = java.security.SecureRandom()
+        val k = (1..16).map { alphabet[rnd.nextInt(alphabet.length)] }.joinToString("")
+        p.edit().putString("archive_key", k).apply()
+        return k
+    }
+
+    fun pcArchiveUrl(ctx: Context): String = LocalFileServer.shared(ctx).archiveUrl()
 
     fun geminiDescribe(ctx: Context) = prefs(ctx).getBoolean(KEY_GEMINI_DESCRIBE, true)
     fun geminiCap(ctx: Context) = prefs(ctx).getInt(KEY_GEMINI_CAP, 300).coerceIn(10, 5000)
@@ -372,7 +398,15 @@ object CctvPrefs {
         (map["geminiCap"] as? Number)?.let { ed.putInt(KEY_GEMINI_CAP, it.toInt()) }
         (map["dailyReport"] as? Boolean)?.let { ed.putBoolean(KEY_REPORT, it) }
         (map["reportHour"] as? Number)?.let { ed.putInt(KEY_REPORT_HOUR, it.toInt()) }
+        (map["dailyPack"] as? Boolean)?.let { ed.putBoolean("daily_pack", it) }
+        (map["packQuality"] as? String)?.let { if (it in listOf("small", "balanced", "original")) ed.putString("pack_quality", it) }
+        (map["pcArchive"] as? Boolean)?.let { ed.putBoolean("pc_archive", it) }
         ed.apply()
+        (map["pcArchive"] as? Boolean)?.let { on ->
+            val srv = LocalFileServer.shared(ctx)
+            if (on) srv.start() else if (!srv.browserOn) srv.stop()
+        }
+        if (map.containsKey("dailyPack")) DailyPackJobService.schedule(ctx)
     }
 
     fun isSchedulerEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_SCHEDULER_ENABLED, false)
