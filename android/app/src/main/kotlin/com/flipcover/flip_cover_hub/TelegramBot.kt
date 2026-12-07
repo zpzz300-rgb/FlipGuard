@@ -43,6 +43,9 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         const val BTN_ARM = "🛡️ شغّل الإنذار"
         const val BTN_DISARM = "😴 أنا موجود"
         const val BTN_LIVE = "📺 بث مباشر"
+        const val BTN_MODE_AV = "🎬 صوت وصورة"
+        const val BTN_MODE_AUDIO = "🎧 صوت بس"
+        const val BTN_MODE_VIDEO = "🎥 صورة بس"
 
         private fun api(token: String, method: String) = URL("https://api.telegram.org/bot$token/$method")
 
@@ -113,6 +116,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             row(BTN_BELL, BTN_STATUS)
             row(BTN_TORCH_ON, BTN_TORCH_OFF)
             row(BTN_ARM, BTN_DISARM)
+            row(BTN_MODE_AUDIO, BTN_MODE_AV, BTN_MODE_VIDEO)
             return JSONObject().put("keyboard", rows).put("resize_keyboard", true).put("is_persistent", true).toString()
         }
 
@@ -196,6 +200,9 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                         "light_on" to "نوّر الفلاش",
                         "light_off" to "طفّي الفلاش",
                         "say" to "الموبايل يقول كلام: /say اهلا",
+                        "audio" to "صوت بس (الكاميرا تتقفل)",
+                        "video" to "صورة بس (من غير مايك)",
+                        "av" to "صوت وصورة",
                         "pause" to "وقّف التسجيل مؤقتاً",
                         "resume" to "كمّل التسجيل",
                         "help" to "المساعدة"
@@ -292,6 +299,24 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                 ShopSpeaker.say(ctx, arg)
                 send("🗣️ اتقال في المكان: $arg")
             }
+            text == BTN_MODE_AUDIO || text == BTN_MODE_VIDEO || text == BTN_MODE_AV ||
+                cmd == "/audio" || cmd == "/video" || cmd == "/av" || cmd == "/mode" -> {
+                val mode = when {
+                    text == BTN_MODE_AUDIO || cmd == "/audio" || arg == "audio" || arg == "صوت" -> "audio"
+                    text == BTN_MODE_VIDEO || cmd == "/video" || arg == "video" || arg == "صورة" -> "video"
+                    text == BTN_MODE_AV || cmd == "/av" || arg == "av" -> "av"
+                    else -> return send("الوضع دلوقتي: ${CctvPrefs.captureModeLabel(CctvPrefs.captureMode(ctx))}\nاختار: /audio صوت بس • /video صورة بس • /av الاتنين", keyboard = true)
+                }
+                CctvPrefs.saveConfig(ctx, mapOf("captureMode" to mode))
+                send(
+                    "تمام: ${CctvPrefs.captureModeLabel(mode)}" + when (mode) {
+                        "audio" -> "\nالكاميرا اتقفلت، والمايك بس اللي بيسجل. افتح /live وانت هتسمع المكان."
+                        "video" -> "\nبيسجل صورة من غير صوت."
+                        else -> ""
+                    },
+                    keyboard = true
+                )
+            }
             cmd == "/pause" -> {
                 handler.setRemotePause(true)
                 send("⏸️ التسجيل وقف مؤقتاً. ابعت /resume عشان يكمّل")
@@ -357,6 +382,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         appendLine("/snap صورة • /flash صورة بالفلاش")
         appendLine("/bell جرس • /status الحالة")
         appendLine("/light_on و /light_off الفلاش")
+        appendLine("/audio صوت بس • /video صورة بس • /av الاتنين")
         appendLine("/pause و /resume التسجيل")
         append("/arm و /disarm إنذار الحركة")
     }

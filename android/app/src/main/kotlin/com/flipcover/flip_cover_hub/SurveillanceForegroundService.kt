@@ -138,6 +138,13 @@ class SurveillanceForegroundService : LifecycleService() {
             return s.takeSnapshot(flash = false, stamp = false)
         }
 
+        /** Switches a running surveillance to the saved capture mode (sound / picture / both). */
+        fun applyCaptureMode(context: Context) {
+            val s = instance ?: return
+            if (!isServiceRunning) return
+            s.handler.post { s.switchCaptureMode() }
+        }
+
         fun start(context: Context) {
             // Remember that CCTV should be running so a system restart (null intent)
             // or an app update can bring it back, but a plain camera recording never does.
@@ -197,6 +204,10 @@ class SurveillanceForegroundService : LifecycleService() {
     private var cameraProvider: ProcessCameraProvider? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var activeRecording: Recording? = null
+
+    /** Sound-only mode: the microphone recorder (the camera is off then). */
+    private var audioRec: AudioChunkRecorder? = null
+    private val audioRollRunnable = Runnable { rollAudio() }
     private var isStopping = false
     private var isCoolingPause = false
 
@@ -963,7 +974,7 @@ class SurveillanceForegroundService : LifecycleService() {
                 if (paused) {
                     updateNotification("التسجيل متوقف مؤقتاً من تليجرام")
                     try {
-                        activeRecording?.stop()
+                        stopAudioPiece(); activeRecording?.stop()
                     } catch (_: Exception) {
                     }
                 } else {
@@ -1347,7 +1358,7 @@ class SurveillanceForegroundService : LifecycleService() {
         // Keep the best face of a visit that was still going on.
         runOnAnalysis { if (visitActive) finishVisit() }
         try {
-            activeRecording?.stop()
+            stopAudioPiece(); activeRecording?.stop()
         } catch (_: Exception) {
         }
         activeRecording = null
@@ -1381,6 +1392,16 @@ class SurveillanceForegroundService : LifecycleService() {
         // Low-battery pause keeps the camera closed (recovery, heat steps or the viewer
         // would otherwise open it again); resuming clears the flag first.
         if (isStopping || isLowBatteryPause) return
+        if (audioMode()) {
+            // Sound only: no camera at all (no heat, little battery), just the microphone.
+            try { cameraProvider?.unbindAll() } catch (_: Exception) {}
+            boundCamera = null
+            imageCapture = null
+            videoCapture = null
+            analysisBound = false
+            startAudioPiece()
+            return
+        }
         val cfg = CctvPrefs.getConfig(this)
         // The viewer may have switched to the other camera for now (v2.4).
         val lensKey = remoteFront?.let { if (it) "front" else "back_main" } ?: (cfg["lensKey"] as? String ?: "back_main")
@@ -1589,9 +1610,62 @@ class SurveillanceForegroundService : LifecycleService() {
         stampOverlay = null
     }
 
+    // ---- sound-only mode ------------------------------------------------------------
+
+    private fun audioMode() = CctvPrefs.captureMode(this) == "audio"
+
+    private fun startAudioPiece() {
+        if (isStopping || isCoolingPause || isLowBatteryPause || isRemotePause || isRebinding) return
+        val r = audioRec ?: AudioChunkRecorder(applicationContext).also { audioRec = it }
+        if (r.active) return
+        val cfg = CctvPrefs.getConfig(this)
+        LoopStorageManager.enforceQuota(this, cfg["maxGb"] as? Double ?: 350.0, cfg["minFreeGb"] as? Double ?: 20.0)
+        if (!r.start()) {
+            scheduleAutoRecovery("تعذر تشغيل المايك")
+            return
+        }
+        chunksRecorded++
+        recoveryAttempts = 0
+        RecordingIndicator.setActive(this, "cctv", true)
+        updateNotification("🎧 بيسجل صوت بس (الكاميرا مقفولة) | مقطع #$chunksRecorded | ${"%.1f".format(currentTempC)}°C")
+        val chunkMin = (cfg["chunkMinutes"] as? Int ?: 30).coerceIn(1, 60)
+        handler.removeCallbacks(audioRollRunnable)
+        handler.postDelayed(audioRollRunnable, TimeUnit.MINUTES.toMillis(chunkMin.toLong()))
+    }
+
+    private fun stopAudioPiece() {
+        handler.removeCallbacks(audioRollRunnable)
+        val r = audioRec ?: return
+        if (!r.active) return
+        r.stop()
+        RecordingIndicator.setActive(this, "cctv", false)
+    }
+
+    private fun rollAudio() {
+        if (isStopping) return
+        stopAudioPiece()
+        startAudioPiece()
+    }
+
+    /** Sound / picture / both changed while running: stop what runs and start the new way. */
+    private fun switchCaptureMode() {
+        if (isStopping) return
+        val mode = CctvPrefs.captureMode(this)
+        log("capture mode -> $mode")
+        DailyStats.event(this, "🎚️", "الوضع: ${CctvPrefs.captureModeLabel(mode)}")
+        stopAudioPiece()
+        // startHeadlessCamera() opens the camera (picture modes) or the microphone only.
+        startHeadlessCameraAfterStop()
+        live?.refreshTracks()
+    }
+
     @SuppressLint("MissingPermission")
     private fun startNewChunk() {
         if (isStopping || isCoolingPause || isLowBatteryPause || isRemotePause || isRebinding) return
+        if (audioMode()) {
+            startAudioPiece()
+            return
+        }
         val vid = videoCapture ?: run {
             scheduleAutoRecovery("الكاميرا غير مهيأة")
             return
@@ -1628,7 +1702,8 @@ class SurveillanceForegroundService : LifecycleService() {
             val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
             // ...and without the microphone foreground type the audio would be silent anyway.
-            if (hasMic && micInForeground) pending = pending.withAudioEnabled()
+            // "Picture only" mode leaves the microphone out.
+            if (hasMic && micInForeground && CctvPrefs.captureMode(this) != "video") pending = pending.withAudioEnabled()
             activeRecording = pending
                 .start(serviceExecutor) { event ->
                     when (event) {
@@ -1678,7 +1753,7 @@ class SurveillanceForegroundService : LifecycleService() {
     private fun rotateChunk() {
         if (isStopping) return
         try {
-            activeRecording?.stop()
+            stopAudioPiece(); activeRecording?.stop()
         } catch (_: Exception) {
             activeRecording = null
             startNewChunk()
@@ -1694,7 +1769,7 @@ class SurveillanceForegroundService : LifecycleService() {
         log("recovery #$recoveryAttempts in ${delayMs / 1000}s: $reason")
         updateNotification("$reason — إعادة المحاولة بعد ${delayMs / 1000} ث")
         try {
-            activeRecording?.stop()
+            stopAudioPiece(); activeRecording?.stop()
         } catch (_: Exception) {
         }
         activeRecording = null
@@ -1771,7 +1846,7 @@ class SurveillanceForegroundService : LifecycleService() {
                 updateNotification("إيقاف مؤقت: البطارية $level% — وصّل الشاحن وهيكمّل لوحده")
                 sendTelegramAlert("🔋 المراقبة اتوقفت مؤقتاً: البطارية $level% ومش على الشاحن")
                 try {
-                    activeRecording?.stop()
+                    stopAudioPiece(); activeRecording?.stop()
                 } catch (_: Exception) {
                 }
                 // Stopping the clip alone left the camera and motion analysis running: the Flip
@@ -1824,7 +1899,7 @@ class SurveillanceForegroundService : LifecycleService() {
                 updateNotification("وقفة تبريد (حرارة $t°C) — هيرجع يسجل لوحده")
                 sendTelegramAlert("🌡️ $label سخن جامد ($t°C): وقفة قصيرة لحد ما يبرد، وهيرجع يسجل لوحده")
                 try {
-                    activeRecording?.stop()
+                    stopAudioPiece(); activeRecording?.stop()
                 } catch (_: Exception) {
                 }
             } else if (isCoolingPause && currentTempC <= hardC - 3.0 && (!q || thermalStatus < PowerManager.THERMAL_STATUS_SEVERE)) {
@@ -1868,7 +1943,7 @@ class SurveillanceForegroundService : LifecycleService() {
             if (System.currentTimeMillis() - lastMotionMs > 60_000L) {
                 updateNotification("بانتظار حركة (${"%.1f".format(currentTempC)}°C)")
                 try {
-                    activeRecording?.stop()
+                    stopAudioPiece(); activeRecording?.stop()
                 } catch (_: Exception) {
                 }
             }
@@ -2127,7 +2202,7 @@ class SurveillanceForegroundService : LifecycleService() {
         isServiceRunning = false
         handler.removeCallbacksAndMessages(null)
         try {
-            activeRecording?.stop()
+            stopAudioPiece(); activeRecording?.stop()
         } catch (_: Exception) {
         }
         try {

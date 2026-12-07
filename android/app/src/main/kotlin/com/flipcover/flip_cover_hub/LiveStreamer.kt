@@ -426,18 +426,42 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         )
     }
 
+    /** The capture mode changed: send the picture / the sound to the viewers or stop it. */
+    fun refreshTracks() = post {
+        val mode = CctvPrefs.captureMode(app)
+        for (s in sessions.values) {
+            for (t in s.pc.transceivers) {
+                try {
+                    when (t.mediaType) {
+                        MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO -> t.sender.setTrack(if (mode == "audio") null else videoTrack, false)
+                        MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO ->
+                            if (t.direction == RtpTransceiver.RtpTransceiverDirection.SEND_RECV) {
+                                t.sender.setTrack(if (mode == "video" || !CctvPrefs.liveAudio(app)) null else micTrack, false)
+                            }
+                        else -> {}
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            tick(s)
+        }
+    }
+
     private fun onRemoteSet(s: Session) {
+        val mode = CctvPrefs.captureMode(app)
+        // The audio line is always negotiated both ways (talk-back), so the sound can be
+        // switched on later without a new connection; only the track is left out.
         val withMic = CctvPrefs.liveAudio(app)
         for (t in s.pc.transceivers) {
             when (t.mediaType) {
                 MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO -> {
-                    t.sender.setTrack(videoTrack, false)
+                    t.sender.setTrack(if (mode == "audio") null else videoTrack, false)
                     t.sender.setStreams(listOf("fg"))
                     t.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)
                 }
                 MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO -> {
                     if (withMic && micTrack != null) {
-                        t.sender.setTrack(micTrack, false)
+                        t.sender.setTrack(if (mode == "video") null else micTrack, false)
                         t.sender.setStreams(listOf("fg"))
                         t.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
                     } else {
@@ -583,7 +607,8 @@ class LiveStreamer(ctx: Context, private val host: Host) {
         st.put("type", "status")
         st.put("talk", CctvPrefs.allowTalk(app))
         st.put("flash", CctvPrefs.allowFlash(app))
-        st.put("mic", CctvPrefs.liveAudio(app))
+        st.put("mic", CctvPrefs.liveAudio(app) && CctvPrefs.captureMode(app) != "video")
+        st.put("mode", CctvPrefs.captureMode(app))
         st.put("armed", CctvPrefs.alertsArmed(app))
         // What this camera version can do, so a newer viewer page only shows working buttons.
         st.put("feat", "siren,say,clips,viewers,again,cam,hqsnap,speed16,lightfx,vol,gvoice,vclip")
@@ -746,6 +771,19 @@ class LiveStreamer(ctx: Context, private val host: Host) {
                 }
             }
             "dash" -> sendDash(s)
+            // Sound only / picture only / both, from the watching phone.
+            "mode:audio", "mode:video", "mode:av" -> {
+                val mode = text.substringAfter(':')
+                io {
+                    CctvPrefs.saveConfig(app, mapOf("captureMode" to mode))
+                    post {
+                        if (live(s)) {
+                            sendDc(s, note("الوضع: ${CctvPrefs.captureModeLabel(mode)}"))
+                            tick(s)
+                        }
+                    }
+                }
+            }
             "arm:1", "arm:0" -> {
                 val on = text.endsWith("1")
                 io {

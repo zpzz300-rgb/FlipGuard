@@ -203,6 +203,12 @@
   </section>
   <div id="stats" class="stats"></div>
   <button id="ptt" class="ptt" disabled><span class="mic">🎤</span><span id="pttText">اضغط باستمرار واتكلم</span></button>
+  <div id="modeRow" class="row hidden" aria-label="الوضع">
+    <button id="modeAv" class="btn" data-mode="av">🎬 صوت وصورة</button>
+    <button id="modeAudio" class="btn" data-mode="audio">🎧 صوت بس</button>
+    <button id="modeVideo" class="btn" data-mode="video">🎥 صورة بس</button>
+  </div>
+  <div id="audioOnly" class="stats hidden">🎧 وضع الصوت بس: الكاميرا مقفولة، وإنت سامع المكان. دوس "🔇 شغّل الصوت" لو مش سامع.</div>
   <div class="row">
     <button id="sound" class="btn" disabled>🔇 شغّل الصوت</button>
     <button id="bell" class="btn" disabled>🔔 جرس</button>
@@ -910,6 +916,7 @@ function onControl(data) {
     if (feats.has('cam')) renderCam(o);
     if (feats.has('lightfx')) renderLight(o);
     if (feats.has('vol')) renderVol(o);
+    if (typeof o.mode === 'string') renderMode(o.mode);
     if (feats.has('clips') && !clipsAsked) { clipsAsked = true; try { dc.send('clips'); } catch (e) {} }
     if (!phoneMic && soundOn) { soundOn = false; v.muted = true; }
     setControls(dc && dc.readyState === 'open');
@@ -1148,6 +1155,25 @@ $('arm').onclick = () => { try { dc.send(armed ? 'arm:0' : 'arm:1'); } catch (e)
 
 // ───── v2.3 buttons ─────
 function send(t) { try { if (dc && dc.readyState === 'open') dc.send(t); } catch (e) {} }
+
+// Sound only / picture only / both (cameras from v2.7 send "mode" in their status).
+let camMode = '';
+function renderMode(m) {
+  camMode = m;
+  $('modeRow').classList.remove('hidden');
+  for (const b of $('modeRow').querySelectorAll('button')) {
+    b.classList.toggle('on', b.dataset.mode === m);
+    b.style.outline = b.dataset.mode === m ? '3px solid #e91e63' : '';
+  }
+  $('audioOnly').classList.toggle('hidden', m !== 'audio');
+}
+for (const b of document.querySelectorAll('#modeRow button')) {
+  b.onclick = () => {
+    if (b.dataset.mode === camMode) return;
+    send('mode:' + b.dataset.mode);
+    toast(b.textContent + '…');
+  };
+}
 $('siren').onclick = () => {
   if (sirenOn) { send('siren:0'); return; }
   if (!confirm('تشغّل صفارة عالية في المكان 15 ثانية؟')) return;

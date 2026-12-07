@@ -189,11 +189,28 @@ object CctvPrefs {
             "geminiCap" to p.getInt(KEY_GEMINI_CAP, 300),
             "dailyReport" to p.getBoolean(KEY_REPORT, true),
             "reportHour" to p.getInt(KEY_REPORT_HOUR, 22),
+            "captureMode" to (p.getString("capture_mode", "av") ?: "av"),
             "dailyPack" to p.getBoolean("daily_pack", true),
             "packQuality" to (p.getString("pack_quality", "balanced") ?: "balanced"),
             "pcArchive" to p.getBoolean("pc_archive", false),
             "pcUrl" to pcArchiveUrl(ctx)
         )
+    }
+
+    /**
+     * What the surveillance captures: "av" picture + sound, "audio" sound only (camera off),
+     * "video" picture only (no microphone). Applies to the recording and to the live view.
+     */
+    fun captureMode(ctx: Context): String = prefs(ctx).getString("capture_mode", "av") ?: "av"
+
+    fun setCaptureMode(ctx: Context, mode: String) {
+        if (mode in listOf("av", "audio", "video")) prefs(ctx).edit().putString("capture_mode", mode).apply()
+    }
+
+    fun captureModeLabel(mode: String) = when (mode) {
+        "audio" -> "🎧 صوت بس"
+        "video" -> "🎥 صورة بس"
+        else -> "🎬 صوت وصورة"
     }
 
     /** The day's summary video + report is made at night (on the charger). */
@@ -399,6 +416,8 @@ object CctvPrefs {
         (map["dailyReport"] as? Boolean)?.let { ed.putBoolean(KEY_REPORT, it) }
         (map["reportHour"] as? Number)?.let { ed.putInt(KEY_REPORT_HOUR, it.toInt()) }
         (map["dailyPack"] as? Boolean)?.let { ed.putBoolean("daily_pack", it) }
+        val newMode = (map["captureMode"] as? String)?.takeIf { it in listOf("av", "audio", "video") && it != captureMode(ctx) }
+        newMode?.let { ed.putString("capture_mode", it) }
         (map["packQuality"] as? String)?.let { if (it in listOf("small", "balanced", "original")) ed.putString("pack_quality", it) }
         (map["pcArchive"] as? Boolean)?.let { ed.putBoolean("pc_archive", it) }
         ed.apply()
@@ -407,6 +426,8 @@ object CctvPrefs {
             if (on) srv.start() else if (!srv.browserOn) srv.stop()
         }
         if (map.containsKey("dailyPack")) DailyPackJobService.schedule(ctx)
+        // A running surveillance switches over at once.
+        if (newMode != null) SurveillanceForegroundService.applyCaptureMode(ctx)
     }
 
     fun isSchedulerEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_SCHEDULER_ENABLED, false)
