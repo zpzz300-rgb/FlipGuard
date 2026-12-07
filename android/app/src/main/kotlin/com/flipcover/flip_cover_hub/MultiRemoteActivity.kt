@@ -205,6 +205,7 @@ class MultiRemoteActivity : Activity() {
 
         rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            fitsSystemWindows = true
             setBackgroundColor(pal.bg)
         }
 

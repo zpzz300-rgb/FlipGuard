@@ -128,6 +128,7 @@ class RemoteViewerActivity : Activity() {
     private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            fitsSystemWindows = true
             setBackgroundColor(Color.parseColor("#FFF5F8"))
         }
 

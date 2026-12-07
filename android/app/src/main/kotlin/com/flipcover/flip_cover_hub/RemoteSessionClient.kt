@@ -91,6 +91,7 @@ class RemoteSessionClient(
     private var listenConn: HttpURLConnection? = null
     @Volatile private var offerSent = false
     @Volatile private var answerGot = false
+    private var lastPresenceOffMsg: String? = null
 
     // Chunk assembler
     private var curFrameId = -1
@@ -323,8 +324,14 @@ class RemoteSessionClient(
                                 override fun onCreateSuccess(d: SessionDescription?) {}
                                 override fun onSetSuccess() {
                                     ioExec.execute {
-                                        Thread.sleep(2200)
-                                        sendOfferWhenGathered()
+                                        Thread.sleep(2000)
+                                        sendOfferWhenGathered(forceResend = false)
+                                        // Retry every 14s on weak internet until answer arrives
+                                        for (retry in 1..3) {
+                                            Thread.sleep(14_000)
+                                            if (!alive || mode != 0 || answerGot) break
+                                            sendOfferWhenGathered(forceResend = true)
+                                        }
                                     }
                                 }
                                 override fun onCreateFailure(e: String?) {}
@@ -345,11 +352,12 @@ class RemoteSessionClient(
         }
     }
 
-    private fun sendOfferWhenGathered() {
-        if (offerSent || !alive || mode == 1) return
+    private fun sendOfferWhenGathered(forceResend: Boolean = false) {
+        if ((!forceResend && offerSent) || !alive || mode == 1 || answerGot) return
         val sdp = pc?.localDescription?.description ?: return
         offerSent = true
-        listener.onStatus("📡 بيبعت طلب الشاشة للموبايل التاني...")
+        val hint = lastPresenceOffMsg
+        listener.onStatus(if (hint != null) hint else if (forceResend) "🔄 النت ضعيف — يعيد إرسال طلب الشاشة..." else "📡 بيبعت طلب الشاشة للموبايل التاني...")
         ioExec.execute {
             val payload = JSONObject()
                 .put("v", "FG1")
@@ -370,7 +378,7 @@ class RemoteSessionClient(
                 c.outputStream.use { it.write(body.toByteArray(Charsets.US_ASCII)) }
                 val code = c.responseCode
                 c.disconnect()
-                Log.i("FlipGuard", "rmt: sent offer len=${body.length} http=$code")
+                Log.i("FlipGuard", "rmt: sent offer len=${body.length} http=$code retry=$forceResend")
             } catch (_: Exception) {
                 if (mode != 1) listener.onStatus("❌ النت ضعيف — تأكد من الإنترنت أو وصّل على نفس الواي فاي")
             }
@@ -380,7 +388,7 @@ class RemoteSessionClient(
     private fun startListenAnswers() {
         ioExec.execute {
             try {
-                val c = URL("$NTFY/${topic}r/json").openConnection() as HttpURLConnection
+                val c = URL("$NTFY/${topic}r/json?since=12h").openConnection() as HttpURLConnection
                 c.connectTimeout = 15_000
                 c.readTimeout = 90_000
                 c.setRequestProperty("User-Agent", "FlipGuard")
@@ -396,8 +404,18 @@ class RemoteSessionClient(
                             if (u.startsWith("$NTFY/")) fetchText(u) ?: continue else continue
                         } else j.optString("message")
                         val m = LiveCrypto.open(key, rawBody) ?: continue
+                        val msgType = m.optString("t")
+                        if (msgType == "presence") {
+                            if (m.optBoolean("on", true)) {
+                                lastPresenceOffMsg = null
+                            } else if (!answerGot) {
+                                lastPresenceOffMsg = "⚠️ الموبايل التاني قفل المراقبة/النت — جاري المحاولة..."
+                                listener.onStatus(lastPresenceOffMsg!!)
+                            }
+                            continue
+                        }
                         if (m.optString("sid") != sid) continue
-                        when (m.optString("t")) {
+                        when (msgType) {
                             "answer" -> if (!answerGot) {
                                 answerGot = true
                                 val sdp = m.optString("sdp")
