@@ -262,6 +262,7 @@ object CctvPrefs {
     fun setReportLastDay(ctx: Context, d: String) = prefs(ctx).edit().putString(KEY_REPORT_LAST, d).apply()
 
     fun personOnly(ctx: Context) = prefs(ctx).getBoolean(KEY_PERSON_ONLY, true)
+    fun adaptiveQuality(ctx: Context) = prefs(ctx).getBoolean("adaptive_quality", true)
     fun faceShots(ctx: Context) = prefs(ctx).getBoolean(KEY_FACE_SHOTS, true)
     fun faceToTelegram(ctx: Context) = prefs(ctx).getBoolean(KEY_FACE_TG, true)
 
@@ -439,6 +440,7 @@ object CctvPrefs {
         newMode?.let { ed.putString("capture_mode", it) }
         (map["packQuality"] as? String)?.let { if (it in listOf("small", "balanced", "original")) ed.putString("pack_quality", it) }
         (map["pcArchive"] as? Boolean)?.let { ed.putBoolean("pc_archive", it) }
+        (map["adaptiveQuality"] as? Boolean)?.let { ed.putBoolean("adaptive_quality", it) }
         (map["salawatOn"] as? Boolean)?.let { ed.putBoolean("salawat_on", it) }
         (map["salawatMin"] as? Number)?.let { ed.putInt("salawat_min", it.toInt().coerceIn(5, 240)) }
         (map["salawatText"] as? String)?.let { ed.putString("salawat_text", it.trim().take(200)) }

@@ -206,6 +206,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                         "prayer" to "مواعيد الصلاة النهارده",
                         "adhan" to "الأذان في المحل: on / off / test",
                         "salawat" to "تذكير صلّوا على النبي: on / off / 30",
+                        "quality" to "الجودة التكيفية (أعلى لما فيه ناس): on / off",
                         "find" to "دوّر في سجل الأسبوع: /find سؤال",
                         "voice" to "الأوامر الصوتية: on / off",
                         "viewer" to "مشاهدين بصلاحية النظر بس",
@@ -376,6 +377,17 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                     ShopAnnouncer.timesText(ctx) + "\n\n" +
                         (if (hasFile) "🎵 صوت الأذان: التسجيل اللي بعته" else "🎵 صوت الأذان: إعلان بالكلام. ابعت ملف أذان صوتي واكتب عليه \"اذان\" ويتشغل هو") +
                         "\n/adhan on • /adhan off • /adhan test • /adhan fajr (الفجر كمان) • /adhan اسم المدينة",
+                    keyboard = true
+                )
+            }
+            cmd == "/quality" || cmd == "/adaptive" -> {
+                when (arg.lowercase()) {
+                    "on", "شغل", "شغّل" -> CctvPrefs.saveConfig(ctx, mapOf("adaptiveQuality" to true))
+                    "off", "اقفل", "وقف" -> CctvPrefs.saveConfig(ctx, mapOf("adaptiveQuality" to false))
+                }
+                send(
+                    "🎚️ الجودة التكيفية: " + (if (CctvPrefs.adaptiveQuality(ctx)) "شغالة" else "مقفولة") +
+                        "\nلما حد يبقى قدام الكاميرا، الجودة بترفع درجة (لحد 1080p) وترجع لوحدها بعد ما يمشي.\n/quality on • /quality off",
                     keyboard = true
                 )
             }

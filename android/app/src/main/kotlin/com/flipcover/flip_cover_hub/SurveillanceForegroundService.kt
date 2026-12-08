@@ -72,6 +72,7 @@ import kotlin.math.roundToInt
 // On-device AI timing (v1.10)
 private const val PERSON_WATCH_MS = 4_000L   // look for people this long after motion
 private const val VISIT_GAP_MS = 20_000L     // no person this long = the visit is over
+private const val ADAPTIVE_HOLD_MS = 150_000L // keep the boosted quality this long after people leave
 private const val MAX_SHOTS = 6              // face photos per visit
 private const val SHOT_EVERY_MS = 2_500L
 
@@ -242,6 +243,10 @@ class SurveillanceForegroundService : LifecycleService() {
 
     /** Hot but not too hot: keep recording at 480p / 15 fps instead of pausing. */
     private var thermalLow = false
+    /** Adaptive quality (idea #? from the suggestions list): while someone is in frame, the
+     *  recording steps up one quality tier (never above FHD) at the next clip restart, then
+     *  steps back down [ADAPTIVE_HOLD_MS] after they leave. Off while heat already lowered it. */
+    private var adaptiveBoosted = false
     private var rebindOnResume = false
     private var isLowBatteryPause = false
     private var pausedByPhoneCall = false
@@ -1310,6 +1315,13 @@ class SurveillanceForegroundService : LifecycleService() {
             ActivityLog.visit(this, now)
         }
         lastPersonMs = now
+        if (CctvPrefs.adaptiveQuality(this) && !adaptiveBoosted && !thermalLow && !isCoolingPause && activeRecording != null) {
+            val cfg0 = CctvPrefs.getConfig(this)
+            if (bumpQuality(cfg0["quality"] as? String ?: "HD") != (cfg0["quality"] as? String ?: "HD")) {
+                adaptiveBoosted = true
+                handler.post { log("adaptive: person in frame, stepping quality up"); startHeadlessCameraAfterStop() }
+            }
+        }
         personCheckUntil = now + PERSON_WATCH_MS // keep looking while they're here
         if (personAlertsActive()) maybeSendMotionAlert(person = true)
         if (wantFaces) faceStep(img, now)
@@ -1420,7 +1432,15 @@ class SurveillanceForegroundService : LifecycleService() {
     private fun effectiveQuality(): Pair<String, Int> {
         val cfg = CctvPrefs.getConfig(this)
         if (thermalLow) return "SD" to 15
-        return (cfg["quality"] as? String ?: "HD") to (cfg["fps"] as? Int ?: 15).coerceIn(15, 30)
+        val base = cfg["quality"] as? String ?: "HD"
+        val fps = (cfg["fps"] as? Int ?: 15).coerceIn(15, 30)
+        return (if (adaptiveBoosted) bumpQuality(base) else base) to fps
+    }
+
+    private fun bumpQuality(q: String) = when (q) {
+        "SD" -> "HD"
+        "HD" -> "FHD"
+        else -> "FHD" // FHD stays the ceiling: UHD costs heat and storage the user never asked for
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
@@ -1972,6 +1992,15 @@ class SurveillanceForegroundService : LifecycleService() {
                 if (!usingLowestQuality()) startHeadlessCameraAfterStop() else if (wasPaused) startNewChunk()
             } else {
                 startNewChunk()
+            }
+        }
+
+        // Adaptive quality: step back down once nobody's been seen for a while, or if heat forced SD meanwhile.
+        if (adaptiveBoosted && (nowMs - lastPersonMs > ADAPTIVE_HOLD_MS || thermalLow)) {
+            adaptiveBoosted = false
+            if (!thermalLow && !isCoolingPause) {
+                log("adaptive: nobody around, stepping quality back down")
+                startHeadlessCameraAfterStop()
             }
         }
 
