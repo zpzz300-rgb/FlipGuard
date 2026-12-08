@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 /// FlipGuard visual styles: Light Pink + White + My WE / e& palettes, inspired by Pro Ledger.
 enum FgPreset {
+  cleanWhite('clean_white', '⚪ أبيض نظيف (التصميم 14)', Color(0xFF2563EB), Color(0xFF475569), Color(0xFFF4F6F8), Color(0xFFFFFFFF), Color(0xFFE6ECF5), false),
   pinkWe('pink_we', '🌸 وردي فاتح & أبيض (ماي وي / اتصالات)', Color(0xFFD81B60), Color(0xFF6A1B9A), Color(0xFFFFF5F8), Color(0xFFFFFFFF), Color(0xFFFCE4EC), false),
   myWe('my_we', '🟣 My WE بنفسجي × وردي', Color(0xFF6A1B9A), Color(0xFFC2185B), Color(0xFFFAF5FF), Color(0xFFFFFFFF), Color(0xFFF3E5F5), false),
   etisalat('etisalat', '🟢 اتصالات e& أخضر × أبيض', Color(0xFF5D8A14), Color(0xFFD81B60), Color(0xFFF6FBF2), Color(0xFFFFFFFF), Color(0xFFE8F5E9), false),
@@ -23,7 +24,7 @@ enum FgPreset {
 class FgStyle {
   FgStyle._();
 
-  static final ValueNotifier<FgPreset> notifier = ValueNotifier<FgPreset>(FgPreset.pinkWe);
+  static final ValueNotifier<FgPreset> notifier = ValueNotifier<FgPreset>(FgPreset.cleanWhite);
 
   static FgPreset get current => notifier.value;
 
@@ -43,7 +44,7 @@ class FgStyle {
 
   static ThemeData buildTheme([FgPreset? p]) {
     final s = p ?? notifier.value;
-    if (s.id == 'pink_we') return Fg.theme(s);
+    if (s.id == 'clean_white' || s.id == 'pink_we') return Fg.theme(s);
     final br = s.dark ? Brightness.dark : Brightness.light;
     final txt = s.dark ? Colors.white : const Color(0xFF23192D);
     final soft = s.dark ? const Color(0xFFB8C2D4) : const Color(0xFF6B556B);
@@ -108,17 +109,17 @@ class FgStyle {
 class Fg {
   Fg._();
 
-  static const bg = Color(0xFFFFF5F8); // very light rose pink
+  static const bg = Color(0xFFF4F6F8); // clean light grey-white
   static const card = Color(0xFFFFFFFF); // clean white cards
-  static const tint = Color(0xFFFCE4EC); // soft pink panel / chip
-  static const line = Color(0xFFF2C8D8); // pink hairline border
-  static const text = Color(0xFF281726); // crisp deep plum text
-  static const soft = Color(0xFF6E5366); // secondary text
-  static const faint = Color(0xFF9C8494); // hints, disabled
-  static const accent = Color(0xFFD81B60); // bright pink-magenta (WE/Pink accent)
+  static const tint = Color(0xFFE6ECF5); // soft blue-grey panel / chip
+  static const line = Color(0xFFD6DEEB); // hairline border
+  static const text = Color(0xFF1A2230); // crisp deep navy text
+  static const soft = Color(0xFF5D6B7E); // secondary text
+  static const faint = Color(0xFF94A0B2); // hints, disabled
+  static const accent = Color(0xFF2563EB); // clean blue accent
   static const wePurple = Color(0xFF6A1B9A); // My WE purple
   static const eGreen = Color(0xFF689F38); // Etisalat e& green
-  static const accentSoft = Color(0xFFFCE4EC);
+  static const accentSoft = Color(0xFFE6ECF5);
   static const onAccent = Colors.white;
   static const ok = Color(0xFF17804F);
   static const warn = Color(0xFFA05F00);
@@ -162,7 +163,7 @@ class Fg {
       primary: s.primary,
       onPrimary: onAccent,
       primaryContainer: s.tint,
-      onPrimaryContainer: const Color(0xFF5E0B2E),
+      onPrimaryContainer: const Color(0xFF0F2A6B),
       secondary: s.secondary,
       onSecondary: onAccent,
       secondaryContainer: tint,
@@ -171,11 +172,11 @@ class Fg {
       onSurface: text,
       onSurfaceVariant: soft,
       surfaceContainerLowest: card,
-      surfaceContainerLow: const Color(0xFFFFFAFC),
+      surfaceContainerLow: const Color(0xFFF9FAFC),
       surfaceContainer: bg,
       surfaceContainerHigh: tint,
-      surfaceContainerHighest: const Color(0xFFF8DCE6),
-      outline: const Color(0xFFD9AFC0),
+      surfaceContainerHighest: const Color(0xFFDDE5F2),
+      outline: const Color(0xFFB7C3D6),
       outlineVariant: line,
       error: danger,
     );
@@ -203,7 +204,7 @@ class Fg {
         thumbColor: WidgetStateProperty.resolveWith((st) => st.contains(WidgetState.selected) ? onAccent : faint),
         trackColor: WidgetStateProperty.resolveWith((st) => st.contains(WidgetState.selected) ? s.primary : tint),
         trackOutlineColor: WidgetStateProperty.resolveWith(
-          (st) => st.contains(WidgetState.selected) ? s.primary : const Color(0xFFD9AFC0),
+          (st) => st.contains(WidgetState.selected) ? s.primary : const Color(0xFFB7C3D6),
         ),
       ),
       chipTheme: const ChipThemeData(
