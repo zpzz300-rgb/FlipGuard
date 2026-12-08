@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -20,7 +21,9 @@ class _WatchTabState extends State<WatchTab> {
   final bridge = HubBridge.instance;
   List<Map<String, dynamic>> cams = [];
   bool loaded = false;
+  bool probing = false;
   bool a11yOn = true;
+  String? busyOp;
 
   @override
   void initState() {
@@ -43,10 +46,137 @@ class _WatchTabState extends State<WatchTab> {
         setState(() {
           cams = l;
           a11yOn = a11y;
+          loaded = true;
         });
       }
-    } catch (_) {}
-    if (mounted) setState(() => loaded = true);
+      _probeLan();
+    } catch (_) {
+      if (mounted) setState(() => loaded = true);
+    }
+  }
+
+  Future<void> _probeLan() async {
+    if (probing) return;
+    if (mounted) setState(() => probing = true);
+    try {
+      final updated = await bridge.watchProbeLan();
+      updated.sort((a, b) => ((b['opened'] ?? b['added'] ?? 0) as int).compareTo((a['opened'] ?? a['added'] ?? 0) as int));
+      if (mounted) setState(() => cams = updated);
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => probing = false);
+    }
+  }
+
+  Future<void> _runOneTap(String id, String name, String cmd, {int timeoutMs = 12000, String label = ''}) async {
+    if (busyOp != null) {
+      _snack('في أمر شغال حالياً، استنى ثانية...');
+      return;
+    }
+    setState(() => busyOp = label.isNotEmpty ? label : cmd);
+    _snack('⏳ $label ($name)...');
+    try {
+      final r = await bridge.remoteOneTap(id, cmd, timeoutMs: timeoutMs);
+      if (!mounted) return;
+      final msg = '${r['msg'] ?? ''}';
+      if (r['ok'] == true && (r['path'] ?? '').toString().isNotEmpty) {
+        await _showReceivedPreview(
+          path: '${r['path']}',
+          kind: '${r['kind'] ?? ''}',
+          name: '${r['name'] ?? name}',
+        );
+      } else if (msg.isNotEmpty) {
+        _snack(msg);
+      }
+      await _probeLan();
+    } catch (e) {
+      if (mounted) _snack('تعذر التنفيذ: $e');
+    } finally {
+      if (mounted) setState(() => busyOp = null);
+    }
+  }
+
+  Future<void> _showReceivedPreview({required String path, required String kind, required String name}) async {
+    String? aiText;
+    bool aiBusy = false;
+    bool playing = false;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => AlertDialog(
+          title: Text(kind == 'image' ? '📸 لقطة مستلمة' : '🎙️ تسجيل صوتي جاهز'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(name, style: const TextStyle(fontSize: 12, color: Fg.soft)),
+                const SizedBox(height: 8),
+                if (kind == 'image' && File(path).existsSync())
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.file(File(path), fit: BoxFit.contain, height: 260),
+                  ),
+                if (kind == 'audio')
+                  FilledButton.icon(
+                    onPressed: () async {
+                      final p = await bridge.receivedPlayAudio(path);
+                      setS(() => playing = p);
+                    },
+                    icon: Icon(playing ? Icons.stop : Icons.play_arrow),
+                    label: Text(playing ? 'إيقاف التشغيل' : 'تشغيل التسجيل الصوتي'),
+                  ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: aiBusy
+                      ? null
+                      : () async {
+                          setS(() {
+                            aiBusy = true;
+                            aiText = '🤖 جاري التحليل بـ Gemini...';
+                          });
+                          final r = await bridge.receivedAnalyzeGemini(path);
+                          setS(() {
+                            aiBusy = false;
+                            aiText = r['ok'] == true ? '${r['text']}' : '⚠️ ${r['msg']}';
+                          });
+                        },
+                  icon: aiBusy
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.auto_awesome),
+                  label: const Text('🤖 تحليل / تفريغ بـ Gemini'),
+                ),
+                if (aiText != null) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(color: Fg.tint, borderRadius: BorderRadius.circular(10)),
+                    child: SelectableText(aiText!, style: const TextStyle(fontSize: 13, height: 1.5)),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق')),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openInbox() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => _ReceivedInboxSheet(
+        bridge: bridge,
+        onPreview: (p, k, n) {
+          Navigator.pop(ctx);
+          _showReceivedPreview(path: p, kind: k, name: n);
+        },
+      ),
+    );
   }
 
   void _snack(String t) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
@@ -224,6 +354,49 @@ class _WatchTabState extends State<WatchTab> {
                   label: Text('🧱 فتح شاشات الأجهزة جنب بعض + سحب بينهم (${cams.length > 4 ? 4 : cams.length})', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
                 ),
               ),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    ActionChip(
+                      avatar: const Icon(Icons.inbox_outlined, size: 17),
+                      label: const Text('📥 المستلمات (الصوت واللقطات)'),
+                      onPressed: _openInbox,
+                    ),
+                    ActionChip(
+                      avatar: const Icon(Icons.auto_awesome, size: 17),
+                      label: const Text('🤖 توزيع Gemini للكل'),
+                      onPressed: () async {
+                        _snack('🤖 جاري توزيع مفتاح Gemini على الأجهزة...');
+                        final r = await bridge.geminiDistributeAll();
+                        if (mounted) _snack('${r['msg'] ?? ''}');
+                        _probeLan();
+                      },
+                    ),
+                    ActionChip(
+                      avatar: probing
+                          ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.wifi_find, size: 17),
+                      label: const Text('🔄 تحديث الحالة'),
+                      onPressed: probing ? null : _probeLan,
+                    ),
+                  ],
+                ),
+              ),
+            ] else ...[
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: ActionChip(
+                    avatar: const Icon(Icons.inbox_outlined, size: 17),
+                    label: const Text('📥 المستلمات (الصوت واللقطات)'),
+                    onPressed: _openInbox,
+                  ),
+                ),
+              ),
             ],
             if (cams.length >= 2)
               Padding(
@@ -287,14 +460,24 @@ class _WatchTabState extends State<WatchTab> {
   }
 
   Widget _camCard(Map<String, dynamic> c) {
+    final s = FgStyle.current;
+    final id = '${c['id']}';
+    final name = '${c['name'] ?? 'موبايل'}';
     final opened = (c['opened'] ?? 0) as int;
+    final bat = (c['battery'] ?? -1) as int;
+    final charging = c['charging'] == true;
+    final temp = ((c['temp'] ?? -1.0) as num).toDouble();
+    final survOn = c['survOn'] == true;
+    final geminiReady = c['geminiReady'] == true;
+    final lastSeen = (c['lastSeen'] ?? 0) as int;
+    final onlineLan = lastSeen > 0 && DateTime.now().millisecondsSinceEpoch - lastSeen < 180000;
     final sub = opened > 0 ? 'آخر مرة اتفرجت: ${_ago(opened)}' : 'لسه ما اتفرجتش عليها';
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
         onTap: () async {
-          await bridge.watchOpen('${c['id']}');
+          await bridge.watchOpen(id);
           await _load();
         },
         onLongPress: () => _camMenu(c),
@@ -309,15 +492,45 @@ class _WatchTabState extends State<WatchTab> {
                     width: 50,
                     height: 50,
                     decoration: BoxDecoration(color: Fg.accentSoft, borderRadius: BorderRadius.circular(14)),
-                    child: const Icon(Icons.devices, color: Fg.accent, size: 28),
+                    child: Icon(
+                      onlineLan ? Icons.phonelink_ring : Icons.devices,
+                      color: onlineLan ? Colors.green.shade700 : Fg.accent,
+                      size: 28,
+                    ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('${c['name']}', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(name, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                            ),
+                            if (onlineLan)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(color: Colors.green.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(10)),
+                                child: Text('🟢 واي فاي', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.green.shade800)),
+                              ),
+                          ],
+                        ),
                         Text(sub, style: const TextStyle(fontSize: 12, color: Fg.soft)),
+                        if (bat >= 0)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              children: [
+                                _pill('${charging ? '⚡' : '🔋'} $bat%', bat <= 15 && !charging ? Fg.danger : s.primary),
+                                if (temp > 0) _pill('🌡️ ${temp.round()}°', s.secondary),
+                                _pill(survOn ? '📹 شغالة' : '⏸️ متوقفة', survOn ? Colors.green.shade700 : Fg.soft),
+                                if (geminiReady) _pill('🤖 AI', s.secondary),
+                              ],
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -330,7 +543,7 @@ class _WatchTabState extends State<WatchTab> {
                   Expanded(
                     child: FilledButton.icon(
                       onPressed: () async {
-                        await bridge.watchOpen('${c['id']}');
+                        await bridge.watchOpen(id);
                         await _load();
                       },
                       icon: const Icon(Icons.videocam, size: 18),
@@ -341,7 +554,7 @@ class _WatchTabState extends State<WatchTab> {
                   Expanded(
                     child: OutlinedButton.icon(
                       onPressed: () async {
-                        await bridge.remoteOpen('${c['id']}');
+                        await bridge.remoteOpen(id);
                         await _load();
                       },
                       icon: const Icon(Icons.phonelink, size: 18),
@@ -350,10 +563,59 @@ class _WatchTabState extends State<WatchTab> {
                   ),
                 ],
               ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  ActionChip(
+                    avatar: const Icon(Icons.headphones, size: 16),
+                    label: const Text('🎧 مايك مباشر'),
+                    onPressed: () async {
+                      await bridge.remoteOpen(id, audioOnly: true);
+                      await _load();
+                    },
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.mic, size: 16),
+                    label: const Text('🎙️ 20ث'),
+                    onPressed: () => _runOneTap(id, name, 'rmt:rec_audio:20', timeoutMs: 28000, label: 'تسجيل صوت 20 ثانية'),
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.mic_none, size: 16),
+                    label: const Text('🎙️ 1د'),
+                    onPressed: () => _runOneTap(id, name, 'rmt:rec_audio:60', timeoutMs: 70000, label: 'تسجيل صوت دقيقة'),
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.camera_alt_outlined, size: 16),
+                    label: const Text('📸 لقطة'),
+                    onPressed: () => _runOneTap(id, name, 'rmt:snap_cam', timeoutMs: 14000, label: 'التقاط صورة صامتة'),
+                  ),
+                  ActionChip(
+                    avatar: Icon(survOn ? Icons.stop_circle_outlined : Icons.play_circle_outline, size: 16),
+                    label: Text(survOn ? '⏹️ أوقف' : '▶️ شغّل المراقبة'),
+                    onPressed: () => _runOneTap(
+                      id,
+                      name,
+                      survOn ? 'rmt:surv:stop' : 'rmt:surv:start',
+                      timeoutMs: 10000,
+                      label: survOn ? 'إيقاف المراقبة' : 'تشغيل المراقبة',
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  Widget _pill(String txt, Color col) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(color: col.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(8)),
+      child: Text(txt, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: col)),
     );
   }
 
@@ -706,6 +968,108 @@ class _PairScreenState extends State<PairScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ReceivedInboxSheet extends StatefulWidget {
+  final HubBridge bridge;
+  final void Function(String path, String kind, String name) onPreview;
+  const _ReceivedInboxSheet({required this.bridge, required this.onPreview});
+
+  @override
+  State<_ReceivedInboxSheet> createState() => _ReceivedInboxSheetState();
+}
+
+class _ReceivedInboxSheetState extends State<_ReceivedInboxSheet> {
+  List<Map<String, dynamic>> items = [];
+  bool loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final l = await widget.bridge.receivedList();
+    if (mounted) {
+      setState(() {
+        items = l;
+        loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.65,
+        minChildSize: 0.4,
+        maxChildSize: 0.92,
+        builder: (ctx, sc) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text('📥 المستلمات (الصوت واللقطات)', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                  ),
+                  IconButton(onPressed: _load, icon: const Icon(Icons.refresh)),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (loading)
+                const Expanded(child: Center(child: CircularProgressIndicator()))
+              else if (items.isEmpty)
+                const Expanded(
+                  child: Center(
+                    child: Text('لسه مفيش لقطات أو تسجيلات مستلمة هنا.\nاستخدم أزرار 🎙️ 20ث / 🎙️ 1د / 📸 لقطة على أي جهاز.', textAlign: TextAlign.center, style: TextStyle(color: Fg.soft)),
+                  ),
+                )
+              else
+                Expanded(
+                  child: ListView.separated(
+                    controller: sc,
+                    itemCount: items.length,
+                    separatorBuilder: (_, _) => const Divider(height: 1),
+                    itemBuilder: (_, idx) {
+                      final m = items[idx];
+                      final path = '${m['path'] ?? ''}';
+                      final name = '${m['name'] ?? ''}';
+                      final kind = '${m['kind'] ?? 'file'}';
+                      final sizeKb = (((m['size'] ?? 0) as int) / 1024).round();
+                      return ListTile(
+                        leading: Icon(
+                          kind == 'audio'
+                              ? Icons.audiotrack
+                              : kind == 'image'
+                                  ? Icons.image
+                                  : Icons.insert_drive_file,
+                          color: Fg.accent,
+                        ),
+                        title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                        subtitle: Text('$sizeKb KB', style: const TextStyle(fontSize: 11, color: Fg.soft)),
+                        onTap: () => widget.onPreview(path, kind, name),
+                        trailing: IconButton(
+                          icon: const Icon(Icons.delete_outline, color: Fg.danger),
+                          onPressed: () async {
+                            await widget.bridge.receivedDelete(path);
+                            _load();
+                          },
+                        ),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -85,7 +85,7 @@ object PairingManager {
     fun hostStatus(ctx: Context): Map<String, Any?> {
         val left = (hostUntil - System.currentTimeMillis()).coerceAtLeast(0)
         val code = if (left > 0) hostCode else ""
-        val name = CctvPrefs.camLabel(ctx).ifBlank { "FlipGuard" }
+        val name = displayCamName(ctx)
         val watching = LiveStreamer.watchingNow
         return mapOf(
             "code" to code,
@@ -168,7 +168,7 @@ object PairingManager {
                             .put("ts", System.currentTimeMillis())
                             .put("n", nonce)
                             .put("url", CctvPrefs.viewerUrl(app, key))
-                            .put("name", CctvPrefs.camLabel(app).ifBlank { "FlipGuard" })
+                            .put("name", displayCamName(app))
                         val fresh = !issued.containsKey("done:$nonce")
                         if (post("${d.topic}r", LiveCrypto.seal(d.key, reply), cache = false) && fresh) {
                             issued["done:$nonce"] = key
@@ -296,6 +296,13 @@ object PairingManager {
         }
     }
 
+    /** Readable name advertised for this camera device (never anonymous "FlipGuard" unless set explicitly). */
+    fun displayCamName(ctx: Context): String {
+        val label = CctvPrefs.camLabel(ctx).trim()
+        if (label.isNotEmpty() && !label.equals("FlipGuard", ignoreCase = true)) return label.take(40)
+        return deviceName(ctx)
+    }
+
     /** The phone's own name from its settings ("Galaxy Z Fold6 بتاع أحمد"), else a model name. */
     fun deviceName(ctx: Context): String {
         try {
@@ -305,9 +312,15 @@ object PairingManager {
         }
         val m = Build.MODEL ?: ""
         return when {
+            m.startsWith("SM-F956") -> "Galaxy Z Fold6"
             m.startsWith("SM-F9") -> "Galaxy Z Fold"
+            m.startsWith("SM-F731") -> "Galaxy Z Flip5"
             m.startsWith("SM-F7") -> "Galaxy Z Flip"
+            m.startsWith("SM-G975") -> "Galaxy S10+"
+            m.startsWith("SM-G973") -> "Galaxy S10"
+            m.startsWith("SM-G935") -> "Galaxy S7 edge"
             m.startsWith("SM-S9") -> "Galaxy S"
+            m.startsWith("SM-X") || m.startsWith("SM-T") -> "Galaxy Tab ($m)"
             m.isBlank() -> "موبايل"
             else -> m
         }
@@ -364,7 +377,14 @@ object PairingManager {
                 "name" to o.optString("name"),
                 "url" to o.optString("url"),
                 "added" to o.optLong("added"),
-                "opened" to o.optLong("opened")
+                "opened" to o.optLong("opened"),
+                "lanIp" to o.optString("lanIp", ""),
+                "battery" to o.optInt("battery", -1),
+                "temp" to o.optDouble("temp", -1.0),
+                "charging" to o.optBoolean("charging", false),
+                "survOn" to o.optBoolean("survOn", false),
+                "geminiReady" to o.optBoolean("geminiReady", false),
+                "lastSeen" to o.optLong("lastSeen", 0L)
             )
         }
     }
@@ -422,12 +442,43 @@ object PairingManager {
 
     fun saveLanIp(ctx: Context, id: String, ip: String) {
         if (ip.isBlank()) return
+        updateDeviceMeta(ctx, id, lanIp = ip)
+    }
+
+    @Synchronized
+    fun updateDeviceMeta(
+        ctx: Context,
+        id: String,
+        name: String? = null,
+        lanIp: String? = null,
+        battery: Int? = null,
+        temp: Double? = null,
+        charging: Boolean? = null,
+        survOn: Boolean? = null,
+        geminiReady: Boolean? = null
+    ) {
         val arr = load(ctx)
         var changed = false
         for (i in 0 until arr.length()) {
             arr.getJSONObject(i).let {
-                if (it.optString("id") == id && it.optString("lanIp") != ip) {
-                    it.put("lanIp", ip)
+                if (it.optString("id") == id) {
+                    if (!lanIp.isNullOrBlank() && it.optString("lanIp") != lanIp) {
+                        it.put("lanIp", lanIp)
+                        changed = true
+                    }
+                    // Upgrade generic "FlipGuard" name automatically when real model/device name arrives
+                    if (!name.isNullOrBlank() && (it.optString("name").isBlank() || it.optString("name") == "FlipGuard")) {
+                        it.put("name", name.take(40))
+                        val url = it.optString("url")
+                        if (url.contains("&n=")) it.put("url", url.substringBefore("&n=") + "&n=" + Uri.encode(name.take(40)))
+                        changed = true
+                    }
+                    if (battery != null && battery >= 0) { it.put("battery", battery); changed = true }
+                    if (temp != null && temp > 0) { it.put("temp", temp); changed = true }
+                    if (charging != null) { it.put("charging", charging); changed = true }
+                    if (survOn != null) { it.put("survOn", survOn); changed = true }
+                    if (geminiReady != null) { it.put("geminiReady", geminiReady); changed = true }
+                    it.put("lastSeen", System.currentTimeMillis())
                     changed = true
                 }
             }

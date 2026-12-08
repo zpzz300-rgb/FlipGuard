@@ -434,7 +434,33 @@ class HubBridge {
 
   Future<bool> watchOpen(String id) async => await _methods.invokeMethod<bool>('watchOpen', {'id': id}) ?? false;
 
-  Future<bool> remoteOpen(String id) async => await _methods.invokeMethod<bool>('remoteOpen', {'id': id}) ?? false;
+  Future<bool> remoteOpen(String id, {bool audioOnly = false}) async =>
+      await _methods.invokeMethod<bool>('remoteOpen', {'id': id, 'audioOnly': audioOnly}) ?? false;
+
+  Future<List<Map<String, dynamic>>> watchProbeLan() async {
+    final res = await _methods.invokeMethod<List>('watchProbeLan') ?? [];
+    return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  Future<Map<String, dynamic>> remoteOneTap(String id, String cmd, {int timeoutMs = 12000}) async =>
+      _map(await _methods.invokeMethod('remoteOneTap', {'id': id, 'cmd': cmd, 'timeoutMs': timeoutMs}));
+
+  Future<Map<String, dynamic>> geminiDistributeAll() async =>
+      _map(await _methods.invokeMethod('geminiDistributeAll'));
+
+  Future<List<Map<String, dynamic>>> receivedList() async {
+    final res = await _methods.invokeMethod<List>('receivedList') ?? [];
+    return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  Future<bool> receivedDelete(String path) async =>
+      await _methods.invokeMethod<bool>('receivedDelete', {'path': path}) ?? false;
+
+  Future<bool> receivedPlayAudio(String path) async =>
+      await _methods.invokeMethod<bool>('receivedPlayAudio', {'path': path}) ?? false;
+
+  Future<Map<String, dynamic>> receivedAnalyzeGemini(String path, {String? prompt}) async =>
+      _map(await _methods.invokeMethod('receivedAnalyzeGemini', {'path': path, 'prompt': prompt}));
 
   Future<bool> remoteOpenAll([List<String>? ids]) async =>
       await _methods.invokeMethod<bool>('remoteOpenAll', {'ids': ids}) ?? false;

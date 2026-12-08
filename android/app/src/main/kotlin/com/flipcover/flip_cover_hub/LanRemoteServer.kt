@@ -1,20 +1,35 @@
 package com.flipcover.flip_cover_hub
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.BatteryManager
+import android.os.Build
 import android.util.Base64
 import android.util.Log
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.net.DatagramPacket
 import java.net.DatagramSocket
-import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -23,8 +38,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Direct encrypted Wi-Fi/LAN server for instant phone-to-phone screen mirroring, touch control,
- * and file transfer without depending on internet speed, ntfy.sh, or STUN servers when both
- * devices share the same Wi-Fi/hotspot.
+ * audio-only live listen, timed mic clips (20s/60s), silent camera/screen snapshots, Gemini key sync,
+ * and file transfer without depending on internet speed or relay servers.
  */
 object LanRemoteServer {
     const val TCP_PORT = 18765
@@ -69,6 +84,21 @@ object LanRemoteServer {
         return null
     }
 
+    private fun buildTelemetryJson(): JSONObject {
+        val bm = app.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val b = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val temp = (b?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 300) ?: 300) / 10.0
+        val plugged = (b?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        return JSONObject()
+            .put("name", PairingManager.displayCamName(app))
+            .put("battery", bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
+            .put("temp", temp)
+            .put("charging", plugged)
+            .put("survOn", SurveillanceForegroundService.isServiceRunning)
+            .put("screenReady", FlipRemoteAccessibility.instance != null)
+            .put("geminiReady", GeminiClient.key(app).isNotEmpty())
+    }
+
     private fun runUdpResponder() {
         while (started) {
             try {
@@ -81,14 +111,14 @@ object LanRemoteServer {
                     sock.receive(pkt)
                     val msg = String(pkt.data, pkt.offset, pkt.length, Charsets.UTF_8).trim()
                     val (matchedKey, j) = openAnyKey(msg) ?: continue
-                    if (j.optString("t") != "ping") continue
+                    val typ = j.optString("t")
+                    if (typ != "ping" && typ != "discover") continue
                     val myTopic = CctvPrefs.liveSecrets(app).first
-                    if (j.optString("topic") != myTopic) continue
-                    val pong = JSONObject()
+                    if (typ == "ping" && j.optString("topic") != myTopic) continue
+                    val pong = buildTelemetryJson()
                         .put("t", "pong")
                         .put("topic", myTopic)
                         .put("port", TCP_PORT)
-                        .put("name", CctvPrefs.camLabel(app).ifBlank { PairingManager.deviceName(app) })
                     val replyBytes = LiveCrypto.seal(matchedKey, pong).toByteArray(Charsets.US_ASCII)
                     sock.send(DatagramPacket(replyBytes, replyBytes.size, pkt.address, pkt.port))
                 }
@@ -118,6 +148,7 @@ object LanRemoteServer {
         }
     }
 
+    @SuppressLint("MissingPermission")
     private fun handleClient(sock: Socket) {
         var screenTask: ScheduledFuture<*>? = null
         var statusTask: ScheduledFuture<*>? = null
@@ -125,10 +156,14 @@ object LanRemoteServer {
         val alive = AtomicBoolean(true)
         val screenOn = AtomicBoolean(false)
         val screenHigh = AtomicBoolean(false)
+        val micOn = AtomicBoolean(false)
+        val recBusy = AtomicBoolean(false)
+        var micThread: Thread? = null
+        var talkTrack: AudioTrack? = null
         var frameSeq = 0
+        var audioSeq = 0
 
         var rfId = ""
-        var rfName = ""
         var rfParts: Array<ByteArray?>? = null
         var rfGot = 0
 
@@ -157,6 +192,23 @@ object LanRemoteServer {
                 }
             }
 
+            fun sendMediaBytes(kindTag: String, fileName: String, bytes: ByteArray) {
+                val mid = UUID.randomUUID().toString().replace("-", "").take(10)
+                val b64 = Base64.encodeToString(fileName.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+                val chunk = 48_000
+                val n = ((bytes.size + chunk - 1) / chunk).coerceAtLeast(1)
+                for (i in 0 until n) {
+                    if (!alive.get()) return
+                    val start = i * chunk
+                    val end = minOf(bytes.size, start + chunk)
+                    val head = "md:$mid:$i:$n:$kindTag:$b64\n".toByteArray(Charsets.US_ASCII)
+                    val pkt = ByteArray(head.size + (end - start))
+                    System.arraycopy(head, 0, pkt, 0, head.size)
+                    System.arraycopy(bytes, start, pkt, head.size, end - start)
+                    sendFrame(true, pkt)
+                }
+            }
+
             // First frame must be encrypted auth hello
             val kind = dis.readByte().toInt()
             val len = dis.readInt()
@@ -170,21 +222,11 @@ object LanRemoteServer {
             Log.i("FlipGuard", "lan: connected $who (${sock.inetAddress.hostAddress})")
 
             sock.soTimeout = 45_000
-            sendJson(JSONObject().put("type", "auth_ok"))
+            sendJson(JSONObject().put("type", "auth_ok").put("name", PairingManager.displayCamName(app)))
 
             fun pushStatus() {
                 try {
-                    val bm = app.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-                    val b = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-                    val temp = (b?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 300) ?: 300) / 10.0
-                    sendJson(
-                        JSONObject()
-                            .put("type", "status")
-                            .put("battery", bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
-                            .put("temp", temp)
-                            .put("screenReady", FlipRemoteAccessibility.instance != null)
-                            .put("lan", true)
-                    )
+                    sendJson(buildTelemetryJson().put("type", "status").put("lan", true))
                 } catch (_: Exception) {
                 }
             }
@@ -197,6 +239,147 @@ object LanRemoteServer {
                 screenOn.set(false)
                 screenTask?.cancel(false)
                 screenTask = null
+            }
+
+            fun stopMic() {
+                micOn.set(false)
+                try { micThread?.interrupt() } catch (_: Exception) {}
+                micThread = null
+            }
+
+            fun startMic() {
+                if (micOn.get()) return
+                if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    sendJson(JSONObject().put("type", "note").put("msg", "⚠️ فعّل إذن المايك على الموبايل التاني"))
+                    return
+                }
+                micOn.set(true)
+                micThread = Thread({
+                    val sr = 16000
+                    val minBuf = AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(3200)
+                    var rec: AudioRecord? = null
+                    var ns: NoiseSuppressor? = null
+                    var aec: AcousticEchoCanceler? = null
+                    try {
+                        rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2)
+                        if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                            rec.release()
+                            rec = AudioRecord(MediaRecorder.AudioSource.MIC, sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2)
+                        }
+                        if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                            sendJson(JSONObject().put("type", "note").put("msg", "⚠️ المايك مشغول بتطبيق تاني"))
+                            return@Thread
+                        }
+                        try {
+                            if (NoiseSuppressor.isAvailable()) ns = NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
+                            if (AcousticEchoCanceler.isAvailable()) aec = AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
+                        } catch (_: Throwable) {}
+                        rec.startRecording()
+                        sendJson(JSONObject().put("type", "note").put("msg", "🎧 بدأ الاستماع المباشر بالمايك (بدون كاميرا)"))
+                        val pcm = ByteArray(1920) // ~60ms at 16kHz 16-bit mono
+                        while (alive.get() && micOn.get()) {
+                            val r = rec.read(pcm, 0, pcm.size)
+                            if (r > 0) {
+                                val head = "au:${++audioSeq}\n".toByteArray(Charsets.US_ASCII)
+                                val pkt = ByteArray(head.size + r)
+                                System.arraycopy(head, 0, pkt, 0, head.size)
+                                System.arraycopy(pcm, 0, pkt, head.size, r)
+                                sendFrame(true, pkt)
+                            } else if (r < 0) {
+                                break
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    } finally {
+                        micOn.set(false)
+                        try { aec?.release() } catch (_: Exception) {}
+                        try { ns?.release() } catch (_: Exception) {}
+                        try { rec?.stop() } catch (_: Exception) {}
+                        try { rec?.release() } catch (_: Exception) {}
+                    }
+                }, "fg-lan-mic").apply { isDaemon = true; start() }
+            }
+
+            fun recordTimedAudio(sec: Int) {
+                val durSec = sec.coerceIn(5, 120)
+                if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    sendJson(JSONObject().put("type", "note").put("msg", "⚠️ فعّل إذن المايك على الموبايل التاني"))
+                    return
+                }
+                if (!recBusy.compareAndSet(false, true)) {
+                    sendJson(JSONObject().put("type", "note").put("msg", "🎙️ فيه تسجيل شغال حالياً، استنى يخلص..."))
+                    return
+                }
+                sendJson(JSONObject().put("type", "note").put("msg", "🎙️ بدأ تسجيل صوت $durSec ثانية وسيُرسل تلقائياً..."))
+                pool.execute {
+                    val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                    val fname = "MIC_${durSec}s_$ts.m4a"
+                    val outDir = File(app.cacheDir, "lan_clips").apply { mkdirs() }
+                    val outFile = File(outDir, fname)
+                    var mr: MediaRecorder? = null
+                    try {
+                        @Suppress("DEPRECATION")
+                        mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(app) else MediaRecorder()
+                        mr.setAudioSource(MediaRecorder.AudioSource.MIC)
+                        mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                        mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                        mr.setAudioEncodingBitRate(64_000)
+                        mr.setAudioSamplingRate(44_100)
+                        mr.setOutputFile(outFile.absolutePath)
+                        mr.prepare()
+                        mr.start()
+                        val endAt = System.currentTimeMillis() + durSec * 1000L
+                        while (alive.get() && System.currentTimeMillis() < endAt) {
+                            Thread.sleep(250)
+                        }
+                        try { mr.stop() } catch (_: Exception) {}
+                        mr.release()
+                        mr = null
+                        if (alive.get() && outFile.exists() && outFile.length() > 100) {
+                            val bytes = outFile.readBytes()
+                            sendMediaBytes("audio", fname, bytes)
+                            DailyStats.event(app, "🎙️", "تسجيل صوت $durSec ثانية أُرسل لـ $who")
+                        } else {
+                            sendJson(JSONObject().put("type", "note").put("msg", "⚠️ فشل تسجيل المقطع الصوتي"))
+                        }
+                    } catch (e: Throwable) {
+                        sendJson(JSONObject().put("type", "note").put("msg", "⚠️ تعذر التسجيل الصوتي: ${e.message?.take(60)}"))
+                    } finally {
+                        try { mr?.release() } catch (_: Exception) {}
+                        try { outFile.delete() } catch (_: Exception) {}
+                        recBusy.set(false)
+                    }
+                }
+            }
+
+            fun ensureTalkTrack(): AudioTrack? {
+                talkTrack?.let { if (it.state == AudioTrack.STATE_INITIALIZED) return it }
+                return try {
+                    val sr = 16000
+                    val min = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(3200)
+                    AudioTrack.Builder()
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(sr)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                .build()
+                        )
+                        .setTransferMode(AudioTrack.MODE_STREAM)
+                        .setBufferSizeInBytes(min * 2)
+                        .build().apply {
+                            play()
+                            talkTrack = this
+                        }
+                } catch (_: Throwable) {
+                    null
+                }
             }
 
             fun startScreen(high: Boolean) {
@@ -242,11 +425,65 @@ object LanRemoteServer {
                         cmd == "screen:1" -> startScreen(false)
                         cmd == "screen:hq" -> startScreen(true)
                         cmd == "screen:0" -> stopScreen()
+                        cmd == "mic:1" -> startMic()
+                        cmd == "mic:0" -> stopMic()
                         cmd == "bye" -> {
                             alive.set(false)
                             break
                         }
                         cmd == "ping" -> sendJson(JSONObject().put("type", "pong"))
+                        cmd.startsWith("rmt:rec_audio:") -> {
+                            val sec = cmd.removePrefix("rmt:rec_audio:").toIntOrNull() ?: 20
+                            recordTimedAudio(sec)
+                        }
+                        cmd == "rmt:snap_cam" -> {
+                            sendJson(JSONObject().put("type", "note").put("msg", "📸 جاري التقاط صورة صامتة بالكاميرا..."))
+                            pool.execute {
+                                val jpg = SilentCamSnap.capture(app)
+                                if (jpg != null) {
+                                    val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                                    try { sendMediaBytes("image", "CAM_$ts.jpg", jpg) } catch (_: Exception) {}
+                                } else {
+                                    sendJson(JSONObject().put("type", "note").put("msg", "⚠️ الكاميرا مشغولة أو تحتاج إذن كاميرا"))
+                                }
+                            }
+                        }
+                        cmd == "rmt:snap_scr" -> {
+                            pool.execute {
+                                val f = FlipRemoteAccessibility.instance?.captureScreenJpeg(1280, 84)
+                                if (f != null) {
+                                    val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                                    try { sendMediaBytes("image", "SCR_$ts.jpg", f.jpeg) } catch (_: Exception) {}
+                                } else {
+                                    sendJson(JSONObject().put("type", "note").put("msg", "⚠️ فعّل إمكانية الوصول لالتقاط الشاشة"))
+                                }
+                            }
+                        }
+                        cmd == "rmt:surv:start" -> {
+                            CctvPrefs.saveConfig(app, mapOf("liveEnabled" to true))
+                            SurveillanceForegroundService.start(app)
+                            sendJson(JSONObject().put("type", "note").put("msg", "📹 تم تشغيل المراقبة والكاميرا على الجهاز"))
+                            pushStatus()
+                        }
+                        cmd == "rmt:surv:stop" -> {
+                            SurveillanceForegroundService.stop(app)
+                            sendJson(JSONObject().put("type", "note").put("msg", "⏹️ تم إيقاف المراقبة على الجهاز"))
+                            pushStatus()
+                        }
+                        cmd.startsWith("rmt:synckey:") -> {
+                            val newKey = decodeB64(cmd.removePrefix("rmt:synckey:")).trim()
+                            GeminiClient.setKey(app, newKey)
+                            CameraEngine.configure(mapOf("geminiApiKey" to newKey))
+                            val myName = PairingManager.displayCamName(app)
+                            sendJson(
+                                JSONObject().put("type", "note").put(
+                                    "msg",
+                                    if (newKey.isEmpty()) "🗑️ تم مسح مفتاح Gemini من $myName"
+                                    else "🤖 تم حفظ مفتاح Gemini على $myName بنجاح"
+                                )
+                            )
+                            pushStatus()
+                        }
                         cmd.startsWith("rmt:") -> {
                             val a11y = FlipRemoteAccessibility.instance
                             if (cmd == "rmt:nav:wake") {
@@ -290,7 +527,14 @@ object LanRemoteServer {
                 } else {
                     val nl = payload.indexOfFirst { it == '\n'.code.toByte() }
                     if (nl !in 1..256) continue
-                    val head = String(payload, 0, nl, Charsets.US_ASCII).split(':')
+                    val headStr = String(payload, 0, nl, Charsets.US_ASCII)
+                    if (headStr == "tk") {
+                        // Incoming 2-way voice talk PCM from viewer -> play cleanly on remote phone speaker
+                        val pcm = payload.copyOfRange(nl + 1, payload.size)
+                        ensureTalkTrack()?.write(pcm, 0, pcm.size)
+                        continue
+                    }
+                    val head = headStr.split(':')
                     if (head.size != 5 || head[0] != "rf") continue
                     val id = head[1].take(16)
                     val i = head[2].toIntOrNull() ?: continue
@@ -299,7 +543,6 @@ object LanRemoteServer {
                     if (n !in 1..2048 || i !in 0 until n) continue
                     if (rfId != id || rfParts?.size != n) {
                         rfId = id
-                        rfName = safeName
                         rfParts = arrayOfNulls(n)
                         rfGot = 0
                     }
@@ -324,6 +567,9 @@ object LanRemoteServer {
         } catch (_: Exception) {
         } finally {
             alive.set(false)
+            micOn.set(false)
+            try { micThread?.interrupt() } catch (_: Exception) {}
+            try { talkTrack?.stop(); talkTrack?.release() } catch (_: Exception) {}
             screenTask?.cancel(false)
             statusTask?.cancel(false)
             try { sock.close() } catch (_: Exception) {}

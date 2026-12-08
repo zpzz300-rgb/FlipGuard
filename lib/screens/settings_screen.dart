@@ -1256,11 +1256,28 @@ class _GeminiKeyCardState extends State<_GeminiKeyCard> {
                 if (has) TextButton(onPressed: busy ? null : () => _save(''), child: const Text('شيله')),
               ],
             ),
-            if (has)
+            if (has) ...[
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Text('استخدمت الشهر ده: ${info['used'] ?? 0} من ${info['cap'] ?? 300}', style: small),
-              )
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.share_arrival_time_outlined, size: 17),
+                label: const Text('توزيع المفتاح على كل الأجهزة المربوطة'),
+                onPressed: busy
+                    ? null
+                    : () async {
+                        setState(() => busy = true);
+                        final d = await bridge.geminiDistributeAll();
+                        if (!mounted) return;
+                        setState(() {
+                          busy = false;
+                          msg = '${d['msg'] ?? ''}';
+                        });
+                      },
+              ),
+            ]
             else ...[
               const SizedBox(height: 6),
               Text('١. افتح Google AI Studio واعمل "Create API key".', style: small),

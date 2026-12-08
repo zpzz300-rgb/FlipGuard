@@ -617,8 +617,39 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "watchOpen" -> result.success(ViewerActivity.open(this, call.argument<String>("id") ?: ""))
-                    "remoteOpen" -> result.success(RemoteViewerActivity.open(this, call.argument<String>("id") ?: ""))
+                    "remoteOpen" -> result.success(RemoteViewerActivity.open(this, call.argument<String>("id") ?: "", call.argument<Boolean>("audioOnly") ?: false))
                     "remoteOpenAll" -> result.success(MultiRemoteActivity.open(this, call.argument<List<String>>("ids")))
+                    "watchProbeLan" -> bgExecutor.execute {
+                        val list = RemoteLanHub.probeAllPeers(this)
+                        runOnUiThread { result.success(list) }
+                    }
+                    "remoteOneTap" -> {
+                        val id = call.argument<String>("id") ?: ""
+                        val cmd = call.argument<String>("cmd") ?: ""
+                        val timeoutMs = (call.argument<Number>("timeoutMs")?.toLong() ?: 12_000L).coerceIn(3000L, 140_000L)
+                        bgExecutor.execute {
+                            val r = RemoteLanHub.runOneTap(this, id, cmd, timeoutMs)
+                            runOnUiThread { result.success(r) }
+                        }
+                    }
+                    "geminiDistributeAll" -> bgExecutor.execute {
+                        val r = RemoteLanHub.distributeGeminiKey(this)
+                        runOnUiThread { result.success(r) }
+                    }
+                    "receivedList" -> bgExecutor.execute {
+                        val list = RemoteLanHub.listReceivedMedia(this)
+                        runOnUiThread { result.success(list) }
+                    }
+                    "receivedDelete" -> result.success(RemoteLanHub.deleteReceivedMedia(this, call.argument<String>("path") ?: ""))
+                    "receivedPlayAudio" -> result.success(RemoteLanHub.togglePlayAudio(call.argument<String>("path") ?: ""))
+                    "receivedAnalyzeGemini" -> {
+                        val path = call.argument<String>("path") ?: ""
+                        val prompt = call.argument<String>("prompt")
+                        bgExecutor.execute {
+                            val r = RemoteLanHub.analyzeWithGemini(this, path, prompt)
+                            runOnUiThread { result.success(r) }
+                        }
+                    }
                     "isRemoteAccessibilityOn" -> result.success(FlipRemoteAccessibility.isEnabled(this))
                     "openRemoteAccessibilitySettings" -> {
                         FlipRemoteAccessibility.openSettings(this)
@@ -686,6 +717,7 @@ class MainActivity : FlutterActivity() {
                             if (res.first) {
                                 GeminiClient.setKey(this, key)
                                 CameraEngine.configure(mapOf("geminiApiKey" to key))
+                                bgExecutor.execute { RemoteLanHub.distributeGeminiKey(this) }
                             }
                             runOnUiThread { result.success(mapOf("ok" to res.first, "msg" to res.second)) }
                         }

@@ -58,7 +58,24 @@ object GeminiClient {
         val k = key(ctx)
         if (k.isEmpty() || !take(ctx)) return null
         val small = shrink(jpeg) ?: return null
-        return call(k, small).first
+        return call(k, small, null, null, PROMPT).first
+    }
+
+    /** Multimodal Gemini analysis for snapshot image and/or recorded audio clip (.m4a/.mp3/.wav). */
+    fun askMedia(
+        ctx: Context,
+        jpeg: ByteArray?,
+        audio: ByteArray? = null,
+        audioMime: String? = null,
+        prompt: String = "اوصف اللي في اللقطة دي بوضوح بالعامية المصرية."
+    ): Pair<String?, String?> {
+        val k = key(ctx)
+        if (k.isEmpty()) return null to "مفيش مفتاح Gemini محفوظ على الموبايل ده"
+        if (!take(ctx)) return null to "وصلت للحد الشهري لاستخدام Gemini"
+        val small = jpeg?.let { shrink(it) }
+        val safeAudio = audio?.takeIf { it.size <= 8 * 1024 * 1024 }
+        if (audio != null && safeAudio == null) return null to "الملف الصوتي أكبر من 8 ميجا"
+        return call(k, small, safeAudio, audioMime, prompt.ifBlank { PROMPT })
     }
 
     /**
@@ -68,7 +85,7 @@ object GeminiClient {
      */
     fun test(key: String): Pair<Boolean, String> {
         val k = key.trim()
-        val (text, err) = call(k, null, "قول كلمة واحدة: تمام")
+        val (text, err) = call(k, null, null, null, "قول كلمة واحدة: تمام")
         if (text != null) return true to "✓ المفتاح شغال"
         if (err != null && err.startsWith(BUSY)) {
             return when (keyListsModels(k)) {
@@ -118,11 +135,17 @@ object GeminiClient {
         null
     }
 
-    private fun call(key: String, jpeg: ByteArray?, prompt: String = PROMPT): Pair<String?, String?> {
+    private fun call(
+        key: String,
+        jpeg: ByteArray?,
+        audio: ByteArray? = null,
+        audioMime: String? = null,
+        prompt: String = PROMPT
+    ): Pair<String?, String?> {
         var last: Pair<String?, String?> = null to "مفيش رد"
         for (model in MODELS) {
             for (attempt in 0..1) {
-                val r = callOnce(model, key, jpeg, prompt)
+                val r = callOnce(model, key, jpeg, audio, audioMime, prompt)
                 if (r.first != null) return r
                 last = r
                 val err = r.second ?: ""
@@ -137,7 +160,14 @@ object GeminiClient {
         return last
     }
 
-    private fun callOnce(model: String, key: String, jpeg: ByteArray?, prompt: String): Pair<String?, String?> {
+    private fun callOnce(
+        model: String,
+        key: String,
+        jpeg: ByteArray?,
+        audio: ByteArray?,
+        audioMime: String?,
+        prompt: String
+    ): Pair<String?, String?> {
         return try {
             val parts = JSONArray().put(JSONObject().put("text", prompt))
             if (jpeg != null) {
@@ -148,14 +178,22 @@ object GeminiClient {
                     )
                 )
             }
+            if (audio != null && !audioMime.isNullOrBlank()) {
+                parts.put(
+                    JSONObject().put(
+                        "inline_data",
+                        JSONObject().put("mime_type", audioMime).put("data", Base64.encodeToString(audio, Base64.NO_WRAP))
+                    )
+                )
+            }
             val body = JSONObject()
                 .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
-                .put("generationConfig", JSONObject().put("maxOutputTokens", 200).put("temperature", 0.3))
+                .put("generationConfig", JSONObject().put("maxOutputTokens", if (audio != null) 450 else 280).put("temperature", 0.3))
             val c = URL(URL_FMT.format(model)).openConnection() as HttpURLConnection
             c.requestMethod = "POST"
             c.doOutput = true
-            c.connectTimeout = 10_000
-            c.readTimeout = 15_000
+            c.connectTimeout = 12_000
+            c.readTimeout = if (audio != null) 28_000 else 18_000
             c.setRequestProperty("Content-Type", "application/json")
             c.setRequestProperty("x-goog-api-key", key)
             c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }

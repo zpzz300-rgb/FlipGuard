@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -18,22 +19,24 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
+import java.util.concurrent.Executors
 import kotlin.math.hypot
 
 /**
- * Full Phone-to-Phone Remote Screen & Control Viewer (v2.8.1).
- * Uses RemoteSessionClient (Direct encrypted LAN <150ms on same Wi-Fi + DataChannel-only WebRTC fallback).
+ * Full Phone-to-Phone Remote Screen, Audio-Only Monitor, Timed Clips, Silent Snapshots & Gemini AI Viewer (v2.9.0).
  */
 class RemoteViewerActivity : Activity() {
 
     companion object {
         private const val REQ_PICK_FILE = 8812
 
-        fun open(ctx: Context, id: String): Boolean {
+        fun open(ctx: Context, id: String, audioOnly: Boolean = false): Boolean {
             val cam = PairingManager.get(ctx, id) ?: return false
             PairingManager.markOpened(ctx, id)
             val url = cam.optString("url")
@@ -44,7 +47,7 @@ class RemoteViewerActivity : Activity() {
             }.toMap()
             val topic = params["t"] ?: return false
             val key = params["k"] ?: return false
-            val name = cam.optString("name").ifBlank { params["n"] ?: "FlipGuard" }
+            val name = cam.optString("name").ifBlank { params["n"] ?: "موبايل" }
             val lanIp = cam.optString("lanIp", "")
             val intent = Intent(ctx, RemoteViewerActivity::class.java)
                 .putExtra("id", id)
@@ -52,6 +55,7 @@ class RemoteViewerActivity : Activity() {
                 .putExtra("key", key)
                 .putExtra("name", name)
                 .putExtra("lanIp", lanIp)
+                .putExtra("audioOnly", audioOnly)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ctx.startActivity(intent)
             return true
@@ -60,14 +64,25 @@ class RemoteViewerActivity : Activity() {
 
     private var devId = ""
     private var devName = "موبايل"
+    private lateinit var titleTv: TextView
     private lateinit var statusTv: TextView
     private lateinit var infoTv: TextView
     private lateinit var screenIv: ImageView
+    private lateinit var audioCard: LinearLayout
     private lateinit var qualityBtn: Button
+    private lateinit var modeBtn: Button
+    private lateinit var boostBtn: Button
+    private lateinit var talkBtn: Button
+    private lateinit var listenBtn: Button
     private var client: RemoteSessionClient? = null
+    private val aiExec = Executors.newSingleThreadExecutor { r -> Thread(r, "rmt-ai").apply { isDaemon = true } }
 
     @Volatile private var alive = true
     @Volatile private var highQual = false
+    @Volatile private var audioOnlyMode = false
+    @Volatile private var micListenOn = false
+    @Volatile private var boostOn = false
+    @Volatile private var talkOn = false
     @Volatile private var lastW = 0
     @Volatile private var lastH = 0
     private var downX = 0f
@@ -81,6 +96,8 @@ class RemoteViewerActivity : Activity() {
         val key = intent.getStringExtra("key") ?: ""
         devName = intent.getStringExtra("name") ?: "موبايل"
         val lanIp = intent.getStringExtra("lanIp")
+        audioOnlyMode = intent.getBooleanExtra("audioOnly", false)
+        micListenOn = audioOnlyMode
         if (topic.isEmpty() || key.isEmpty()) {
             finish()
             return
@@ -95,11 +112,15 @@ class RemoteViewerActivity : Activity() {
             applicationContext, devId, topic, key, lanIp, null,
             object : RemoteSessionClient.Listener {
                 override fun onStatus(msg: String) = runOnUiThread { statusTv.text = msg }
+                override fun onNameResolved(name: String) = runOnUiThread {
+                    devName = name
+                    titleTv.text = "📱 $name"
+                }
                 override fun onFrame(bmp: Bitmap, width: Int, height: Int) {
                     lastW = width
                     lastH = height
                     runOnUiThread {
-                        if (alive) screenIv.setImageBitmap(bmp) else bmp.recycle()
+                        if (alive && !audioOnlyMode) screenIv.setImageBitmap(bmp) else bmp.recycle()
                     }
                 }
 
@@ -121,7 +142,12 @@ class RemoteViewerActivity : Activity() {
                         Toast.makeText(this@RemoteViewerActivity, "📋 اتسحب النص واتنسخ لحافظة موبايلك", Toast.LENGTH_LONG).show()
                     }
                 }
-            }
+
+                override fun onMediaReceived(path: String, kind: String, name: String) = runOnUiThread {
+                    if (alive) showReceivedMediaDialog(path, kind, name)
+                }
+            },
+            initialAudioOnly = audioOnlyMode
         ).also { it.start() }
     }
 
@@ -135,24 +161,24 @@ class RemoteViewerActivity : Activity() {
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(22, 16, 22, 14)
+            setPadding(18, 14, 18, 12)
             setBackgroundColor(Color.parseColor("#D81B60"))
         }
         val closeBtn = chipButton("✕", "#AD1457") { finish() }
         val titleBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(16, 0, 14, 0)
+            setPadding(12, 0, 10, 0)
         }
-        val titleTv = TextView(this).apply {
+        titleTv = TextView(this).apply {
             text = "📱 $devName"
             setTextColor(Color.WHITE)
-            textSize = 16f
+            textSize = 15f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
         statusTv = TextView(this).apply {
-            text = "⏳ بيتصل بشاشة الموبايل..."
+            text = if (audioOnlyMode) "🎧 يتصل بالمايك بدون كاميرا..." else "⏳ بيتصل بشاشة الموبايل..."
             setTextColor(Color.parseColor("#FCE4EC"))
-            textSize = 12f
+            textSize = 11f
         }
         infoTv = TextView(this).apply {
             text = ""
@@ -164,35 +190,91 @@ class RemoteViewerActivity : Activity() {
         titleBox.addView(statusTv)
         titleBox.addView(infoTv)
 
-        val multiBtn = chipButton("🧱 الكل", "#6A1B9A") {
+        modeBtn = chipButton(if (audioOnlyMode) "📱 شاشة" else "🎧 صوت", "#6A1B9A", 12f) { toggleAudioOnlyMode() }
+        val multiBtn = chipButton("🧱", "#4A148C", 12f) {
             MultiRemoteActivity.open(this)
             finish()
         }
-        qualityBtn = chipButton("SD", "#880E4F") {
+        qualityBtn = chipButton("SD", "#880E4F", 12f) {
             highQual = !highQual
             qualityBtn.text = if (highQual) "HD" else "SD"
             client?.setHighQuality(highQual)
         }
-        val wakeBtn = chipButton("☀️", "#5D8A14") { client?.sendCmd("rmt:nav:wake") }
+        val wakeBtn = chipButton("☀️", "#5D8A14", 12f) { client?.sendCmd("rmt:nav:wake") }
 
         topBar.addView(closeBtn)
         topBar.addView(titleBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        topBar.addView(multiBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = 8 })
-        topBar.addView(qualityBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = 8 })
+        topBar.addView(modeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = 6 })
+        topBar.addView(multiBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = 6 })
+        topBar.addView(qualityBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = 6 })
         topBar.addView(wakeBtn)
         root.addView(topBar)
 
+        val stage = FrameLayout(this)
         screenIv = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setBackgroundColor(Color.parseColor("#140D12"))
             setOnTouchListener { _, ev -> handleScreenTouch(ev) }
+            visibility = if (audioOnlyMode) View.GONE else View.VISIBLE
         }
-        root.addView(screenIv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        stage.addView(screenIv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        audioCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(40, 40, 40, 40)
+            setBackgroundColor(Color.parseColor("#FFF5F8"))
+            visibility = if (audioOnlyMode) View.VISIBLE else View.GONE
+        }
+        val audioTitle = TextView(this).apply {
+            text = "🎧 استماع مباشر بالمايك (بدون كاميرا)"
+            textSize = 20f
+            setTextColor(Color.parseColor("#880E4F"))
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+        }
+        val audioSub = TextView(this).apply {
+            text = "بيبعت صوت المحيط مباشرة على الواي فاي بأقل استهلاك بطارية وباقة — تقدر كمان تتكلم أو تسجل ٢٠ث / دقيقة أو تاخد لقطة فورية."
+            textSize = 13f
+            setTextColor(Color.parseColor("#5C4B51"))
+            gravity = Gravity.CENTER
+            setPadding(0, 14, 0, 28)
+        }
+        boostBtn = chipButton("🔊 تضخيم الصوت: عادي", "#AD1457", 14f) {
+            boostOn = !boostOn
+            client?.setAudioBoost(boostOn)
+            boostBtn.text = if (boostOn) "🔊 تضخيم الصوت: عالي (2.4x)" else "🔊 تضخيم الصوت: عادي"
+        }
+        talkBtn = chipButton("🎙️ ميكروفون متبادل: مقفول", "#6A1B9A", 14f) {
+            talkOn = !talkOn
+            client?.setTalkEnabled(talkOn)
+            talkBtn.text = if (talkOn) "🔴 الميكروفون مفتوح (تحدث الآن)" else "🎙️ ميكروفون متبادل: مقفول"
+        }
+        val quickMediaRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, 20, 0, 0)
+        }
+        val b20 = chipButton("⏱️ سجل 20ث", "#D81B60", 13f) { client?.sendCmd("rmt:rec_audio:20") }
+        val b60 = chipButton("⏱️ سجل 1د", "#880E4F", 13f) { client?.sendCmd("rmt:rec_audio:60") }
+        val bSnapAudio = chipButton("📸 لقطة صامتة", "#5D8A14", 13f) { client?.sendCmd("rmt:snap_cam") }
+        quickMediaRow.addView(b20)
+        quickMediaRow.addView(b60, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = 10 })
+        quickMediaRow.addView(bSnapAudio, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = 10 })
+
+        audioCard.addView(audioTitle)
+        audioCard.addView(audioSub)
+        audioCard.addView(boostBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        audioCard.addView(talkBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = 14 })
+        audioCard.addView(quickMediaRow)
+        stage.addView(audioCard, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        root.addView(stage, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val bot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.WHITE)
-            setPadding(16, 12, 16, 18)
+            setPadding(14, 10, 14, 16)
         }
         val row1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -206,8 +288,8 @@ class RemoteViewerActivity : Activity() {
             "🔒 قفل" to { client?.sendCmd("rmt:nav:lock"); Unit }
         )
         r1Btns.forEachIndexed { idx, (label, act) ->
-            val b = chipButton(label, "#FCE4EC", 12f, act).apply { setTextColor(Color.parseColor("#880E4F")) }
-            val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (idx > 0) marginStart = 8 }
+            val b = chipButton(label, "#FCE4EC", 11.5f, act).apply { setTextColor(Color.parseColor("#880E4F")) }
+            val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (idx > 0) marginStart = 6 }
             row1.addView(b, lp)
         }
         bot.addView(row1)
@@ -215,23 +297,133 @@ class RemoteViewerActivity : Activity() {
         val row2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(0, 10, 0, 0)
+            setPadding(0, 8, 0, 0)
         }
-        val bText = chipButton("⌨️ نص", "#6A1B9A", 12f) { promptAndSendText() }
-        val bPull = chipButton("📋 سحب نص", "#D81B60", 12f) { client?.sendCmd("rmt:getclip") }
-        val bFile = chipButton("📤 ملف", "#5D8A14", 12f) { pickFileToSend() }
-        val bCam = chipButton("📹 الكاميرا", "#AD1457", 12f) {
+        val bText = chipButton("⌨️ نص", "#6A1B9A", 11.5f) { promptAndSendText() }
+        val bPull = chipButton("📋 سحب نص", "#D81B60", 11.5f) { client?.sendCmd("rmt:getclip") }
+        val bFile = chipButton("📤 ملف", "#5D8A14", 11.5f) { pickFileToSend() }
+        val bCam = chipButton("📹 الكاميرا", "#AD1457", 11.5f) {
             if (devId.isNotEmpty()) ViewerActivity.open(this, devId)
             finish()
         }
         row2.addView(bText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row2.addView(bPull, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = 8 })
-        row2.addView(bFile, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = 8 })
-        row2.addView(bCam, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = 8 })
+        row2.addView(bPull, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = 6 })
+        row2.addView(bFile, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = 6 })
+        row2.addView(bCam, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = 6 })
         bot.addView(row2)
+
+        val row3 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, 8, 0, 0)
+        }
+        listenBtn = chipButton(if (micListenOn) "🎧 صوت: شغال" else "🎧 اسمع مايك", "#880E4F", 11.5f) {
+            micListenOn = !micListenOn
+            client?.setMicListen(micListenOn)
+            listenBtn.text = if (micListenOn) "🎧 صوت: شغال" else "🎧 اسمع مايك"
+        }
+        val bRec20 = chipButton("🎙️ 20ث", "#C2185B", 11.5f) { client?.sendCmd("rmt:rec_audio:20") }
+        val bRec60 = chipButton("🎙️ 1د", "#AD1457", 11.5f) { client?.sendCmd("rmt:rec_audio:60") }
+        val bSnap = chipButton("📸 لقطة", "#00695C", 11.5f) { promptSnapMenu() }
+        val bSurv = chipButton("▶️ مراقبة", "#4A148C", 11.5f) { client?.sendCmd("rmt:surv:start") }
+        row3.addView(listenBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
+        row3.addView(bRec20, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginStart = 6 })
+        row3.addView(bRec60, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginStart = 6 })
+        row3.addView(bSnap, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = 6 })
+        row3.addView(bSurv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = 6 })
+        bot.addView(row3)
 
         root.addView(bot)
         setContentView(root)
+    }
+
+    private fun toggleAudioOnlyMode() {
+        audioOnlyMode = !audioOnlyMode
+        if (audioOnlyMode) {
+            micListenOn = true
+            client?.setScreenEnabled(false)
+            client?.setMicListen(true)
+            screenIv.visibility = View.GONE
+            audioCard.visibility = View.VISIBLE
+            modeBtn.text = "📱 شاشة"
+            listenBtn.text = "🎧 صوت: شغال"
+            statusTv.text = "🎧 استماع مباشر بالمايك (بدون كاميرا)"
+        } else {
+            client?.setScreenEnabled(true)
+            screenIv.visibility = View.VISIBLE
+            audioCard.visibility = View.GONE
+            modeBtn.text = "🎧 صوت"
+            statusTv.text = "📱 بث الشاشة المباشر"
+        }
+    }
+
+    private fun promptSnapMenu() {
+        AlertDialog.Builder(this)
+            .setTitle("📸 لقطة فورية عن بُعد")
+            .setItems(arrayOf("📷 لقطة كاميرا صامتة (بدون فتح بث)", "📱 لقطة شاشة عالية الجودة")) { _, which ->
+                client?.sendCmd(if (which == 0) "rmt:snap_cam" else "rmt:snap_scr")
+            }
+            .show()
+    }
+
+    private fun showReceivedMediaDialog(path: String, kind: String, name: String) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 24, 32, 12)
+        }
+        if (kind == "image") {
+            val bmp = BitmapFactory.decodeFile(path)
+            if (bmp != null) {
+                val iv = ImageView(this).apply {
+                    setImageBitmap(bmp)
+                    adjustViewBounds = true
+                    maxHeight = 760
+                }
+                box.addView(iv)
+            }
+        } else {
+            val tv = TextView(this).apply {
+                text = "🎙️ تم استلام مقطع صوتي جاهز:\n$name\n(تقدر تشغّله أو تخلي Gemini يفرّغه ويلخّصه بالعربي)"
+                textSize = 14f
+            }
+            box.addView(tv)
+        }
+        val ansTv = TextView(this).apply {
+            textSize = 13f
+            setPadding(0, 16, 0, 0)
+            setTextColor(Color.parseColor("#4A148C"))
+            visibility = View.GONE
+        }
+        box.addView(ansTv)
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(if (kind == "image") "📸 لقطة مستلمة من $devName" else "🎙️ تسجيل صوتي من $devName")
+            .setView(box)
+            .setPositiveButton(if (kind == "audio") "▶ تشغيل" else "تم", null)
+            .setNeutralButton("🤖 اسأل Gemini", null)
+            .setNegativeButton("إغلاق", null)
+            .create()
+        dlg.show()
+
+        if (kind == "audio") {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val playing = RemoteLanHub.togglePlayAudio(path)
+                it.let { b -> (b as Button).text = if (playing) "⏹ إيقاف" else "▶ تشغيل" }
+            }
+        }
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { btn ->
+            btn.isEnabled = false
+            ansTv.visibility = View.VISIBLE
+            ansTv.text = "🤖 جاري التحليل عبر Gemini..."
+            aiExec.execute {
+                val res = RemoteLanHub.analyzeWithGemini(this, path, null)
+                runOnUiThread {
+                    if (!alive) return@runOnUiThread
+                    btn.isEnabled = true
+                    ansTv.text = if (res["ok"] == true) "🤖 Gemini:\n${res["text"]}" else "⚠️ ${res["msg"]}"
+                }
+            }
+        }
     }
 
     private fun chipButton(text: String, bgHex: String, sizeSp: Float = 13f, onClick: () -> Unit): Button {
@@ -240,7 +432,7 @@ class RemoteViewerActivity : Activity() {
             textSize = sizeSp
             isAllCaps = false
             setTextColor(Color.WHITE)
-            setPadding(16, 12, 16, 12)
+            setPadding(12, 10, 12, 10)
             minHeight = 0
             minimumHeight = 0
             setBackgroundColor(Color.parseColor(bgHex))
@@ -249,7 +441,7 @@ class RemoteViewerActivity : Activity() {
     }
 
     private fun handleScreenTouch(ev: MotionEvent): Boolean {
-        if (lastW <= 0 || lastH <= 0) return false
+        if (audioOnlyMode || lastW <= 0 || lastH <= 0) return false
         val pt = toNormalized(ev.x, ev.y) ?: return false
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -335,7 +527,9 @@ class RemoteViewerActivity : Activity() {
 
     override fun onDestroy() {
         alive = false
+        talkOn = false
         client?.destroy()
+        aiExec.shutdownNow()
         super.onDestroy()
     }
 }

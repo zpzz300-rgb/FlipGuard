@@ -1,12 +1,21 @@
 package com.flipcover.flip_cover_hub
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.Log
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
@@ -46,7 +55,8 @@ class RemoteSessionClient(
     private val key: String,
     private val savedLanIp: String?,
     private val sharedFactory: PeerConnectionFactory?,
-    private val listener: Listener
+    private val listener: Listener,
+    private val initialAudioOnly: Boolean = false
 ) {
     interface Listener {
         fun onStatus(msg: String)
@@ -54,6 +64,8 @@ class RemoteSessionClient(
         fun onTelemetry(battery: Int, temp: Double, screenReady: Boolean)
         fun onToast(msg: String)
         fun onClipboard(text: String)
+        fun onNameResolved(name: String) {}
+        fun onMediaReceived(path: String, kind: String, name: String) {}
     }
 
     companion object {
@@ -77,12 +89,20 @@ class RemoteSessionClient(
 
     @Volatile private var alive = true
     @Volatile private var highQual = false
+    @Volatile private var screenWant = !initialAudioOnly
+    @Volatile private var micWant = initialAudioOnly
+    @Volatile private var audioBoost = false
+    @Volatile private var talkOn = false
     @Volatile private var mode = 0 // 0=connecting, 1=LAN active, 2=WebRTC active
 
     // LAN state
     private var lanSock: Socket? = null
     private var lanOut: DataOutputStream? = null
     private val lanWriteLock = Any()
+
+    // Live audio playback + talkback
+    private var micTrack: AudioTrack? = null
+    private var talkThread: Thread? = null
 
     // WebRTC state
     private var ownFactory: PeerConnectionFactory? = null
@@ -93,14 +113,91 @@ class RemoteSessionClient(
     @Volatile private var answerGot = false
     private var lastPresenceOffMsg: String? = null
 
-    // Chunk assembler
+    // Chunk assembler (screen & incoming media files)
     private var curFrameId = -1
     private var curParts: Array<ByteArray?>? = null
     private var curGot = 0
+    private var curMedId = ""
+    private var curMedKind = ""
+    private var curMedName = ""
+    private var curMedParts: Array<ByteArray?>? = null
+    private var curMedGot = 0
+    private var resolvedName = ""
 
     fun setHighQuality(high: Boolean) {
         highQual = high
-        sendCmd(if (high) "screen:hq" else "screen:1")
+        if (screenWant) sendCmd(if (high) "screen:hq" else "screen:1")
+    }
+
+    fun setScreenEnabled(on: Boolean) {
+        screenWant = on
+        sendCmd(if (!on) "screen:0" else if (highQual) "screen:hq" else "screen:1")
+    }
+
+    fun setMicListen(on: Boolean) {
+        micWant = on
+        if (!on) stopMicTrack()
+        sendCmd(if (on) "mic:1" else "mic:0")
+    }
+
+    fun setAudioBoost(on: Boolean) {
+        audioBoost = on
+    }
+
+    @SuppressLint("MissingPermission")
+    fun setTalkEnabled(on: Boolean) {
+        if (!on) {
+            talkOn = false
+            try { talkThread?.interrupt() } catch (_: Exception) {}
+            talkThread = null
+            return
+        }
+        if (mode != 1) {
+            listener.onToast("المكالمة المباشرة متاحة على اتصال الواي فاي المباشر")
+            return
+        }
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            listener.onToast("فعّل إذن الميكروفون للتطبيق")
+            return
+        }
+        if (talkOn) return
+        talkOn = true
+        talkThread = Thread({
+            val sr = 16000
+            val minBuf = AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(3200)
+            var rec: AudioRecord? = null
+            try {
+                rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2)
+                if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                    rec.release()
+                    rec = AudioRecord(MediaRecorder.AudioSource.MIC, sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2)
+                }
+                if (rec.state != AudioRecord.STATE_INITIALIZED) return@Thread
+                rec.startRecording()
+                val pcm = ByteArray(1920)
+                val head = "tk\n".toByteArray(Charsets.US_ASCII)
+                while (alive && talkOn && mode == 1) {
+                    val r = rec.read(pcm, 0, pcm.size)
+                    if (r > 0) {
+                        val pkt = ByteArray(head.size + r)
+                        System.arraycopy(head, 0, pkt, 0, head.size)
+                        System.arraycopy(pcm, 0, pkt, head.size, r)
+                        synchronized(lanWriteLock) {
+                            val out = lanOut ?: break
+                            out.writeByte(1)
+                            out.writeInt(pkt.size)
+                            out.write(pkt)
+                            out.flush()
+                        }
+                    } else if (r < 0) break
+                }
+            } catch (_: Throwable) {
+            } finally {
+                talkOn = false
+                try { rec?.stop() } catch (_: Exception) {}
+                try { rec?.release() } catch (_: Exception) {}
+            }
+        }, "rmt-talk-tx").apply { isDaemon = true; start() }
     }
 
     fun start() {
@@ -221,9 +318,24 @@ class RemoteSessionClient(
                 lanOut = dos
             }
             PairingManager.saveLanIp(app, id, ip)
+            resolvedName = r0.optString("name", "").trim()
+            if (resolvedName.isNotEmpty()) {
+                PairingManager.updateDeviceMeta(app, id, name = resolvedName, lanIp = ip)
+                listener.onNameResolved(resolvedName)
+            }
             closeWebRtcQuietly()
-            listener.onStatus("🟢 متصل مباشر (Wi-Fi محلي سريع)")
-            sendCmd(if (highQual) "screen:hq" else "screen:1")
+            listener.onStatus(if (micWant && !screenWant) "🎧 متصل مباشر (صوت فقط — بدون كاميرا)" else "🟢 متصل مباشر (Wi-Fi محلي سريع)")
+            if (screenWant) sendCmd(if (highQual) "screen:hq" else "screen:1")
+            if (micWant) sendCmd("mic:1")
+            // Auto-sync Gemini key if present on viewer and remote device reports none yet
+            val localKey = GeminiClient.key(app)
+            if (localKey.isNotEmpty()) {
+                val remoteHas = PairingManager.get(app, id)?.optBoolean("geminiReady", false) == true
+                if (!remoteHas) {
+                    val b64 = Base64.encodeToString(localKey.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+                    sendCmd("rmt:synckey:$b64")
+                }
+            }
 
             while (alive && mode == 1) {
                 val fk = dis.readByte().toInt()
@@ -532,10 +644,106 @@ class RemoteSessionClient(
         }
     }
 
+    private fun ensureMicTrack(): AudioTrack? {
+        micTrack?.let { if (it.state == AudioTrack.STATE_INITIALIZED) return it }
+        return try {
+            val sr = 16000
+            val min = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(3200)
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sr)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setBufferSizeInBytes(min * 2)
+                .build().apply {
+                    play()
+                    micTrack = this
+                }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun stopMicTrack() {
+        try { micTrack?.stop() } catch (_: Exception) {}
+        try { micTrack?.release() } catch (_: Exception) {}
+        micTrack = null
+    }
+
     private fun handleScreenChunk(raw: ByteArray) {
         val nl = raw.indexOfFirst { it == '\n'.code.toByte() }
-        if (nl !in 1..96) return
+        if (nl !in 1..220) return
         val head = String(raw, 0, nl, Charsets.US_ASCII).split(':')
+        if (head[0] == "au") {
+            if (!micWant) return
+            val pcmLen = raw.size - (nl + 1)
+            if (pcmLen <= 0) return
+            val pcm = raw.copyOfRange(nl + 1, raw.size)
+            if (audioBoost) {
+                var idx = 0
+                while (idx + 1 < pcm.size) {
+                    val lo = pcm[idx].toInt() and 0xFF
+                    val hi = pcm[idx + 1].toInt()
+                    val s = (hi shl 8) or lo
+                    val amplified = (s * 2.4f).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    pcm[idx] = (amplified and 0xFF).toByte()
+                    pcm[idx + 1] = ((amplified shr 8) and 0xFF).toByte()
+                    idx += 2
+                }
+            }
+            ensureMicTrack()?.write(pcm, 0, pcm.size)
+            return
+        }
+        if (head[0] == "md" && head.size == 6) {
+            val mid = head[1].take(16)
+            val i = head[2].toIntOrNull() ?: return
+            val n = head[3].toIntOrNull() ?: return
+            val kindTag = head[4]
+            val nameDec = try {
+                String(Base64.decode(head[5], Base64.URL_SAFE or Base64.NO_PADDING), Charsets.UTF_8)
+            } catch (_: Exception) {
+                "clip_${System.currentTimeMillis()}"
+            }
+            if (n !in 1..1024 || i !in 0 until n) return
+            if (curMedId != mid || curMedParts?.size != n) {
+                curMedId = mid
+                curMedKind = kindTag
+                curMedName = nameDec
+                curMedParts = arrayOfNulls(n)
+                curMedGot = 0
+            }
+            val mparts = curMedParts ?: return
+            if (mparts[i] == null) {
+                mparts[i] = raw.copyOfRange(nl + 1, raw.size)
+                curMedGot++
+            }
+            if (curMedGot >= n) {
+                curMedParts = null
+                curMedId = ""
+                val total = mparts.sumOf { it?.size ?: 0 }
+                val all = ByteArray(total)
+                var off = 0
+                for (p in mparts) {
+                    if (p == null) return
+                    System.arraycopy(p, 0, all, off, p.size)
+                    off += p.size
+                }
+                val prefix = (resolvedName.ifBlank { "Device" }).replace(Regex("[^A-Za-z0-9_\\-]"), "_").take(18)
+                val saved = RemoteLanHub.saveReceivedFile(app, "${prefix}_$curMedName", all)
+                listener.onMediaReceived(saved.absolutePath, curMedKind, saved.name)
+            }
+            return
+        }
         if (head.size != 6 || head[0] != "sc") return
         val fid = head[1].toIntOrNull() ?: return
         val i = head[2].toIntOrNull() ?: return
@@ -579,6 +787,20 @@ class RemoteSessionClient(
                 val bat = j.optInt("battery", -1)
                 val temp = j.optDouble("temp", -1.0)
                 val ready = j.optBoolean("screenReady", true)
+                val rName = j.optString("name", "").trim()
+                if (rName.isNotEmpty() && rName != resolvedName) {
+                    resolvedName = rName
+                    listener.onNameResolved(rName)
+                }
+                PairingManager.updateDeviceMeta(
+                    app, id,
+                    name = rName.takeIf { it.isNotBlank() },
+                    battery = bat,
+                    temp = temp,
+                    charging = j.optBoolean("charging", false),
+                    survOn = j.optBoolean("survOn", false),
+                    geminiReady = j.optBoolean("geminiReady", false)
+                )
                 if (bat >= 0) listener.onTelemetry(bat, temp, ready)
             }
             "rmt_err" -> listener.onStatus("⚠️ " + j.optString("msg"))
@@ -603,6 +825,10 @@ class RemoteSessionClient(
 
     fun destroy() {
         alive = false
+        talkOn = false
+        try { talkThread?.interrupt() } catch (_: Exception) {}
+        stopMicTrack()
+        sendCmd("mic:0")
         sendCmd("screen:0")
         sendCmd("bye")
         try { lanSock?.close() } catch (_: Exception) {}
