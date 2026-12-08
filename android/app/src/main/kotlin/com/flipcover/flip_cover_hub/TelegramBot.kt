@@ -206,6 +206,11 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                         "prayer" to "مواعيد الصلاة النهارده",
                         "adhan" to "الأذان في المحل: on / off / test",
                         "salawat" to "تذكير صلّوا على النبي: on / off / 30",
+                        "find" to "دوّر في سجل الأسبوع: /find سؤال",
+                        "voice" to "الأوامر الصوتية: on / off",
+                        "viewer" to "مشاهدين بصلاحية النظر بس",
+                        "backup" to "حالة النسخ الاحتياطي على درايف",
+                        "myid" to "رقم الشات",
                         "pause" to "وقّف التسجيل مؤقتاً",
                         "resume" to "كمّل التسجيل",
                         "help" to "المساعدة"
@@ -254,7 +259,10 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
     private fun handleMessage(msg: JSONObject) {
         val from = msg.optJSONObject("chat")?.optLong("id")?.toString() ?: return
         // Only the owner's chat is obeyed. Anyone else who finds the bot gets nothing.
-        if (from != chatId) return
+        if (from != chatId) {
+            if (System.currentTimeMillis() / 1000 - msg.optLong("date", 0) <= 120) handleOther(from, msg)
+            return
+        }
         // Commands queued while the camera was off (e.g. a "bell" from hours ago) must not
         // fire by surprise when monitoring starts again.
         val ageSec = System.currentTimeMillis() / 1000 - msg.optLong("date", 0)
@@ -265,6 +273,10 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         val caption = msg.optString("caption").trim()
         if (voice != null && (caption.contains("اذان") || caption.contains("أذان") || caption.lowercase().contains("adhan"))) {
             saveAdhan(voice.optString("file_id"), voice.optLong("file_size", 0))
+            return
+        }
+        if (voice != null && (caption.contains("امر") || caption.contains("أمر") || caption.lowercase().contains("cmd") || BotBrain.voiceMode(ctx))) {
+            voiceOrder(voice.optString("file_id"), voice.optLong("file_size", 0))
             return
         }
         if (voice != null) {
@@ -365,6 +377,45 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                         (if (hasFile) "🎵 صوت الأذان: التسجيل اللي بعته" else "🎵 صوت الأذان: إعلان بالكلام. ابعت ملف أذان صوتي واكتب عليه \"اذان\" ويتشغل هو") +
                         "\n/adhan on • /adhan off • /adhan test • /adhan fajr (الفجر كمان) • /adhan اسم المدينة",
                     keyboard = true
+                )
+            }
+            cmd == "/find" || cmd == "/search" || text.startsWith("دور ") -> {
+                val q = if (cmd == "/find" || cmd == "/search") arg else text.removePrefix("دور ").trim()
+                if (q.isEmpty()) return send("اكتب سؤالك بعد الأمر، مثلاً:\n/find امتى آخر مرة دخلت ست؟")
+                send("🔎 بدوّر…")
+                Thread { send("🔎 " + BotBrain.find(ctx, q)) }.start()
+            }
+            cmd == "/voice" -> {
+                when (arg.lowercase()) {
+                    "on", "شغل", "شغّل" -> BotBrain.setVoiceMode(ctx, true)
+                    "off", "اقفل", "وقف" -> BotBrain.setVoiceMode(ctx, false)
+                }
+                send(
+                    "🎙️ الأوامر الصوتية: " + (if (BotBrain.voiceMode(ctx)) "كل رسالة صوتية بتتنفّذ كأمر" else "بس الرسالة اللي مكتوب عليها \"امر\"") +
+                        "\nقول مثلاً: \"صورة\" أو \"شغّل النور\" أو \"قول للزبون استنى دقيقة\"\n/voice on • /voice off"
+                )
+            }
+            cmd == "/myid" -> send("رقم الشات ده: $chatId")
+            cmd == "/viewer" -> {
+                val a = arg.substringBefore(' ').lowercase()
+                val id = arg.substringAfter(' ', "").trim()
+                when {
+                    (a == "add" || a == "اضف") && id.isNotEmpty() -> BotBrain.addViewer(ctx, id)
+                    (a == "remove" || a == "شيل") && id.isNotEmpty() -> BotBrain.removeViewer(ctx, id)
+                }
+                val v = BotBrain.viewers(ctx)
+                send(
+                    "👥 مشاهدين (صورة وحالة وتقرير وبحث بس، من غير تحكم):\n" +
+                        (if (v.isEmpty()) "لسه مفيش" else v.joinToString("\n")) +
+                        "\n\nالشخص يبعت للبوت /myid ويديك رقمه، وبعدين:\n/viewer add الرقم\n/viewer remove الرقم"
+                )
+            }
+            cmd == "/backup" -> {
+                val st = DriveUploader.status(ctx)
+                send(
+                    "☁️ النسخ الاحتياطي على درايف: " + (if (DriveUploader.isEnabled(ctx)) "شغال" else "مقفول (فعّله من الإعدادات ← جوجل درايف)") +
+                        "\nآخر نتيجة: ${st["lastResult"] ?: st["last_result"] ?: "لسه"}" +
+                        "\nاترفع: ${st["uploadedCount"] ?: st["count"] ?: 0} ملف"
                 )
             }
             cmd == "/pause" -> {
@@ -471,6 +522,68 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         appendLine("🕌 /prayer مواعيد الصلاة • /adhan الأذان في المحل")
         appendLine("📿 /salawat تذكير صلّوا على النبي")
         appendLine("/pause و /resume التسجيل")
-        append("/arm و /disarm إنذار الحركة")
+        appendLine("/arm و /disarm إنذار الحركة")
+        appendLine("🔎 /find سؤال: بدور في سجل الأسبوع (مثلاً: /find امتى آخر مرة دخلت ست؟)")
+        appendLine("🗣️ ابعت رسالة صوتية واكتب عليها \"امر\" وأنا أنفذها • /voice on يخلي كل الرسايل الصوتية أوامر")
+        appendLine("👥 /viewer مشاهدين بالنظر بس • /myid رقم الشات • /backup النسخ الاحتياطي على درايف")
+        append("")
+    }
+
+    /** Chats that are not the owner: look-only commands, answered to that chat itself. */
+    private fun handleOther(from: String, msg: JSONObject) {
+        val text = msg.optString("text").trim()
+        val cmd = text.substringBefore(' ').substringBefore('@').lowercase()
+        val arg = text.substringAfter(' ', "").trim()
+        val t = token
+        if (cmd == "/myid" || cmd == "/start") {
+            sendText(t, from, "رقم الشات ده: $from\nابعته لصاحب الكاميرا لو عايز يديك صلاحية المشاهدة.")
+            return
+        }
+        if (!BotBrain.isViewer(ctx, from)) return
+        when (cmd) {
+            "/snap" -> {
+                val jpeg = handler.snap(false) ?: return sendText(t, from, "الكاميرا مش جاهزة دلوقتي")
+                sendPhoto(t, from, jpeg, "📸 ${CctvPrefs.camLabel(ctx).ifBlank { "FlipGuard" }}")
+            }
+            "/status" -> sendText(t, from, handler.statusText())
+            "/report" -> sendText(t, from, handler.reportText())
+            "/prayer" -> sendText(t, from, ShopAnnouncer.timesText(ctx))
+            "/find" -> {
+                if (arg.isEmpty()) return sendText(t, from, "اكتب سؤالك بعد الأمر")
+                sendText(t, from, "🔎 " + BotBrain.find(ctx, arg))
+            }
+            else -> sendText(t, from, "صلاحيتك مشاهدة بس: /snap /status /report /prayer /find")
+        }
+    }
+
+    /** A voice note that is an order: transcribed by Gemini, then run like a typed command. */
+    private fun voiceOrder(fileId: String, size: Long) {
+        if (size > 4_000_000) return send("الرسالة كبيرة. ابعت أمر قصير")
+        val t = token
+        val info = post(t, "getFile", mapOf("file_id" to fileId)) ?: return send("ما قدرتش أنزّل الرسالة")
+        val path = info.optJSONObject("result")?.optString("file_path") ?: return send("ما قدرتش أنزّل الرسالة")
+        val bytes = try {
+            val c = URL("https://api.telegram.org/file/bot$t/$path").openConnection() as HttpURLConnection
+            c.connectTimeout = 15000
+            c.readTimeout = 30000
+            val b = c.inputStream.use { it.readBytes() }
+            c.disconnect()
+            b
+        } catch (_: Exception) {
+            return send("ما قدرتش أنزّل الرسالة")
+        }
+        val mime = when (path.substringAfterLast('.', "").lowercase()) {
+            "mp3" -> "audio/mp3"
+            "m4a" -> "audio/aac"
+            "wav" -> "audio/wav"
+            else -> "audio/ogg"
+        }
+        val (cmdText, err) = BotBrain.voiceToCommand(ctx, bytes, mime)
+        if (cmdText == null) return send("🎙️ " + (err ?: "ما فهمتش"))
+        send("🎙️ فهمت: $cmdText")
+        handleMessage(
+            JSONObject().put("chat", JSONObject().put("id", chatId.toLongOrNull() ?: 0L))
+                .put("date", System.currentTimeMillis() / 1000).put("text", cmdText)
+        )
     }
 }

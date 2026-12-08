@@ -205,7 +205,7 @@ class RemoteSessionClient(
         tryLanConnect()
         // Wait 750ms for LAN first; if on remote network, launch WebRTC DataChannel automatically.
         ioExec.execute {
-            Thread.sleep(750)
+            try { Thread.sleep(750) } catch (_: InterruptedException) { return@execute }
             if (alive && mode == 0) {
                 connectRtc()
             }
@@ -436,13 +436,16 @@ class RemoteSessionClient(
                                 override fun onCreateSuccess(d: SessionDescription?) {}
                                 override fun onSetSuccess() {
                                     ioExec.execute {
-                                        Thread.sleep(2000)
-                                        sendOfferWhenGathered(forceResend = false)
-                                        // Retry every 14s on weak internet until answer arrives
-                                        for (retry in 1..3) {
-                                            Thread.sleep(14_000)
-                                            if (!alive || mode != 0 || answerGot) break
-                                            sendOfferWhenGathered(forceResend = true)
+                                        try {
+                                            Thread.sleep(2000)
+                                            sendOfferWhenGathered(forceResend = false)
+                                            // Retry every 14s on weak internet until answer arrives
+                                            for (retry in 1..3) {
+                                                Thread.sleep(14_000)
+                                                if (!alive || mode != 0 || answerGot) break
+                                                sendOfferWhenGathered(forceResend = true)
+                                            }
+                                        } catch (_: InterruptedException) {
                                         }
                                     }
                                 }

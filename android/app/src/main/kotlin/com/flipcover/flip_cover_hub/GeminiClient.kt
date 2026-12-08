@@ -58,7 +58,9 @@ object GeminiClient {
         val k = key(ctx)
         if (k.isEmpty() || !take(ctx)) return null
         val small = shrink(jpeg) ?: return null
-        return call(k, small, null, null, PROMPT).first
+        val d = call(k, small, null, null, PROMPT).first
+        if (d != null) BotBrain.addNote(ctx, d)
+        return d
     }
 
     /** Multimodal Gemini analysis for snapshot image and/or recorded audio clip (.m4a/.mp3/.wav). */
