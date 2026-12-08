@@ -157,6 +157,22 @@
   select.btn { appearance: none; -webkit-appearance: none; text-align: center; text-align-last: center; }
   .pairbox { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 340px; }
   .pairbox input { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 12px; font: inherit; font-size: 18px; text-align: center; }
+  /* v2.9: camera pinned on top, controls scroll underneath, quick bar over the picture */
+  body:not(.mini):not(.pip):not(.pairing) header { position: sticky; top: 0; z-index: 12; background: var(--bg); padding: 8px 12px 6px; }
+  body:not(.mini):not(.pip):not(.pairing) .stage { position: sticky; top: var(--hh, 56px); z-index: 11; min-height: 140px; box-shadow: 0 10px 0 var(--bg); }
+  body:not(.mini):not(.pip):not(.pairing) .stage video { max-height: 34dvh; }
+  body:not(.mini):not(.pip):not(.pairing) .stage:fullscreen video { max-height: 100dvh; }
+  .qbar { position: absolute; bottom: 8px; right: 8px; display: flex; gap: 6px; z-index: 3; }
+  .qbar button { width: 38px; height: 38px; border-radius: 11px; border: 1px solid rgba(255,255,255,.18); background: rgba(0,0,0,.6); color: #fff; font-size: 17px; line-height: 1; cursor: pointer; padding: 0; }
+  .qbar button:disabled { opacity: .35; cursor: default; }
+  .qbar button.active { background: var(--accent); color: #3b0a1e; border-color: var(--accent); }
+  .qbar .zl { display: flex; align-items: center; justify-content: center; min-width: 46px; font: 600 12px system-ui; color: #fff; background: rgba(0,0,0,.6); border-radius: 11px; padding: 0 6px; direction: ltr; }
+  body.mini .qbar, body.pip .qbar, body.pairing .qbar, .stage:fullscreen .qbar { display: none !important; }
+  .stage:fullscreen .qbar { display: flex !important; }
+  .btn { min-height: 52px; font-size: 15px; }
+  .ptt { min-height: 68px; font-size: 19px; }
+  .ptt .mic { font-size: 28px; }
+  @media (max-width: 420px) { .btn { min-height: 48px; } .qbar button { width: 34px; height: 34px; } }
 </style>
 </head>
 <body>
@@ -183,6 +199,14 @@
     <div id="clock" class="clock"></div>
     <div id="zoomtag" class="zoomtag hidden"></div>
     <button id="fs" class="icon-btn" aria-label="ملء الشاشة">⛶</button>
+    <div id="qbar" class="qbar" aria-label="تحكم سريع">
+      <button id="qBell" aria-label="جرس" disabled>🔔</button>
+      <button id="qTorch" aria-label="نور" disabled>💡</button>
+      <button id="qSnap" aria-label="صورة" disabled>📸</button>
+      <button id="qZm" aria-label="تصغير الزوم" disabled>➖</button>
+      <span id="qZl" class="zl">1×</span>
+      <button id="qZp" aria-label="تكبير الزوم" disabled>➕</button>
+    </div>
   </div>
   <section id="pb" class="pb hidden" aria-live="polite">
     <div class="top"><span>⏪ <b>تسجيل</b> <span id="pbWhen"></span></span><span id="pbSpeedTag"></span></div>
@@ -1048,6 +1072,32 @@ function renderCam(o) {
   al.disabled = o.flash === false || o.flashUnit === false;
   $('camSave').disabled = !o.camTemp;
 }
+// v2.9: quick bar over the pinned picture mirrors the buttons below it
+(function () {
+  const proxy = (q, id) => { $(q).onclick = () => { const b = $(id); if (!b.disabled) b.click(); }; };
+  proxy('qBell', 'bell'); proxy('qTorch', 'torch'); proxy('qSnap', 'snap');
+  const nudge = (dir) => {
+    const r = $('zoomRange');
+    if (r.disabled) return;
+    const v = Math.min(Number(r.max), Math.max(Number(r.min), Number(r.value) + dir * 0.5));
+    r.value = String(v);
+    r.dispatchEvent(new Event('input'));
+    r.dispatchEvent(new Event('change'));
+  };
+  $('qZm').onclick = () => nudge(-1);
+  $('qZp').onclick = () => nudge(1);
+  setInterval(() => {
+    for (const [q, id] of [['qBell', 'bell'], ['qTorch', 'torch'], ['qSnap', 'snap']]) {
+      $(q).disabled = $(id).disabled;
+    }
+    $('qTorch').classList.toggle('active', $('torch').classList.contains('active'));
+    const r = $('zoomRange');
+    $('qZm').disabled = $('qZp').disabled = r.disabled;
+    $('qZl').textContent = zf(Number(r.value)) + '×';
+  }, 500);
+  const hh = () => document.documentElement.style.setProperty('--hh', document.querySelector('header').offsetHeight + 'px');
+  hh(); addEventListener('resize', hh); setTimeout(hh, 600);
+})();
 $('zoomRange').addEventListener('input', () => {
   zoomDragging = true;
   $('camNow').textContent = '🔍 ' + zf(Number($('zoomRange').value)) + '×';
