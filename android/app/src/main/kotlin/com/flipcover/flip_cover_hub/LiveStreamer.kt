@@ -1,8 +1,14 @@
 package com.flipcover.flip_cover_hub
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import androidx.camera.core.ImageProxy
+import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.AudioSource
@@ -192,6 +198,9 @@ class LiveStreamer(ctx: Context, private val host: Host, private val standbyOnly
         var screenHigh = false
         var screenTask: ScheduledFuture<*>? = null
         var screenFrameSeq = 0
+        @Volatile var micOn = false
+        var micThread: Thread? = null
+        var audioSeq = 0
         var rfId = ""
         var rfName = ""
         var rfParts: Array<ByteArray?>? = null
@@ -948,6 +957,8 @@ class LiveStreamer(ctx: Context, private val host: Host, private val standbyOnly
                 text == "screen:1" -> startScreenStream(s, high = false)
                 text == "screen:hq" -> startScreenStream(s, high = true)
                 text == "screen:0" -> stopScreenStream(s)
+                text == "mic:1" -> startMicStream(s)
+                text == "mic:0" -> stopMicStream(s)
                 text.startsWith("rmt:") -> handleRemoteInput(s, text)
             }
         }
@@ -1007,6 +1018,63 @@ class LiveStreamer(ctx: Context, private val host: Host, private val standbyOnly
         s.screenOn = false
         s.screenTask?.cancel(false)
         s.screenTask = null
+    }
+
+    /** The "🎧 مايك مباشر" live-listen button, over the slim DataChannel path (the LAN path has
+     *  its own copy of this in LanRemoteServer; this one is what answers when the viewer and this
+     *  phone are not on the same network, so the direct TCP socket never connects). */
+    private fun startMicStream(s: Session) {
+        if (s.micOn) return
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            sendDc(s, note("⚠️ فعّل إذن المايك على الموبايل التاني"))
+            return
+        }
+        s.micOn = true
+        s.micThread = Thread({
+            val sr = 16000
+            val minBuf = AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(3200)
+            var rec: AudioRecord? = null
+            try {
+                rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2)
+                if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                    rec.release()
+                    rec = AudioRecord(MediaRecorder.AudioSource.MIC, sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2)
+                }
+                if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                    post { if (live(s)) sendDc(s, note("⚠️ المايك مشغول بتطبيق تاني")) }
+                    return@Thread
+                }
+                rec.startRecording()
+                post { if (live(s)) sendDc(s, note("🎧 بدأ الاستماع المباشر بالمايك (بدون كاميرا)")) }
+                val pcm = ByteArray(1920) // ~60ms at 16kHz 16-bit mono
+                while (s.micOn && live(s)) {
+                    val dc = s.dc ?: break
+                    if (dc.state() != DataChannel.State.OPEN) break
+                    val r = rec.read(pcm, 0, pcm.size)
+                    if (r <= 0) { if (r < 0) break else continue }
+                    val head = "au:${++s.audioSeq}\n".toByteArray(Charsets.US_ASCII)
+                    val pkt = ByteArray(head.size + r)
+                    System.arraycopy(head, 0, pkt, 0, head.size)
+                    System.arraycopy(pcm, 0, pkt, head.size, r)
+                    try {
+                        if (dc.bufferedAmount() < 350_000L) dc.send(DataChannel.Buffer(ByteBuffer.wrap(pkt), true))
+                    } catch (_: Exception) {
+                        break
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                s.micOn = false
+                try { rec?.stop() } catch (_: Exception) {}
+                try { rec?.release() } catch (_: Exception) {}
+            }
+        }, "fg-rtc-mic").apply { isDaemon = true; start() }
+    }
+
+    private fun stopMicStream(s: Session) {
+        s.micOn = false
+        try { s.micThread?.interrupt() } catch (_: Exception) {}
+        s.micThread = null
     }
 
     private fun handleRemoteInput(s: Session, cmd: String) {
@@ -1307,6 +1375,7 @@ class LiveStreamer(ctx: Context, private val host: Host, private val standbyOnly
         sessions.remove(s.sid)
         s.tasks.forEach { it?.cancel(false) }
         stopScreenStream(s)
+        stopMicStream(s)
         stopPlayback(s)
         releasePtt(s)
         try {
