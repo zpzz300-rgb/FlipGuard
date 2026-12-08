@@ -283,6 +283,17 @@ List<SNode> buildSettingsTree() => [
       ]),
       SNode.toggle('بلّغني لو الشاحن اتشال أو اتوصل', 'alertPower', true),
     ]),
+    SNode.group('زحمة المحل وعدد الناس', Icons.groups, [
+      SNode.toggle('ابعتلي لما المحل يزحم', 'crowdAlert', false, sub: 'رسالة لما العدد يوصل للحد اللي تختاره'),
+      SNode.choice('العدد اللي يعتبر زحمة', 'crowdThreshold', 6, [
+        (4, '4 أشخاص'),
+        (5, '5 أشخاص'),
+        (6, '6 أشخاص'),
+        (8, '8 أشخاص'),
+        (10, '10 أشخاص'),
+      ], visible: (m) => m.cctv['crowdAlert'] == true),
+      SNode.toggle('ابعتلي عدد الناس كل ساعة', 'countReport', false, sub: 'أقصى عدد أشخاص اتشافوا في المحل في الساعة اللي فاتت'),
+    ]),
     SNode.group('الصوت في المكان', Icons.campaign, [
       SNode.toggle(
         'اسمح بالكلام والجرس من بعيد',

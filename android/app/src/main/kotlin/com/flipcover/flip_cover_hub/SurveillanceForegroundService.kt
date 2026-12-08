@@ -307,6 +307,9 @@ class SurveillanceForegroundService : LifecycleService() {
     private var visitActive = false
     private var visitShots = 0
     private var lastShotMs = 0L
+    private var lastCrowdAlertMs = 0L
+    private var maxCountThisHour = 0
+    private var lastCountReportHour = -1
 
     @Volatile
     private var shotBusy = false
@@ -1196,6 +1199,35 @@ class SurveillanceForegroundService : LifecycleService() {
         }
     }
 
+    /** Sends a Telegram alert when the shop gets crowded (at most once per cooldown). */
+    private fun maybeSendCrowdAlert(seen: Int, now: Long) {
+        if (!CctvPrefs.crowdAlert(this) || !CctvPrefs.alertsArmed(this) || !CctvPrefs.telegramReady(this)) return
+        if (seen < CctvPrefs.crowdThreshold(this)) return
+        if (now - lastCrowdAlertMs < CctvPrefs.crowdCooldownMs(this)) return
+        lastCrowdAlertMs = now
+        val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
+        val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+        sendTelegramAlert("👥 زحمة في $label: $seen شخص دلوقتي — $time")
+        DailyStats.event(this, "👥", "زحمة: $seen شخص")
+    }
+
+    /** Sends the peak person-count seen in the hour that just ended (checked every 15 s). */
+    private fun maybeSendHourlyCount() {
+        if (!CctvPrefs.countReport(this) || !CctvPrefs.telegramReady(this)) return
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        if (hour == lastCountReportHour) return
+        val wasTracking = lastCountReportHour != -1
+        val peak = maxCountThisHour
+        lastCountReportHour = hour
+        maxCountThisHour = 0
+        if (!wasTracking) return // don't fire on the very first check after a (re)start
+        val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
+        sendTelegramAlert(
+            if (peak > 0) "👥 أقصى عدد أشخاص في $label الساعة اللي فاتت: $peak"
+            else "👥 $label: محدش اتشاف الساعة اللي فاتت"
+        )
+    }
+
     /** Today's summary for Telegram (daily at the chosen hour, or /report). */
     private fun reportText(): String {
         val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
@@ -1308,6 +1340,8 @@ class SurveillanceForegroundService : LifecycleService() {
         val mask = currentZones()
         val seen = people.count { mask == null || boxInZone(it.box, mask) }
         if (seen == 0) return
+        if (seen > maxCountThisHour) maxCountThisHour = seen
+        maybeSendCrowdAlert(seen, now)
         ActivityLog.person(this, now, seen)
         if (now - lastPersonMs > VISIT_GAP_MS) {
             DailyStats.add(this, DailyStats.VISITS)
@@ -1771,6 +1805,7 @@ class SurveillanceForegroundService : LifecycleService() {
                             RecordingIndicator.setActive(this, "cctv", true)
                             updateNotification(
                                 (if (thermalLow) "🌡️ سخن: بيسجل بجودة أقل" else "يسجل في الخلفية") +
+                                    " ${CctvPrefs.captureModeLabel(CctvPrefs.captureMode(this))}" +
                                     " ($qualityStr • ${fps}fps) | مقطع #$chunksRecorded | ${"%.1f".format(currentTempC)}°C"
                             )
                             handler.removeCallbacks(chunkRollRunnable)
@@ -1884,6 +1919,7 @@ class SurveillanceForegroundService : LifecycleService() {
         currentTempC = tenths / 10.0
         DailyStats.temp(this, currentTempC)
         maybeSendDailyReport()
+        maybeSendHourlyCount()
         val thermalStatus = systemThermalStatus()
 
         val cfg = CctvPrefs.getConfig(this)

@@ -68,6 +68,9 @@ class FlipRemoteAccessibility : AccessibilityService() {
         fun syncStandby(ctx: Context) {
             instance?.refreshStandbyLive(ctx)
         }
+
+        private const val WATCHDOG_INTERVAL_MS = 120_000L
+        private const val WATCHDOG_RECHECK_MS = 10_000L
     }
 
     private val capExec = Executors.newSingleThreadExecutor { r ->
@@ -78,11 +81,52 @@ class FlipRemoteAccessibility : AccessibilityService() {
     private var standbyLive: LiveStreamer? = null
     private var standbySig: String? = null
 
+    private val watchdogHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val watchdogRunnable = object : Runnable {
+        override fun run() {
+            checkCctvWatchdog()
+            watchdogHandler.postDelayed(this, WATCHDOG_INTERVAL_MS)
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         LanRemoteServer.ensureStarted(this)
         refreshStandbyLive(this)
+        watchdogHandler.removeCallbacks(watchdogRunnable)
+        watchdogHandler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS)
+    }
+
+    /**
+     * The process can die silently (e.g. the system reclaiming memory) with no crash log and
+     * no heat-protection pause. Android's own sticky-service restart often can't bring a
+     * foreground camera service back from the background, so recording just stays off. This
+     * service restarts quickly after a process death (bound accessibility services are
+     * re-bound promptly), so it periodically checks CCTV is actually alive when it should be.
+     */
+    private fun checkCctvWatchdog() {
+        if (!CctvPrefs.shouldCctvRun(this)) return
+        if (SurveillanceForegroundService.isServiceRunning) return
+        android.util.Log.w("FlipGuard", "watchdog: CCTV should be running but isn't — restarting")
+        sendWatchdogAlert("⚠️ التسجيل وقف من غير سبب واضح (مش سخونة) — بحاول أرجّعه تاني…")
+        ScheduleAlarmReceiver.startCctvReliably(this)
+        watchdogHandler.postDelayed({
+            sendWatchdogAlert(
+                if (SurveillanceForegroundService.isServiceRunning) "✅ رجع يسجل تاني"
+                else "❌ مقدرتش أرجّع التسجيل لوحدي، لازم تتأكد من الموبايل بنفسك"
+            )
+        }, WATCHDOG_RECHECK_MS)
+    }
+
+    private fun sendWatchdogAlert(text: String) {
+        val token = CctvPrefs.tgToken(this)
+        val chatId = CctvPrefs.tgChatId(this)
+        if (token.isEmpty() || chatId.isEmpty()) return
+        try {
+            capExec.execute { TelegramBot.sendText(token, chatId, text) }
+        } catch (_: Exception) {
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -98,6 +142,7 @@ class FlipRemoteAccessibility : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        watchdogHandler.removeCallbacksAndMessages(null)
         stopStandbyLive()
         if (instance === this) instance = null
         try {

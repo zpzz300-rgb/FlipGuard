@@ -83,6 +83,10 @@ object CctvPrefs {
     private const val KEY_ALLOW_FLASH = "rc_allow_flash"
     private const val KEY_ARMED = "rc_armed"
     private const val KEY_TG_OFFSET = "rc_tg_offset"
+    private const val KEY_CROWD_ALERT = "rc_crowd_alert"
+    private const val KEY_CROWD_THRESHOLD = "rc_crowd_threshold"
+    private const val KEY_CROWD_COOLDOWN = "rc_crowd_cooldown_s"
+    private const val KEY_COUNT_REPORT = "rc_count_report"
 
     // Live view from a web link (WebRTC, signalled through ntfy.sh, end-to-end encrypted)
     private const val KEY_LIVE = "live_enabled"
@@ -177,6 +181,9 @@ object CctvPrefs {
             "talkVolume" to p.getInt(KEY_TALK_VOLUME, 85),
             "allowFlash" to p.getBoolean(KEY_ALLOW_FLASH, true),
             "alertsArmed" to p.getBoolean(KEY_ARMED, true),
+            "crowdAlert" to p.getBoolean(KEY_CROWD_ALERT, false),
+            "crowdThreshold" to p.getInt(KEY_CROWD_THRESHOLD, 6),
+            "countReport" to p.getBoolean(KEY_COUNT_REPORT, false),
             "liveEnabled" to p.getBoolean(KEY_LIVE, false),
             "liveAudio" to p.getBoolean(KEY_LIVE_AUDIO, true),
             "liveSaver" to p.getBoolean(KEY_LIVE_SAVER, false),
@@ -370,6 +377,10 @@ object CctvPrefs {
     fun setTalkVolume(ctx: Context, pct: Int) = prefs(ctx).edit().putInt(KEY_TALK_VOLUME, pct.coerceIn(5, 100)).apply()
     fun allowFlash(ctx: Context) = prefs(ctx).getBoolean(KEY_ALLOW_FLASH, true)
     fun alertsArmed(ctx: Context) = prefs(ctx).getBoolean(KEY_ARMED, true)
+    fun crowdAlert(ctx: Context) = prefs(ctx).getBoolean(KEY_CROWD_ALERT, false)
+    fun crowdThreshold(ctx: Context) = prefs(ctx).getInt(KEY_CROWD_THRESHOLD, 6).coerceIn(2, 50)
+    fun crowdCooldownMs(ctx: Context) = prefs(ctx).getInt(KEY_CROWD_COOLDOWN, 600).coerceIn(60, 3600) * 1000L
+    fun countReport(ctx: Context) = prefs(ctx).getBoolean(KEY_COUNT_REPORT, false)
 
     // v2.4: the camera's own zoom (0.5 = wide lens on phones that have one) and the light
     // that switches on by itself in the dark while someone watches or something moves.
@@ -423,6 +434,9 @@ object CctvPrefs {
         (map["talkVolume"] as? Number)?.let { ed.putInt(KEY_TALK_VOLUME, it.toInt()) }
         (map["allowFlash"] as? Boolean)?.let { ed.putBoolean(KEY_ALLOW_FLASH, it) }
         (map["alertsArmed"] as? Boolean)?.let { ed.putBoolean(KEY_ARMED, it) }
+        (map["crowdAlert"] as? Boolean)?.let { ed.putBoolean(KEY_CROWD_ALERT, it) }
+        (map["crowdThreshold"] as? Number)?.let { ed.putInt(KEY_CROWD_THRESHOLD, it.toInt().coerceIn(2, 50)) }
+        (map["countReport"] as? Boolean)?.let { ed.putBoolean(KEY_COUNT_REPORT, it) }
         (map["liveEnabled"] as? Boolean)?.let { ed.putBoolean(KEY_LIVE, it) }
         (map["liveAudio"] as? Boolean)?.let { ed.putBoolean(KEY_LIVE_AUDIO, it) }
         (map["liveSaver"] as? Boolean)?.let { ed.putBoolean(KEY_LIVE_SAVER, it) }
