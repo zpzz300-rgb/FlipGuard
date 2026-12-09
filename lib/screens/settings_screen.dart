@@ -382,6 +382,23 @@ List<SNode> buildSettingsTree() => [
       (20, '20%'),
       (30, '30%'),
     ], visible: (m) => m.cctv['lowBatteryStop'] != false),
+    SNode.choice(
+      'توفير وقت الهدوء',
+      'idleSaver',
+      'battery',
+      [
+        ('battery', 'لما يبقى مش على الشاحن'),
+        ('always', 'دايماً'),
+        ('off', 'مقفول'),
+      ],
+      sub: 'لو مفيش حركة شوية، يوقف التسجيل والكاميرا تفضل تراقب بأقل استهلاك. أول ما حد يتحرك يرجع يسجل على طول',
+    ),
+    SNode.choice('بعد هدوء قد إيه', 'idleSaverMin', 10, [
+      (5, '5 دقايق'),
+      (10, '10 دقايق'),
+      (20, '20 دقيقة'),
+      (30, 'نص ساعة'),
+    ], visible: (m) => m.cctv['idleSaver'] != 'off'),
   ]),
   SNode.group('النسخ على Google Drive', Icons.cloud_upload, sub: 'نسخة من التسجيلات برّه الموبايل', [
     SNode.action('اربط حساب جوجل', Icons.login, (c, m) async {

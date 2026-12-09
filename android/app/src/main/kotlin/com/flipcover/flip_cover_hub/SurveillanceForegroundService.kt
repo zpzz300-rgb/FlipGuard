@@ -262,6 +262,10 @@ class SurveillanceForegroundService : LifecycleService() {
     private var boundCamera: Camera? = null
     private var bot: TelegramBot? = null
     private var isRemotePause = false
+    // Nobody around for a while: no clip, camera kept at its lowest just to notice motion.
+    private var isIdleSaver = false
+    private var lastSaverMsgMs = 0L
+    private var saverWakeUntil = 0L
     private var lastAlertMs = 0L
     private var cameraReadyMs = 0L
     private var lastCharging: Boolean? = null
@@ -580,7 +584,8 @@ class SurveillanceForegroundService : LifecycleService() {
 
     private fun wantsMotion(): Boolean {
         val motionOnly = CctvPrefs.getConfig(this)["motionOnly"] as? Boolean ?: false
-        return motionOnly || (CctvPrefs.motionAlert(this) && CctvPrefs.telegramReady(this)) || CctvPrefs.faceShots(this)
+        return motionOnly || (CctvPrefs.motionAlert(this) && CctvPrefs.telegramReady(this)) || CctvPrefs.faceShots(this) ||
+            CctvPrefs.idleSaver(this) != "off"
     }
 
     private fun wantsAnalysis(): Boolean = wantsMotion() || CctvPrefs.liveEnabled(this)
@@ -726,6 +731,7 @@ class SurveillanceForegroundService : LifecycleService() {
         override fun onViewerChanged(watching: Boolean) {
             handler.post {
                 viewerWatching = watching
+                if (watching) exitIdleSaver("حد فتح البث")
                 if (isServiceRunning) updateNotification(currentStatusText)
                 handler.removeCallbacks(camRevert)
                 if (!watching) {
@@ -1140,6 +1146,7 @@ class SurveillanceForegroundService : LifecycleService() {
             isCoolingPause -> "🌡️ وقفة تبريد"
             thermalLow && activeRecording != null -> "🔴 بيسجل بجودة أقل عشان سخن (مقطع #$chunksRecorded)"
             isLowBatteryPause -> "🔋 وقفة بطارية ضعيفة"
+            isIdleSaver -> "😴 توفير: مفيش حركة، هيسجل أول ما حد يتحرك"
             activeRecording != null -> "🔴 بيسجل (مقطع #$chunksRecorded)"
             else -> "👀 مستني حركة"
         }
@@ -1492,6 +1499,10 @@ class SurveillanceForegroundService : LifecycleService() {
             startAudioPiece()
             return
         }
+        if (isIdleSaver) {
+            startIdleSaverCamera()
+            return
+        }
         val cfg = CctvPrefs.getConfig(this)
         // The viewer may have switched to the other camera for now (v2.4).
         val lensKey = remoteFront?.let { if (it) "front" else "back_main" } ?: (cfg["lensKey"] as? String ?: "back_main")
@@ -1700,6 +1711,137 @@ class SurveillanceForegroundService : LifecycleService() {
         stampOverlay = null
     }
 
+    // ---- idle saver -----------------------------------------------------------------
+
+    private fun idleSaverWanted(plugged: Boolean): Boolean = when (CctvPrefs.idleSaver(this)) {
+        "always" -> true
+        "battery" -> !plugged
+        else -> false
+    }
+
+    /** Called every tick: no motion for the set minutes -> stop recording; charger/setting change -> back. */
+    private fun maybeIdleSaver(plugged: Boolean, now: Long) {
+        if (isStopping || audioMode()) return
+        val wanted = idleSaverWanted(plugged)
+        if (isIdleSaver) {
+            if (!wanted) exitIdleSaver(if (plugged) "الشاحن اتوصل" else "التوفير اتقفل")
+            return
+        }
+        if (!wanted || !analysisBound || boundCamera == null || viewerWatching) return
+        if (isCoolingPause || isLowBatteryPause || isRemotePause || isRebinding) return
+        val idleMs = TimeUnit.MINUTES.toMillis(CctvPrefs.idleSaverMin(this).toLong())
+        if (now - lastMotionMs < idleMs || now - cameraReadyMs < idleMs) return
+        enterIdleSaver(plugged)
+    }
+
+    private fun enterIdleSaver(plugged: Boolean) {
+        isIdleSaver = true
+        val min = CctvPrefs.idleSaverMin(this)
+        log("idle saver on: no motion for ${min}m")
+        DailyStats.event(this, "😴", "توفير: مفيش حركة من $min دقيقة")
+        val now = System.currentTimeMillis()
+        if (CctvPrefs.alertPower(this) && now - lastSaverMsgMs > 2 * 3_600_000L) {
+            lastSaverMsgMs = now
+            val level = (getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
+                .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            sendTelegramAlert(
+                "😴 مفيش حركة من $min دقيقة في ${CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }}: " +
+                    "وقفت التسجيل ${if (plugged) "عشان الحرارة والبطارية" else "عشان البطارية ($level% ومش على الشاحن)"}. " +
+                    "الكاميرا لسه بتراقب، وأول ما حد يتحرك هيرجع يسجل على طول."
+            )
+        }
+        startHeadlessCameraAfterStop()
+    }
+
+    private fun exitIdleSaver(why: String) {
+        if (!isIdleSaver) return
+        isIdleSaver = false
+        saverWakeUntil = System.currentTimeMillis() + 8_000L
+        log("idle saver off: $why")
+        DailyStats.event(this, "🎬", "رجع يسجل: $why")
+        startHeadlessCamera()
+    }
+
+    /** Lowest-power watch: small analysis frames at the slowest frame rate, plus stills for /snap. */
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun startIdleSaverCamera() {
+        val cfg = CctvPrefs.getConfig(this)
+        val lensKey = remoteFront?.let { if (it) "front" else "back_main" } ?: (cfg["lensKey"] as? String ?: "back_main")
+        val providerFuture = ProcessCameraProvider.getInstance(this)
+        providerFuture.addListener({
+            if (isStopping || !isIdleSaver) return@addListener
+            try {
+                val provider = providerFuture.get()
+                cameraProvider = provider
+                provider.unbindAll()
+                closeStamp()
+                videoCapture = null
+                val selector = if (lensKey == "front") CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                val ab = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setResolutionStrategy(
+                                ResolutionStrategy(Size(320, 240), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
+                            )
+                            .build()
+                    )
+                slowestFrameRate(provider, selector)?.let {
+                    Camera2Interop.Extender(ab).setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it)
+                }
+                val analysis = ab.build().also {
+                    it.setAnalyzer(analysisExecutor) { img ->
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastLumaMs > 2_000L) {
+                            lastLumaMs = nowMs
+                            try {
+                                if (!torchOn) sceneLuma = meanLuma(img)
+                            } catch (_: Throwable) {
+                            }
+                            handler.post { autoLightStep() }
+                        }
+                        try {
+                            analyzeMotion(img)
+                        } catch (_: Throwable) {
+                        } finally {
+                            img.close()
+                        }
+                    }
+                }
+                val still = ImageCapture.Builder()
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                    .build()
+                prevMotionGrid = null
+                val cam = try {
+                    provider.bindToLifecycle(this, selector, analysis, still).also { imageCapture = still }
+                } catch (_: Exception) {
+                    imageCapture = null
+                    provider.unbindAll()
+                    provider.bindToLifecycle(this, selector, analysis)
+                }
+                boundCamera = cam
+                analysisBound = true
+                analysisForLive = false
+                cameraReadyMs = System.currentTimeMillis()
+                if (torchOn) try { cam.cameraControl.enableTorch(true) } catch (_: Exception) {}
+                applyZoom(cam)
+                RecordingIndicator.setActive(this, "cctv", false)
+                updateNotification("😴 توفير: مفيش حركة — بيراقب من غير تسجيل، وأول حركة يرجع يسجل")
+            } catch (e: Exception) {
+                scheduleAutoRecovery("تعذر تشغيل كاميرا التوفير (${e.message})")
+            }
+        }, serviceExecutor)
+    }
+
+    private fun slowestFrameRate(provider: ProcessCameraProvider, selector: CameraSelector): Range<Int>? {
+        return try {
+            provider.getCameraInfo(selector).supportedFrameRateRanges
+                .minWithOrNull(compareBy<Range<Int>>({ it.upper }, { it.lower }))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     // ---- sound-only mode ------------------------------------------------------------
 
     private fun audioMode() = CctvPrefs.captureMode(this) == "audio"
@@ -1752,11 +1894,18 @@ class SurveillanceForegroundService : LifecycleService() {
     @SuppressLint("MissingPermission")
     private fun startNewChunk() {
         if (isStopping || isCoolingPause || isLowBatteryPause || isRemotePause || isRebinding) return
+        if (isIdleSaver) {
+            // Motion while saving: switch back to full recording (ignore exposure settling just after binding).
+            if (System.currentTimeMillis() - cameraReadyMs > 3_000L) exitIdleSaver("حركة")
+            return
+        }
         if (audioMode()) {
             startAudioPiece()
             return
         }
         val vid = videoCapture ?: run {
+            // More motion frames while the full camera is still being bound after the saver: not an error.
+            if (System.currentTimeMillis() < saverWakeUntil) return
             scheduleAutoRecovery("الكاميرا غير مهيأة")
             return
         }
@@ -1968,6 +2117,9 @@ class SurveillanceForegroundService : LifecycleService() {
                 else "🔌 الشاحن اتشال من ${CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }}! اتأكد إن محدش بيلعب في الكاميرا"
             )
         }
+
+        // EXTRA_PLUGGED, not isCharging: battery protection stops charging at its limit while still plugged in.
+        maybeIdleSaver((battIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0, nowMs)
 
         if (thermalGuard) {
             // Two steps, like easing off the accelerator instead of parking the car:
