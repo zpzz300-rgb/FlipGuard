@@ -46,6 +46,15 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         const val BTN_MODE_AV = "🎬 صوت وصورة"
         const val BTN_MODE_AUDIO = "🎧 صوت بس"
         const val BTN_MODE_VIDEO = "🎥 صورة بس"
+        const val BTN_TALK = "🎙️ كلّمني"
+        const val BTN_TALK_CALL = "📣 ناديه يرد دلوقتي"
+        const val BTN_TALK_END = "❌ خلّصت كلام"
+        val TALK_SECS = listOf(15, 30, 60)
+        private const val TALK_IDLE_MS = 15 * 60_000L
+        private val MAIN_BUTTONS = setOf(
+            BTN_SNAP, BTN_SNAP_FLASH, BTN_BELL, BTN_STATUS, BTN_TORCH_ON, BTN_TORCH_OFF,
+            BTN_ARM, BTN_DISARM, BTN_LIVE, BTN_MODE_AV, BTN_MODE_AUDIO, BTN_MODE_VIDEO, BTN_TALK
+        )
 
         private fun api(token: String, method: String) = URL("https://api.telegram.org/bot$token/$method")
 
@@ -108,10 +117,52 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             }
         }
 
+        /** Uploads a recorded reply: as a voice note (ogg/opus or m4a), else as a plain audio file. */
+        fun sendVoice(token: String, chatId: String, file: File, caption: String, markup: String? = null): Boolean {
+            fun upload(method: String, field: String): Boolean = try {
+                val boundary = "----FlipGuard${System.nanoTime()}"
+                val conn = api(token, method).openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.connectTimeout = 10000
+                conn.readTimeout = 90000
+                conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                val mime = if (file.name.endsWith(".ogg")) "audio/ogg" else "audio/mp4"
+                DataOutputStream(conn.outputStream).use { out ->
+                    fun part(name: String, value: String) {
+                        out.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n")
+                        out.write(value.toByteArray(Charsets.UTF_8))
+                        out.writeBytes("\r\n")
+                    }
+                    part("chat_id", chatId)
+                    part("caption", caption)
+                    if (markup != null) part("reply_markup", markup)
+                    out.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"$field\"; filename=\"${file.name}\"\r\nContent-Type: $mime\r\n\r\n")
+                    file.inputStream().use { it.copyTo(out) }
+                    out.writeBytes("\r\n--$boundary--\r\n")
+                }
+                val ok = conn.responseCode in 200..299
+                conn.disconnect()
+                ok
+            } catch (_: Exception) {
+                false
+            }
+            return upload("sendVoice", "voice") || upload("sendAudio", "audio")
+        }
+
+        /** The keyboard while "كلّمني" is on: reply length, call them now, done. */
+        fun talkKeyboardJson(sec: Int): String {
+            val rows = JSONArray()
+            fun row(vararg b: String) = rows.put(JSONArray().apply { b.forEach { put(JSONObject().put("text", it)) } })
+            row(*TALK_SECS.map { (if (it == sec) "✅ " else "") + "$it ثانية" }.toTypedArray())
+            row(BTN_TALK_CALL, BTN_TALK_END)
+            return JSONObject().put("keyboard", rows).put("resize_keyboard", true).put("is_persistent", true).toString()
+        }
+
         fun keyboardJson(): String {
             val rows = JSONArray()
             fun row(vararg b: String) = rows.put(JSONArray().apply { b.forEach { put(JSONObject().put("text", it)) } })
-            row(BTN_LIVE)
+            row(BTN_LIVE, BTN_TALK)
             row(BTN_SNAP, BTN_SNAP_FLASH)
             row(BTN_BELL, BTN_STATUS)
             row(BTN_TORCH_ON, BTN_TORCH_OFF)
@@ -157,6 +208,13 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
     private val token get() = CctvPrefs.tgToken(ctx)
     private val chatId get() = CctvPrefs.tgChatId(ctx)
 
+    // "كلّمني": while on, each voice note (or typed line) is heard in the shop, then their reply is recorded and sent back.
+    @Volatile
+    private var talkUntil = 0L
+    @Volatile
+    private var talkBusy = false
+    private val talkOn get() = System.currentTimeMillis() < talkUntil
+
     fun start() {
         if (running) return
         if (token.isEmpty() || chatId.isEmpty() || !CctvPrefs.remoteEnabled(ctx)) return
@@ -200,6 +258,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                         "light_on" to "نوّر الفلاش",
                         "light_off" to "طفّي الفلاش",
                         "say" to "الموبايل يقول كلام: /say اهلا",
+                        "talk" to "كلّمني: رسالتك تتسمع وردّهم يوصلك",
                         "audio" to "صوت بس (الكاميرا تتقفل)",
                         "video" to "صورة بس (من غير مايك)",
                         "av" to "صوت وصورة",
@@ -276,7 +335,12 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             saveAdhan(voice.optString("file_id"), voice.optLong("file_size", 0))
             return
         }
-        if (voice != null && (caption.contains("امر") || caption.contains("أمر") || caption.lowercase().contains("cmd") || BotBrain.voiceMode(ctx))) {
+        val isOrder = caption.contains("امر") || caption.contains("أمر") || caption.lowercase().contains("cmd")
+        if (voice != null && talkOn && !isOrder) {
+            talkTurn(voice.optString("file_id"), voice.optLong("file_size", 0), null)
+            return
+        }
+        if (voice != null && (isOrder || BotBrain.voiceMode(ctx))) {
             voiceOrder(voice.optString("file_id"), voice.optLong("file_size", 0))
             return
         }
@@ -289,6 +353,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         if (text.isEmpty()) return
         val cmd = text.substringBefore(' ').substringBefore('@').lowercase()
         val arg = text.substringAfter(' ', "").trim()
+        if (handleTalkText(text, cmd, arg)) return
         when {
             text == BTN_LIVE || cmd == "/live" || text == "بث" -> {
                 val link = handler.liveLink()
@@ -462,24 +527,137 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         sendPhoto(token, chatId, jpeg, "📸 ${CctvPrefs.camLabel(ctx).ifBlank { "FlipGuard" }}")
     }
 
-    private fun playVoice(fileId: String, size: Long) {
-        if (!CctvPrefs.allowTalk(ctx)) return send("الصوت من بعيد مقفول من إعدادات التطبيق")
-        if (size > 8_000_000) return send("الرسالة الصوتية كبيرة. ابعت رسالة أقصر من دقيقتين")
+    /** Sends [text] with the "كلّمني" keyboard (or the main one when talk mode is off). */
+    private fun sendTalk(text: String) {
         val t = token
-        val info = post(t, "getFile", mapOf("file_id" to fileId)) ?: return send("ما قدرتش أنزّل الرسالة")
-        val path = info.optJSONObject("result")?.optString("file_path") ?: return send("ما قدرتش أنزّل الرسالة")
+        val c = chatId
+        val markup = if (talkOn) talkKeyboardJson(CctvPrefs.talkReplySec(ctx)) else keyboardJson()
+        Thread { post(t, "sendMessage", mapOf("chat_id" to c, "text" to text, "reply_markup" to markup)) }.start()
+    }
+
+    /** The "كلّمني" buttons and /talk. Returns true when [text] was one of them. */
+    private fun handleTalkText(text: String, cmd: String, arg: String): Boolean {
+        val now = System.currentTimeMillis()
+        val secBtn = TALK_SECS.firstOrNull { text == "$it ثانية" || text == "✅ $it ثانية" }
+        when {
+            text == BTN_TALK || (cmd == "/talk" && arg.isEmpty()) -> {
+                if (!CctvPrefs.allowTalk(ctx)) { send("الصوت من بعيد مقفول من إعدادات التطبيق"); return true }
+                talkUntil = now + TALK_IDLE_MS
+                val sec = CctvPrefs.talkReplySec(ctx)
+                sendTalk(
+                    "🎙️ وضع الكلام شغال\n" +
+                        "• ابعت رسالة صوتية (أو اكتب كلام): تتسمع في المحل، وبعدها الموبايل يقول \"${CctvPrefs.talkName(ctx)} مستني ردك\" ويصفّر.\n" +
+                        "• يسجّل ردهم $sec ثانية، يصفّر لما الوقت يخلص، ويبعتهولك هنا.\n" +
+                        "• عايز تكمّل؟ ابعت صوتية تانية.\n" +
+                        "اختار مدة الرد من تحت. \"📣 ناديه\" = يسجّل ردهم من غير ما تبعت حاجة.\n" +
+                        "الاسم اللي بيتقال: /talk name أبو فلان"
+                )
+            }
+            cmd == "/talk" && (arg == "off" || arg == "وقف") || text == BTN_TALK_END -> {
+                talkUntil = 0L
+                send("✅ خلّصنا كلام. الأزرار رجعت.", keyboard = true)
+            }
+            cmd == "/talk" && arg.startsWith("name ") || cmd == "/talk" && arg.startsWith("اسم ") -> {
+                CctvPrefs.setTalkName(ctx, arg.substringAfter(' ').trim())
+                sendTalk("تمام، هيقول: \"${CctvPrefs.talkName(ctx)} مستني ردك\"")
+            }
+            cmd == "/talk" && arg.toIntOrNull() != null || secBtn != null && talkOn -> {
+                CctvPrefs.setTalkReplySec(ctx, secBtn ?: arg.toInt())
+                talkUntil = now + TALK_IDLE_MS
+                sendTalk("⏱️ الرد هيبقى ${CctvPrefs.talkReplySec(ctx)} ثانية")
+            }
+            text == BTN_TALK_CALL && talkOn -> talkTurn(null, 0, null)
+            talkOn && !text.startsWith("/") && text !in MAIN_BUTTONS -> talkTurn(null, 0, text)
+            else -> return false
+        }
+        return true
+    }
+
+    private fun secondsWords(s: Int) = when (s) {
+        15 -> "ربع دقيقة"
+        30 -> "نص دقيقة"
+        60 -> "دقيقة"
+        else -> "$s ثانية"
+    }
+
+    /**
+     * One turn of "كلّمني": the owner's voice note (or [say] text) is heard in the shop, the
+     * phone says the owner is waiting, beeps, records their reply, beeps again, and sends it.
+     */
+    private fun talkTurn(fileId: String?, size: Long, say: String?) {
+        if (!CctvPrefs.allowTalk(ctx)) return send("الصوت من بعيد مقفول من إعدادات التطبيق")
+        if (talkBusy) return sendTalk("⏳ لسه بيسجّل الرد اللي فات، استنى ثواني")
+        talkBusy = true
+        talkUntil = System.currentTimeMillis() + TALK_IDLE_MS
+        Thread({
+            try {
+                val sec = CctvPrefs.talkReplySec(ctx)
+                if (fileId != null) {
+                    val f = downloadVoice(fileId, size) ?: return@Thread
+                    val done = java.util.concurrent.CountDownLatch(1)
+                    ShopSpeaker.playFile(ctx, f) { done.countDown() }
+                    done.await(200, java.util.concurrent.TimeUnit.SECONDS)
+                } else if (say != null) {
+                    val rung = java.util.concurrent.CountDownLatch(1)
+                    ShopSpeaker.ringBell(ctx, 1) { rung.countDown() }
+                    rung.await(6, java.util.concurrent.TimeUnit.SECONDS)
+                    ShopSpeaker.sayAndWait(ctx, say)
+                } else {
+                    val rung = java.util.concurrent.CountDownLatch(1)
+                    ShopSpeaker.ringBell(ctx, 1) { rung.countDown() }
+                    rung.await(6, java.util.concurrent.TimeUnit.SECONDS)
+                }
+                ShopSpeaker.sayAndWait(ctx, "${CctvPrefs.talkName(ctx)} مستني ردك. اتكلم بعد الصفارة، معاك ${secondsWords(sec)}")
+                ShopSpeaker.beepStart(ctx)
+                sendTalk("🔴 بيسجّل ردهم دلوقتي ($sec ثانية)…")
+                val reply = TalkRecorder.record(ctx, sec)
+                ShopSpeaker.beepEnd(ctx)
+                if (reply == null) {
+                    sendTalk("المايك ما اشتغلش، ما قدرتش أسجّل الرد")
+                } else {
+                    val ok = sendVoice(
+                        token, chatId, reply,
+                        "🗣️ ردّهم ($sec ثانية). ابعت صوتية تانية تكمّل، أو ❌ خلّصت كلام",
+                        talkKeyboardJson(sec)
+                    )
+                    reply.delete()
+                    if (!ok) sendTalk("اتسجّل الرد بس ما قدرتش أبعته (النت؟)")
+                }
+                DailyStats.event(ctx, "🎙️", "كلّمني: اتسجّل رد $sec ثانية")
+            } catch (_: Exception) {
+            } finally {
+                talkBusy = false
+                talkUntil = System.currentTimeMillis() + TALK_IDLE_MS
+            }
+        }, "FlipGuard-Talk").start()
+    }
+
+    /** Downloads a Telegram voice note to the cache, or tells the owner why not. */
+    private fun downloadVoice(fileId: String, size: Long): File? {
+        if (size > 8_000_000) { send("الرسالة الصوتية كبيرة. ابعت رسالة أقصر من دقيقتين"); return null }
+        val t = token
+        val info = post(t, "getFile", mapOf("file_id" to fileId))
+        val path = info?.optJSONObject("result")?.optString("file_path")
+        if (path.isNullOrEmpty()) { send("ما قدرتش أنزّل الرسالة"); return null }
         val ext = path.substringAfterLast('.', "ogg")
         val f = File(ctx.cacheDir, "tg_voice_${System.currentTimeMillis()}.$ext")
-        try {
+        return try {
             val c = URL("https://api.telegram.org/file/bot$t/$path").openConnection() as HttpURLConnection
             c.connectTimeout = 15000
             c.readTimeout = 60000
             c.inputStream.use { input -> f.outputStream().use { input.copyTo(it) } }
             c.disconnect()
+            f
         } catch (_: Exception) {
             f.delete()
-            return send("ما قدرتش أنزّل الرسالة")
+            send("ما قدرتش أنزّل الرسالة")
+            null
         }
+    }
+
+    private fun playVoice(fileId: String, size: Long) {
+        if (!CctvPrefs.allowTalk(ctx)) return send("الصوت من بعيد مقفول من إعدادات التطبيق")
+        val f = downloadVoice(fileId, size) ?: return
         ShopSpeaker.playFile(ctx, f) { ok ->
             send(if (ok) "🔊 الرسالة اتسمعت في المكان" else "الموبايل ما قدرش يشغّل الرسالة")
         }
@@ -526,6 +704,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         appendLine("استخدم الزراير تحت، أو:")
         appendLine("📺 /live بث مباشر بالصوت والصورة")
         appendLine("🎤 ابعت رسالة صوتية: هتتسمع بصوت عالي في المكان")
+        appendLine("🎙️ كلّمني (/talk): رسالتك تتسمع، وردّهم يتسجّل ويوصلك هنا")
         appendLine("/say كلام: الموبايل يقوله بصوته")
         appendLine("/snap صورة • /flash صورة بالفلاش")
         appendLine("/bell جرس • /status الحالة")

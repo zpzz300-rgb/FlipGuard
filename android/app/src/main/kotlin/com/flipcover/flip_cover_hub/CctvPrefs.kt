@@ -385,6 +385,12 @@ object CctvPrefs {
     fun talkVolume(ctx: Context) = prefs(ctx).getInt(KEY_TALK_VOLUME, 85).coerceIn(5, 100)
     fun setTalkVolume(ctx: Context, pct: Int) = prefs(ctx).edit().putInt(KEY_TALK_VOLUME, pct.coerceIn(5, 100)).apply()
     fun allowFlash(ctx: Context) = prefs(ctx).getBoolean(KEY_ALLOW_FLASH, true)
+
+    // "كلّمني": after the owner's voice note plays in the shop, record the shop's reply.
+    fun talkReplySec(ctx: Context) = prefs(ctx).getInt("talk_reply_sec", 30).coerceIn(5, 120)
+    fun setTalkReplySec(ctx: Context, s: Int) = prefs(ctx).edit().putInt("talk_reply_sec", s.coerceIn(5, 120)).apply()
+    fun talkName(ctx: Context) = prefs(ctx).getString("talk_name", "صاحب المحل") ?: "صاحب المحل"
+    fun setTalkName(ctx: Context, n: String) = prefs(ctx).edit().putString("talk_name", n.take(40)).apply()
     fun alertsArmed(ctx: Context) = prefs(ctx).getBoolean(KEY_ARMED, true)
     fun crowdAlert(ctx: Context) = prefs(ctx).getBoolean(KEY_CROWD_ALERT, false)
     fun crowdThreshold(ctx: Context) = prefs(ctx).getInt(KEY_CROWD_THRESHOLD, 6).coerceIn(2, 50)

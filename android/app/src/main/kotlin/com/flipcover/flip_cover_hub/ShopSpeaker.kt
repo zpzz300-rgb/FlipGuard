@@ -322,6 +322,67 @@ object ShopSpeaker {
         }.start()
     }
 
+    /**
+     * Blocking: reads [text] out loud (no chime) and returns once it has been heard, so a
+     * recording can start right after it without catching the phone's own voice.
+     */
+    fun sayAndWait(ctx: Context, text: String) {
+        val done = java.util.concurrent.CountDownLatch(1)
+        var why: String? = "?"
+        say(ctx, text, chime = false) { why = it; done.countDown() }
+        done.await(45, java.util.concurrent.TimeUnit.SECONDS)
+        if (why == null) return // Gemini's voice: say() already waited for it to finish
+        // The phone's voice returns before it speaks: wait for it to start, then to stop.
+        val until = System.currentTimeMillis() + 20_000
+        Thread.sleep(700)
+        while (System.currentTimeMillis() < until && (tts?.isSpeaking == true || pendingSay.isNotEmpty())) Thread.sleep(150)
+        Thread.sleep(200)
+    }
+
+    /** Blocking: a rising "now talk" beep. */
+    fun beepStart(ctx: Context) = tones(ctx.applicationContext, doubleArrayOf(880.0, 1320.0), intArrayOf(150, 380))
+
+    /** Blocking: a falling "time's up" beep. */
+    fun beepEnd(ctx: Context) = tones(ctx.applicationContext, doubleArrayOf(1320.0, 880.0, 587.0), intArrayOf(160, 160, 520))
+
+    private fun tones(app: Context, freqs: DoubleArray, ms: IntArray) {
+        val rate = 22050
+        val gap = rate * 40 / 1000
+        val pcm = ShortArray(freqs.indices.sumOf { rate * ms[it] / 1000 + gap })
+        var off = 0
+        for (k in freqs.indices) {
+            val n = rate * ms[k] / 1000
+            for (i in 0 until n) {
+                val env = (i / 200.0).coerceAtMost(1.0) * ((n - i) / 600.0).coerceAtMost(1.0)
+                pcm[off + i] = (sin(2 * PI * freqs[k] * i / rate) * env * 0.75 * Short.MAX_VALUE).toInt().toShort()
+            }
+            off += n + gap
+        }
+        beginLoud(app)
+        try {
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(mediaAttrs)
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(rate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(pcm.size * 2)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+            track.write(pcm, 0, pcm.size)
+            track.play()
+            Thread.sleep(pcm.size * 1000L / rate + 120)
+            track.stop()
+            track.release()
+        } catch (_: Exception) {
+        } finally {
+            endLoud(app)
+        }
+    }
+
     /** Plays 16-bit mono PCM out loud at the talk volume, in one piece (no stutter). */
     private fun playPcm(app: Context, p: GeminiVoice.Pcm) {
         // A little silence first: some speakers clip the start of a sound.
