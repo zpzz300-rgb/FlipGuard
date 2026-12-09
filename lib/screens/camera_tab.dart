@@ -75,7 +75,20 @@ class _CameraTabState extends State<CameraTab> {
   int _expMax = 4;
   int _expIndex = 0;
   bool _showSettingsPanel = false;
+  Timer? _panelAutoCollapseTimer;
   String? _statusBanner;
+
+  void _touchPanelActivity() {
+    _panelAutoCollapseTimer?.cancel();
+    if (!_showSettingsPanel && !_showAiPanel) return;
+    _panelAutoCollapseTimer = Timer(const Duration(seconds: 8), () {
+      if (!mounted) return;
+      setState(() {
+        _showSettingsPanel = false;
+        _showAiPanel = false;
+      });
+    });
+  }
 
   @override
   void initState() {
@@ -170,6 +183,7 @@ class _CameraTabState extends State<CameraTab> {
     _countdownTimer?.cancel();
     _videoAutoStopTimer?.cancel();
     _timeLapseTimer?.cancel();
+    _panelAutoCollapseTimer?.cancel();
     _aiTargetsCtrl.dispose();
     _geminiKeyCtrl.dispose();
     super.dispose();
@@ -547,10 +561,13 @@ class _CameraTabState extends State<CameraTab> {
                       Icons.psychology,
                       'AI زوم',
                       _aiAutoZoom || _showAiPanel,
-                      () => setState(() {
-                        _showAiPanel = !_showAiPanel;
-                        _showSettingsPanel = false;
-                      }),
+                      () {
+                        setState(() {
+                          _showAiPanel = !_showAiPanel;
+                          _showSettingsPanel = false;
+                        });
+                        _touchPanelActivity();
+                      },
                     ),
                     const SizedBox(width: 4),
                     _pillButton(
@@ -602,6 +619,7 @@ class _CameraTabState extends State<CameraTab> {
                         _showSettingsPanel = !_showSettingsPanel;
                         _showAiPanel = false;
                       });
+                      _touchPanelActivity();
                     }),
                   ],
                 ),
@@ -773,7 +791,9 @@ class _CameraTabState extends State<CameraTab> {
                 top: 44,
                 left: 8,
                 right: 8,
-                child: Container(
+                child: Listener(
+                  onPointerDown: (_) => _touchPanelActivity(),
+                  child: Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
                     color: const Color(0xFF12181E).withValues(alpha: 0.96),
@@ -861,6 +881,7 @@ class _CameraTabState extends State<CameraTab> {
                     ],
                   ),
                 ),
+                ),
               ),
 
             // Settings Menu (tapping outside closes it)
@@ -869,7 +890,9 @@ class _CameraTabState extends State<CameraTab> {
                 bottom: 122,
                 left: 10,
                 right: 10,
-                child: Container(
+                child: Listener(
+                  onPointerDown: (_) => _touchPanelActivity(),
+                  child: Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
                     color: const Color(0xFF12181E).withValues(alpha: 0.94),
@@ -918,6 +941,7 @@ class _CameraTabState extends State<CameraTab> {
                       ),
                     ],
                   ),
+                ),
                 ),
               ),
 

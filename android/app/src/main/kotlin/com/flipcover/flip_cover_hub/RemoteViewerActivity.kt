@@ -74,6 +74,12 @@ class RemoteViewerActivity : Activity() {
     private lateinit var boostBtn: Button
     private lateinit var talkBtn: Button
     private lateinit var listenBtn: Button
+    private lateinit var botBar: LinearLayout
+    private lateinit var dockPill: Button
+    private val uiHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var panelAutoCollapse: Runnable? = null
+    private var delayedSnapRunnable: Runnable? = null
+    private var botCollapsed = false
     private var client: RemoteSessionClient? = null
     private val aiExec = Executors.newSingleThreadExecutor { r -> Thread(r, "rmt-ai").apply { isDaemon = true } }
 
@@ -201,9 +207,11 @@ class RemoteViewerActivity : Activity() {
             client?.setHighQuality(highQual)
         }
         val wakeBtn = chipButton("☀️", "#5D8A14", 12f) { client?.sendCmd("rmt:nav:wake") }
+        dockPill = chipButton("🎛️ طي", "#263042", 11f) { toggleBotPanel(!botCollapsed) }
 
         topBar.addView(closeBtn)
         topBar.addView(titleBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        topBar.addView(dockPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = 6 })
         topBar.addView(modeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = 6 })
         topBar.addView(multiBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = 6 })
         topBar.addView(qualityBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = 6 })
@@ -271,11 +279,12 @@ class RemoteViewerActivity : Activity() {
 
         root.addView(stage, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        val bot = LinearLayout(this).apply {
+        botBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.WHITE)
             setPadding(14, 10, 14, 16)
         }
+        val bot = botBar
         val row1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -335,6 +344,43 @@ class RemoteViewerActivity : Activity() {
 
         root.addView(bot)
         setContentView(root)
+        scheduleBotAutoCollapse()
+    }
+
+    private fun toggleBotPanel(collapse: Boolean) {
+        botCollapsed = collapse
+        botBar.visibility = if (collapse) View.GONE else View.VISIBLE
+        dockPill.text = if (collapse) "🎛️ قايمة" else "🎛️ طي"
+        if (!collapse) scheduleBotAutoCollapse()
+    }
+
+    private fun scheduleBotAutoCollapse() {
+        panelAutoCollapse?.let { uiHandler.removeCallbacks(it) }
+        val r = Runnable {
+            if (alive && !audioOnlyMode && !botCollapsed) toggleBotPanel(true)
+        }
+        panelAutoCollapse = r
+        uiHandler.postDelayed(r, 9000L)
+    }
+
+    private fun startDelayedSnap(cmd: String, sec: Int = 3) {
+        delayedSnapRunnable?.let { uiHandler.removeCallbacks(it) }
+        var left = sec
+        val r = object : Runnable {
+            override fun run() {
+                if (!alive) return
+                if (left <= 0) {
+                    statusTv.text = "📸 تم التقاط الصورة"
+                    client?.sendCmd(cmd)
+                } else {
+                    statusTv.text = "⏱️ لقطة بعد $left ثواني..."
+                    left--
+                    uiHandler.postDelayed(this, 1000L)
+                }
+            }
+        }
+        delayedSnapRunnable = r
+        uiHandler.post(r)
     }
 
     private fun toggleAudioOnlyMode() {
@@ -358,10 +404,23 @@ class RemoteViewerActivity : Activity() {
     }
 
     private fun promptSnapMenu() {
+        scheduleBotAutoCollapse()
         AlertDialog.Builder(this)
-            .setTitle("📸 لقطة فورية عن بُعد")
-            .setItems(arrayOf("📷 لقطة كاميرا صامتة (بدون فتح بث)", "📱 لقطة شاشة عالية الجودة")) { _, which ->
-                client?.sendCmd(if (which == 0) "rmt:snap_cam" else "rmt:snap_scr")
+            .setTitle("📸 لقطة عن بُعد")
+            .setItems(
+                arrayOf(
+                    "📷 لقطة كاميرا فورية",
+                    "📱 لقطة شاشة فورية",
+                    "⏱️ لقطة كاميرا بعد 3 ثواني (تثبيت القايمة)",
+                    "⏱️ لقطة شاشة بعد 3 ثواني (للقوايم المختفية)"
+                )
+            ) { _, which ->
+                when (which) {
+                    0 -> client?.sendCmd("rmt:snap_cam")
+                    1 -> client?.sendCmd("rmt:snap_scr")
+                    2 -> startDelayedSnap("rmt:snap_cam", 3)
+                    3 -> startDelayedSnap("rmt:snap_scr", 3)
+                }
             }
             .show()
     }
@@ -528,6 +587,8 @@ class RemoteViewerActivity : Activity() {
     override fun onDestroy() {
         alive = false
         talkOn = false
+        panelAutoCollapse?.let { uiHandler.removeCallbacks(it) }
+        delayedSnapRunnable?.let { uiHandler.removeCallbacks(it) }
         client?.destroy()
         aiExec.shutdownNow()
         super.onDestroy()
