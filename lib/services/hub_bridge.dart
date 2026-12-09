@@ -288,6 +288,11 @@ class HubBridge {
     return await _methods.invokeMethod<bool>('shareText', {'text': text}) ?? false;
   }
 
+  /// Share sheet with gallery items (content:// URIs): Quick Share to a phone nearby, WhatsApp...
+  Future<bool> shareMedia(List<String> uris, {bool video = false}) async {
+    return await _methods.invokeMethod<bool>('shareMedia', {'uris': uris, 'video': video}) ?? false;
+  }
+
   // Scheduler & CCTV
   Future<bool> scheduleRecording({
     required int delaySeconds,

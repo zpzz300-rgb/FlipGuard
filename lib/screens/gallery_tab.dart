@@ -17,6 +17,8 @@ class _GalleryTabState extends State<GalleryTab> {
   List<Map<String, dynamic>> _media = [];
   final Map<String, Uint8List?> _thumbCache = {};
   bool _loading = true;
+  // Long press picks items to send (Quick Share to a phone nearby, WhatsApp, Telegram...).
+  final Set<String> _sel = {};
   // Recordings first: before, the newest 20 photos hid every video.
   static String _kind = 'video';
   static String _dayFilter = 'all'; // all | today | yesterday | week
@@ -36,7 +38,10 @@ class _GalleryTabState extends State<GalleryTab> {
 
   Future<void> _load() async {
     setState(() => _loading = true);
-    final list = await _bridge.getRecentMedia(kind: _kind, limit: _kind == 'all' ? 150 : 400);
+    final list = await _bridge.getRecentMedia(
+      kind: _kind,
+      limit: _kind == 'all' ? 150 : 400,
+    );
     if (mounted) {
       setState(() {
         _media = list;
@@ -58,12 +63,74 @@ class _GalleryTabState extends State<GalleryTab> {
   String _whenLabel(int dateMs, int durMs) {
     if (dateMs <= 0) return '';
     final s = DateTime.fromMillisecondsSinceEpoch(dateMs);
-    var label = '${_two(s.month)}-${_two(s.day)} ${_two(s.hour)}:${_two(s.minute)}';
+    var label =
+        '${_two(s.month)}-${_two(s.day)} ${_two(s.hour)}:${_two(s.minute)}';
     if (durMs > 0) {
       final e = s.add(Duration(milliseconds: durMs));
       label += '→${_two(e.hour)}:${_two(e.minute)}';
     }
     return label;
+  }
+
+  Future<void> _send(List<Map<String, dynamic>> items) async {
+    final uris = items
+        .map((i) => (i['uri'] as String?) ?? '')
+        .where((u) => u.isNotEmpty)
+        .toList();
+    if (uris.isEmpty) return;
+    final ok = await _bridge.shareMedia(
+      uris,
+      video: items.every((i) => i['isVideo'] == true),
+    );
+    if (!mounted) return;
+    if (!ok) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('ما قدرتش أفتح الإرسال')));
+    } else {
+      setState(() => _sel.clear());
+    }
+  }
+
+  void _toggle(String uri) =>
+      setState(() => _sel.contains(uri) ? _sel.remove(uri) : _sel.add(uri));
+
+  Widget _selectionBar(List<Map<String, dynamic>> shown) {
+    final picked = _media.where((i) => _sel.contains(i['uri'])).toList();
+    return Container(
+      color: Fg.tint,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      child: Row(
+        children: [
+          IconButton(
+            icon: const Icon(Icons.close),
+            tooltip: 'إلغاء',
+            onPressed: () => setState(() => _sel.clear()),
+          ),
+          Expanded(
+            child: Text(
+              'اخترت ${picked.length}',
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+            ),
+          ),
+          TextButton(
+            onPressed: () => setState(
+              () => _sel.addAll(
+                shown
+                    .map((i) => (i['uri'] as String?) ?? '')
+                    .where((u) => u.isNotEmpty),
+              ),
+            ),
+            child: const Text('اختار الكل'),
+          ),
+          FilledButton.icon(
+            onPressed: picked.isEmpty ? null : () => _send(picked),
+            icon: const Icon(Icons.send, size: 18),
+            label: const Text('ابعت'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _openInApp(Map<String, dynamic> item) async {
@@ -120,7 +187,12 @@ class _GalleryTabState extends State<GalleryTab> {
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
             children: [
-              for (final df in const [('all', 'الكل'), ('today', 'النهارده'), ('yesterday', 'امبارح'), ('week', '7 أيام')])
+              for (final df in const [
+                ('all', 'الكل'),
+                ('today', 'النهارده'),
+                ('yesterday', 'امبارح'),
+                ('week', '7 أيام'),
+              ])
                 Padding(
                   padding: const EdgeInsetsDirectional.only(end: 6),
                   child: ChoiceChip(
@@ -131,9 +203,14 @@ class _GalleryTabState extends State<GalleryTab> {
                 ),
               ActionChip(
                 avatar: const Icon(Icons.face, size: 15),
-                label: const Text('إدارة وفلترة الوشوش', style: TextStyle(fontSize: 11)),
+                label: const Text(
+                  'إدارة وفلترة الوشوش',
+                  style: TextStyle(fontSize: 11),
+                ),
                 onPressed: () async {
-                  await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const FacesScreen()));
+                  await Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const FacesScreen()),
+                  );
                   await _load();
                 },
               ),
@@ -169,7 +246,14 @@ class _GalleryTabState extends State<GalleryTab> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(_kind == 'faces' ? 'مفيش لقطات وشوش في الفلتر ده' : (_kind == 'video' ? 'مفيش فيديوهات لسه' : 'مفيش صور أو فيديوهات'), style: const TextStyle(fontSize: 14)),
+            Text(
+              _kind == 'faces'
+                  ? 'مفيش لقطات وشوش في الفلتر ده'
+                  : (_kind == 'video'
+                        ? 'مفيش فيديوهات لسه'
+                        : 'مفيش صور أو فيديوهات'),
+              style: const TextStyle(fontSize: 14),
+            ),
             const SizedBox(height: 8),
             ElevatedButton(onPressed: _load, child: const Text('تحديث')),
           ],
@@ -177,73 +261,112 @@ class _GalleryTabState extends State<GalleryTab> {
       );
     }
 
-    return RefreshIndicator(
-      onRefresh: _load,
-      child: GridView.builder(
-        padding: const EdgeInsets.all(6),
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 3,
-          crossAxisSpacing: 4,
-          mainAxisSpacing: 4,
-        ),
-        itemCount: items.length,
-        itemBuilder: (ctx, i) {
-          final item = items[i];
-          final uri = (item['uri'] as String?) ?? '';
-          final isVideo = item['isVideo'] == true;
-          final dateMs = (item['dateMs'] as int?) ?? 0;
-          final durMs = (item['durationMs'] as int?) ?? 0;
-
-          return InkWell(
-            onTap: () => _openInApp(item),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                Container(
-                  color: Fg.tint,
-                  child: FutureBuilder<Uint8List?>(
-                    future: _getThumb(uri),
-                    builder: (context, snap) {
-                      final bytes = snap.data;
-                      if (bytes != null && bytes.isNotEmpty) {
-                        return Image.memory(bytes, fit: BoxFit.cover);
-                      }
-                      return Icon(
-                        isVideo ? Icons.videocam : Icons.photo,
-                        color: Fg.faint,
-                        size: 28,
-                      );
-                    },
-                  ),
-                ),
-                Positioned(
-                  bottom: 2,
-                  left: 2,
-                  right: 2,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
-                    color: Colors.black.withValues(alpha: 0.68),
-                    // When it was recorded (and for videos, start → end time).
-                    child: Text(
-                      _whenLabel(dateMs, isVideo ? durMs : 0),
-                      style: const TextStyle(fontSize: 8, color: Colors.white),
-                      textDirection: TextDirection.ltr, // "22:33→23:03", not reversed
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
-                ),
-                if (isVideo)
-                  const Positioned(
-                    top: 3,
-                    right: 3,
-                    child: Icon(Icons.play_circle_fill, size: 18, color: Colors.white),
-                  ),
-              ],
+    return Column(
+      children: [
+        if (_sel.isNotEmpty) _selectionBar(items),
+        if (_sel.isEmpty)
+          const Padding(
+            padding: EdgeInsets.only(bottom: 2),
+            child: Text(
+              'دوسة طويلة على فيديو عشان تختاره وتبعته لموبايل تاني',
+              style: TextStyle(fontSize: 11),
             ),
-          );
-        },
-      ),
+          ),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: _load,
+            child: GridView.builder(
+              padding: const EdgeInsets.all(6),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 3,
+                crossAxisSpacing: 4,
+                mainAxisSpacing: 4,
+              ),
+              itemCount: items.length,
+              itemBuilder: (ctx, i) {
+                final item = items[i];
+                final uri = (item['uri'] as String?) ?? '';
+                final isVideo = item['isVideo'] == true;
+                final dateMs = (item['dateMs'] as int?) ?? 0;
+                final durMs = (item['durationMs'] as int?) ?? 0;
+
+                final picked = _sel.contains(uri);
+                return InkWell(
+                  onTap: () =>
+                      _sel.isNotEmpty ? _toggle(uri) : _openInApp(item),
+                  onLongPress: () => _toggle(uri),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Container(
+                        color: Fg.tint,
+                        child: FutureBuilder<Uint8List?>(
+                          future: _getThumb(uri),
+                          builder: (context, snap) {
+                            final bytes = snap.data;
+                            if (bytes != null && bytes.isNotEmpty) {
+                              return Image.memory(bytes, fit: BoxFit.cover);
+                            }
+                            return Icon(
+                              isVideo ? Icons.videocam : Icons.photo,
+                              color: Fg.faint,
+                              size: 28,
+                            );
+                          },
+                        ),
+                      ),
+                      Positioned(
+                        bottom: 2,
+                        left: 2,
+                        right: 2,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 3,
+                            vertical: 1,
+                          ),
+                          color: Colors.black.withValues(alpha: 0.68),
+                          // When it was recorded (and for videos, start → end time).
+                          child: Text(
+                            _whenLabel(dateMs, isVideo ? durMs : 0),
+                            style: const TextStyle(
+                              fontSize: 8,
+                              color: Colors.white,
+                            ),
+                            textDirection: TextDirection
+                                .ltr, // "22:33→23:03", not reversed
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ),
+                      if (isVideo)
+                        const Positioned(
+                          top: 3,
+                          right: 3,
+                          child: Icon(
+                            Icons.play_circle_fill,
+                            size: 18,
+                            color: Colors.white,
+                          ),
+                        ),
+                      if (picked)
+                        Container(
+                          color: Colors.blue.withValues(alpha: 0.35),
+                          alignment: Alignment.center,
+                          child: const Icon(
+                            Icons.check_circle,
+                            size: 34,
+                            color: Colors.white,
+                          ),
+                        ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

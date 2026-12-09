@@ -178,6 +178,34 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     "shareText" -> result.success(systemControls.shareText(call.argument<String>("text") ?: ""))
+                    // Studio "ابعت": the share sheet with the chosen gallery items (Quick Share to a
+                    // phone nearby, WhatsApp, Telegram...). MediaStore content:// URIs need no FileProvider.
+                    "shareMedia" -> {
+                        val uris = (call.argument<List<String>>("uris") ?: emptyList())
+                            .filter { it.startsWith("content://") }
+                            .map { android.net.Uri.parse(it) }
+                        if (uris.isEmpty()) {
+                            result.success(false)
+                        } else {
+                            try {
+                                val allVideo = call.argument<Boolean>("video") == true
+                                val send = if (uris.size == 1) {
+                                    Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+                                } else {
+                                    Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                                }
+                                send.type = if (allVideo) "video/*" else "*/*"
+                                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                send.clipData = android.content.ClipData.newRawUri("", uris[0]).also { cd ->
+                                    uris.drop(1).forEach { cd.addItem(android.content.ClipData.Item(it)) }
+                                }
+                                startActivity(Intent.createChooser(send, "ابعت لـ"))
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.success(false)
+                            }
+                        }
+                    }
 
                     // Google Drive backup
                     "driveStatus" -> result.success(DriveUploader.status(this))

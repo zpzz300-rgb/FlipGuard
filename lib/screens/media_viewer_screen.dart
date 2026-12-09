@@ -690,6 +690,8 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
             ),
           ],
           _iconBtn(Icons.rotate_right, () => setState(() => _quarterTurns = (_quarterTurns + 1) % 4), tip: 'لف الصورة'),
+          if (!_full && widget.uri.startsWith('content://'))
+            _iconBtn(Icons.send, () => HubBridge.instance.shareMedia([widget.uri], video: widget.isVideo), tip: 'ابعت لموبايل تاني'),
           if (!_full)
             _iconBtn(Icons.delete_outline, () async {
               final ok = await HubBridge.instance.deleteMedia(widget.uri);
