@@ -244,6 +244,7 @@ class SurveillanceForegroundService : LifecycleService() {
 
     /** Hot but not too hot: keep recording at 480p / 15 fps instead of pausing. */
     private var thermalLow = false
+    private var lastAlertPhotoMs = 0L
     // First heat step (Android "moderate"): no quality boost, slower AI, screen allowed to sleep.
     @Volatile
     private var thermalWarm = false
@@ -1192,21 +1193,29 @@ class SurveillanceForegroundService : LifecycleService() {
         lastAlertMs = now
         val token = CctvPrefs.tgToken(this)
         val chat = CctvPrefs.tgChatId(this)
+        // Fewer photos: one when it starts, then words only for N minutes (the 📸 button gets one any time).
+        val gapMs = CctvPrefs.alertPhotoGapMin(this) * 60_000L
+        val withPhoto = gapMs == 0L || now - lastAlertPhotoMs >= gapMs
+        if (withPhoto) lastAlertPhotoMs = now
         networkExecutor.execute {
-            val jpeg = takeSnapshot(flash = false, stamp = true)
             val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
             val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
             val what = if (person) "🚶 فيه شخص في $label" else "🚨 حركة في $label"
-            val caption = "$what — $time\nابعت 🔔 جرس أو رسالة صوتية تتسمع في المكان"
-            if (jpeg == null || !TelegramBot.sendPhoto(token, chat, jpeg, caption)) {
-                TelegramBot.sendText(token, chat, caption)
-            }
             DailyStats.add(this, DailyStats.ALERTS)
             if (!person) DailyStats.event(this, "🚨", "إنذار حركة اتبعت على تليجرام")
-            // Gemini (owner's key): what's in the photo, in words, right under it.
+            if (!withPhoto) {
+                TelegramBot.sendText(token, chat, "$what تاني — $time (📸 صورة لو عايز تشوف)")
+                return@execute
+            }
+            val jpeg = takeSnapshot(flash = false, stamp = true)
+            val caption = "$what — $time\nابعت 🔔 جرس أو رسالة صوتية تتسمع في المكان"
+            val msgId = if (jpeg != null) TelegramBot.sendPhotoId(token, chat, jpeg, caption) else 0L
+            if (msgId == 0L) TelegramBot.sendText(token, chat, caption)
+            // Gemini (owner's key): what's in the photo, in words, written under the same photo.
             if (jpeg != null && CctvPrefs.geminiDescribe(this) && GeminiClient.key(this).isNotEmpty()) {
                 GeminiClient.describe(this, jpeg)?.let {
-                    TelegramBot.sendText(token, chat, "🤖 $it")
+                    if (msgId > 1L) TelegramBot.editCaption(token, chat, msgId, "$what — $time\n🤖 $it")
+                    else TelegramBot.sendText(token, chat, "🤖 $it")
                     DailyStats.event(this, "🤖", it)
                 }
             }
@@ -1290,6 +1299,37 @@ class SurveillanceForegroundService : LifecycleService() {
         if (CctvPrefs.reportLastDay(this) == today) return
         CctvPrefs.setReportLastDay(this, today)
         sendTelegramAlert(reportText())
+        sendReportFaces()
+    }
+
+    private fun reportFaceDir() = java.io.File(filesDir, "report_faces")
+
+    /** Keeps a visit's best face for the evening album (the newest 30 of the day). */
+    private fun keepReportFace(jpeg: ByteArray) {
+        try {
+            val d = reportFaceDir().apply { mkdirs() }
+            java.io.File(d, "${System.currentTimeMillis()}.jpg").writeBytes(jpeg)
+            d.listFiles()?.sortedByDescending { it.name }?.drop(30)?.forEach { it.delete() }
+        } catch (_: Exception) {
+        }
+    }
+
+    /** The day's faces as Telegram albums (10 a piece) right after the report, then cleared. */
+    private fun sendReportFaces() {
+        val files = reportFaceDir().listFiles()?.sortedBy { it.name } ?: return
+        if (files.isEmpty()) return
+        val token = CctvPrefs.tgToken(this)
+        val chat = CctvPrefs.tgChatId(this)
+        val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
+        networkExecutor.execute {
+            val chunks = files.chunked(10)
+            chunks.forEachIndexed { i, part ->
+                val jpegs = part.mapNotNull { try { it.readBytes() } catch (_: Exception) { null } }
+                val cap = "👤 وشوش النهارده في $label (${files.size})" + if (chunks.size > 1) " — ${i + 1}/${chunks.size}" else ""
+                TelegramBot.sendAlbum(token, chat, jpegs, cap)
+            }
+            files.forEach { it.delete() }
+        }
     }
 
     // ───────────────────────── on-device AI (v1.10) ─────────────────────────
@@ -1430,6 +1470,11 @@ class SurveillanceForegroundService : LifecycleService() {
                 DailyStats.saveFaceThumb(this, jpeg)
                 DailyStats.event(this, "👤", "اتحفظت لقطة وش")
                 if (!CctvPrefs.faceToTelegram(this) || !CctvPrefs.alertsArmed(this) || !CctvPrefs.telegramReady(this)) return@execute
+                // Daily mode: keep it for the evening report's album instead of a photo per visit.
+                if (CctvPrefs.faceTgMode(this) == "daily") {
+                    keepReportFace(jpeg)
+                    return@execute
+                }
                 val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
                 val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
                 TelegramBot.sendPhoto(

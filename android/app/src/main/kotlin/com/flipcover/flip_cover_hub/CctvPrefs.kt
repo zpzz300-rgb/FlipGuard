@@ -183,6 +183,8 @@ object CctvPrefs {
             "offHoursMode" to (p.getString(KEY_OFF_HOURS, "off") ?: "off"),
             "nightPowerSave" to p.getBoolean(KEY_NIGHT_PSM, true),
             "heatScreenOff" to p.getBoolean("prot_heat_screen_off", true),
+            "alertPhotoGapMin" to p.getInt("tg_photo_gap_min", 5),
+            "faceTgMode" to (p.getString("tg_face_mode", "daily") ?: "daily"),
             "remoteEnabled" to p.getBoolean(KEY_REMOTE, true),
             "motionAlert" to p.getBoolean(KEY_MOTION_ALERT, true),
             "alertCooldownSec" to p.getInt(KEY_ALERT_COOLDOWN, 120),
@@ -387,6 +389,10 @@ object CctvPrefs {
     fun setTalkVolume(ctx: Context, pct: Int) = prefs(ctx).edit().putInt(KEY_TALK_VOLUME, pct.coerceIn(5, 100)).apply()
     fun allowFlash(ctx: Context) = prefs(ctx).getBoolean(KEY_ALLOW_FLASH, true)
 
+    // Fewer photos: an alert photo at most every N minutes (texts in between), faces with the daily report.
+    fun alertPhotoGapMin(ctx: Context) = prefs(ctx).getInt("tg_photo_gap_min", 5).coerceIn(0, 60)
+    fun faceTgMode(ctx: Context) = prefs(ctx).getString("tg_face_mode", "daily") ?: "daily" // daily | visit
+
     // Heat: let the screen sleep while warm ("stay awake while charging" is put back afterwards).
     fun heatScreenOff(ctx: Context) = prefs(ctx).getBoolean("prot_heat_screen_off", true)
     fun savedStayOn(ctx: Context) = prefs(ctx).getInt("prot_saved_stay_on", 0)
@@ -463,6 +469,8 @@ object CctvPrefs {
         (map["offHoursMode"] as? String)?.let { if (it == "off" || it == "watch") ed.putString(KEY_OFF_HOURS, it) }
         (map["nightPowerSave"] as? Boolean)?.let { ed.putBoolean(KEY_NIGHT_PSM, it) }
         (map["heatScreenOff"] as? Boolean)?.let { ed.putBoolean("prot_heat_screen_off", it) }
+        (map["alertPhotoGapMin"] as? Number)?.let { ed.putInt("tg_photo_gap_min", it.toInt()) }
+        (map["faceTgMode"] as? String)?.let { ed.putString("tg_face_mode", it) }
         (map["remoteEnabled"] as? Boolean)?.let { ed.putBoolean(KEY_REMOTE, it) }
         (map["motionAlert"] as? Boolean)?.let { ed.putBoolean(KEY_MOTION_ALERT, it) }
         (map["alertCooldownSec"] as? Number)?.let { ed.putInt(KEY_ALERT_COOLDOWN, it.toInt()) }

@@ -88,7 +88,55 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             post(token, "sendMessage", p)
         }
 
-        fun sendPhoto(token: String, chatId: String, jpeg: ByteArray, caption: String): Boolean {
+        fun sendPhoto(token: String, chatId: String, jpeg: ByteArray, caption: String): Boolean =
+            sendPhotoId(token, chatId, jpeg, caption) != 0L
+
+        /** Changes a sent photo's caption (e.g. to add Gemini's description under it). */
+        fun editCaption(token: String, chatId: String, messageId: Long, caption: String) {
+            post(token, "editMessageCaption", mapOf("chat_id" to chatId, "message_id" to messageId.toString(), "caption" to caption.take(1024)))
+        }
+
+        /** Up to 10 photos as one album; the caption goes under the first one. */
+        fun sendAlbum(token: String, chatId: String, jpegs: List<ByteArray>, caption: String): Boolean {
+            if (jpegs.isEmpty()) return false
+            if (jpegs.size == 1) return sendPhoto(token, chatId, jpegs[0], caption)
+            return try {
+                val boundary = "----FlipGuard${System.nanoTime()}"
+                val conn = api(token, "sendMediaGroup").openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.connectTimeout = 10000
+                conn.readTimeout = 90000
+                conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                val media = JSONArray()
+                jpegs.take(10).forEachIndexed { i, _ ->
+                    media.put(JSONObject().put("type", "photo").put("media", "attach://p$i").apply { if (i == 0) put("caption", caption.take(1024)) })
+                }
+                DataOutputStream(conn.outputStream).use { out ->
+                    fun field(name: String, value: String) {
+                        out.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n")
+                        out.write(value.toByteArray(Charsets.UTF_8))
+                        out.writeBytes("\r\n")
+                    }
+                    field("chat_id", chatId)
+                    field("media", media.toString())
+                    jpegs.take(10).forEachIndexed { i, j ->
+                        out.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"p$i\"; filename=\"p$i.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n")
+                        out.write(j)
+                        out.writeBytes("\r\n")
+                    }
+                    out.writeBytes("--$boundary--\r\n")
+                }
+                val ok = conn.responseCode in 200..299
+                conn.disconnect()
+                ok
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        /** Sends a photo; returns its message id (0 when it failed). */
+        fun sendPhotoId(token: String, chatId: String, jpeg: ByteArray, caption: String): Long {
             return try {
                 val boundary = "----FlipGuard${System.nanoTime()}"
                 val conn = api(token, "sendPhoto").openConnection() as HttpURLConnection
@@ -110,10 +158,11 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                     out.writeBytes("\r\n--$boundary--\r\n")
                 }
                 val ok = conn.responseCode in 200..299
+                val id = if (ok) try { JSONObject(read(conn)).optJSONObject("result")?.optLong("message_id", 1L) ?: 1L } catch (_: Exception) { 1L } else 0L
                 conn.disconnect()
-                ok
+                id
             } catch (_: Exception) {
-                false
+                0L
             }
         }
 

@@ -204,6 +204,10 @@ List<SNode> buildSettingsTree() => [
       sub: 'لما الإنذار يكون شغّال',
       visible: (m) => m.telegramReady && m.cctv['faceShots'] != false,
     ),
+    SNode.choice('إمتى تيجي الوشوش', 'faceTgMode', 'daily', const [
+      ('daily', 'ألبوم مع تقرير آخر اليوم'),
+      ('visit', 'مع كل زيارة'),
+    ], visible: (m) => m.telegramReady && m.cctv['faceShots'] != false && m.cctv['faceToTelegram'] != false),
     SNode.action('ألبوم الوشوش', Icons.face, (c, m) async {
       await Navigator.of(c).push(MaterialPageRoute(builder: (_) => const FacesScreen()));
     }, sub: 'كل اللي دخلوا، متقسمين بالأيام'),
@@ -281,6 +285,12 @@ List<SNode> buildSettingsTree() => [
         (300, '5 دقايق'),
         (600, '10 دقايق'),
       ]),
+      SNode.choice('الصورة مع الإنذار', 'alertPhotoGapMin', 5, [
+        (0, 'كل إنذار'),
+        (5, 'مرة كل 5 دقايق'),
+        (15, 'مرة كل ربع ساعة'),
+        (30, 'مرة كل نص ساعة'),
+      ], sub: 'بين الصور بيجيلك كلام بس، وزرار 📸 صورة يجيبلك صورة في أي وقت. وصف Gemini بيتكتب تحت نفس الصورة'),
       SNode.toggle('بلّغني لو الشاحن اتشال أو اتوصل', 'alertPower', true),
     ]),
     SNode.group('زحمة المحل وعدد الناس', Icons.groups, [
