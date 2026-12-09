@@ -37,6 +37,11 @@ android {
         }
     }
 
+    // The release lint pass runs out of memory on the build PC (Metaspace OOM); skip it.
+    lint {
+        checkReleaseBuilds = false
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.

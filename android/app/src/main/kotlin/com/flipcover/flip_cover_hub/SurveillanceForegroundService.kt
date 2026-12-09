@@ -244,6 +244,10 @@ class SurveillanceForegroundService : LifecycleService() {
 
     /** Hot but not too hot: keep recording at 480p / 15 fps instead of pausing. */
     private var thermalLow = false
+    // First heat step (Android "moderate"): no quality boost, slower AI, screen allowed to sleep.
+    @Volatile
+    private var thermalWarm = false
+    private var warmCoolSince = 0L
     /** Adaptive quality (idea #? from the suggestions list): while someone is in frame, the
      *  recording steps up one quality tier (never above FHD) at the next clip restart, then
      *  steps back down [ADAPTIVE_HOLD_MS] after they leave. Off while heat already lowered it. */
@@ -449,6 +453,8 @@ class SurveillanceForegroundService : LifecycleService() {
             // Already hot (a restart after an update, a scheduled start after a warm day):
             // begin at 480p instead of starting at full quality and rebinding 15 s later.
             thermalLow = startsHot()
+            setScreenStayOn(true) // a screen setting left off by a crash while warm comes back
+            if (TurnCreds.mode(this) != "off") Thread { try { TurnCreds.iceJson(applicationContext) } catch (_: Exception) {} }.start()
             isCoolingPause = false
             rebindOnResume = false
             log("start: quality=${effectiveQuality()} temp=${"%.1f".format(currentTempC)} hot=$thermalLow mic=$micInForeground")
@@ -1324,18 +1330,25 @@ class SurveillanceForegroundService : LifecycleService() {
     /** Runs on the analysis thread after the motion grid, for every analysed frame. */
     private fun aiStep(img: ImageProxy, now: Long) {
         endVisitIfIdle(now)
-        val wantFaces = CctvPrefs.faceShots(this)
+        // Hot (480p): no full-resolution face stills, they wake the big camera pipeline.
+        val wantFaces = CctvPrefs.faceShots(this) && !thermalLow
         val calmScan = wantFaces && (now - lastPersonRunMs >= 4_000L)
         if (now > personCheckUntil && !calmScan) return
         val wantAlert = personAlertsActive() && alertPossible(now)
         // Fast while there's something to gain, slow just to keep a visit alive.
-        val every = when {
+        val every0 = when {
             wantAlert || (wantFaces && visitShots < MAX_SHOTS) -> 500L
             visitActive -> 2_000L
             // Nothing to send: still note who was there, slowly, for the day's summary.
             CctvPrefs.dailyPack(this) -> 3_000L
             wantFaces -> 4_000L
             else -> return
+        }
+        // Heat: the detector looks less often (warm: every 1.5 s, hot: every 3 s), alerts still work.
+        val every = when {
+            thermalLow -> maxOf(every0, 3_000L)
+            thermalWarm -> maxOf(every0, 1_500L)
+            else -> every0
         }
         if (now - lastPersonRunMs < every) return
         val det = detector() ?: return
@@ -1357,7 +1370,7 @@ class SurveillanceForegroundService : LifecycleService() {
             ActivityLog.visit(this, now)
         }
         lastPersonMs = now
-        if (CctvPrefs.adaptiveQuality(this) && !adaptiveBoosted && !thermalLow && !isCoolingPause && activeRecording != null) {
+        if (CctvPrefs.adaptiveQuality(this) && !adaptiveBoosted && !thermalLow && !thermalWarm && !isCoolingPause && activeRecording != null) {
             val cfg0 = CctvPrefs.getConfig(this)
             if (bumpQuality(cfg0["quality"] as? String ?: "HD") != (cfg0["quality"] as? String ?: "HD")) {
                 adaptiveBoosted = true
@@ -1436,6 +1449,7 @@ class SurveillanceForegroundService : LifecycleService() {
         handler.removeCallbacksAndMessages(null)
         ActivityLog.flush(this)
         ShopAnnouncer.stop()
+        if (thermalWarm) leaveWarm() // give the screen setting back
         DailyStats.event(this, "⏹️", "المراقبة اتقفلت")
         bot?.send("⏹️ المراقبة اتقفلت من الموبايل نفسه")
         bot?.stop()
@@ -2080,6 +2094,59 @@ class SurveillanceForegroundService : LifecycleService() {
         }
     }
 
+    /**
+     * The first heat step, well before 480p: as soon as Android calls the phone "moderate"
+     * (the body is ~41°C) or the battery is 4° under the limit, stop the 4K/FHD boost, slow the
+     * person detector and let the screen sleep. Back to normal after 5 cool minutes.
+     */
+    private fun updateWarm(thermalStatus: Int, now: Long) {
+        val limitC = CctvPrefs.thermalLimit(this).toDouble()
+        val q = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val hot = (q && thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) || currentTempC >= limitC - 4.0
+        val cool = (!q || thermalStatus < PowerManager.THERMAL_STATUS_MODERATE) && currentTempC <= limitC - 5.5
+        if (!thermalWarm && hot) {
+            thermalWarm = true
+            warmCoolSince = 0L
+            log("warm: temp=${"%.1f".format(currentTempC)} status=$thermalStatus")
+            DailyStats.event(this, "🌡️", "دافي (${"%.1f".format(currentTempC)}°C): من غير جودة عالية والشاشة تطفي")
+            setScreenStayOn(false)
+        } else if (thermalWarm) {
+            if (!cool) warmCoolSince = 0L
+            else if (warmCoolSince == 0L) warmCoolSince = now
+            else if (now - warmCoolSince >= 5 * 60_000L) leaveWarm()
+        }
+    }
+
+    private fun leaveWarm() {
+        thermalWarm = false
+        warmCoolSince = 0L
+        log("warm over: temp=${"%.1f".format(currentTempC)}")
+        setScreenStayOn(true)
+    }
+
+    /**
+     * "Stay awake while charging" keeps the screen (and its compositor) running all day. While
+     * warm it is turned off; the value the user had is put back afterwards.
+     */
+    private fun setScreenStayOn(on: Boolean) {
+        if (!CctvPrefs.heatScreenOff(this)) return
+        try {
+            val key = Settings.Global.STAY_ON_WHILE_PLUGGED_IN
+            if (!on) {
+                val cur = Settings.Global.getInt(contentResolver, key, 0)
+                if (cur == 0) return
+                CctvPrefs.setSavedStayOn(this, cur)
+                Settings.Global.putInt(contentResolver, key, 0)
+            } else {
+                val saved = CctvPrefs.savedStayOn(this)
+                if (saved <= 0) return
+                Settings.Global.putInt(contentResolver, key, saved)
+                CctvPrefs.setSavedStayOn(this, 0)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun checkThermalAndMotion() {
         // Renew the wake lock: a single 24h acquire used to expire silently on long sessions.
         acquireWakeLock()
@@ -2208,8 +2275,10 @@ class SurveillanceForegroundService : LifecycleService() {
             }
         }
 
+        if (thermalGuard) updateWarm(thermalStatus, nowMs) else if (thermalWarm) leaveWarm()
+
         // Adaptive quality: step back down once nobody's been seen for a while, or if heat forced SD meanwhile.
-        if (adaptiveBoosted && (nowMs - lastPersonMs > ADAPTIVE_HOLD_MS || thermalLow)) {
+        if (adaptiveBoosted && (nowMs - lastPersonMs > ADAPTIVE_HOLD_MS || thermalLow || thermalWarm)) {
             adaptiveBoosted = false
             if (!thermalLow && !isCoolingPause) {
                 log("adaptive: nobody around, stepping quality back down")

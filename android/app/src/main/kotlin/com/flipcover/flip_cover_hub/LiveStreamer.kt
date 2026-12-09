@@ -530,7 +530,11 @@ class LiveStreamer(ctx: Context, private val host: Host, private val standbyOnly
         if (!live(s) || s.answerSent) return
         val sdp = s.pc.localDescription?.description ?: return
         s.answerSent = true
-        publish(msg("answer", s.sid).put("sdp", sdp), s.viewer.key)
+        val m = msg("answer", s.sid).put("sdp", sdp)
+        // The viewer keeps the relay (24-hour credentials) for its next connection, so both sides can use it.
+        val ice = try { TurnCreds.iceJson(app) } catch (_: Exception) { null }
+        if (ice != null && ice.length() > 0) m.put("ice", ice).put("iceExp", TurnCreds.expiresAt(app))
+        publish(m, s.viewer.key)
     }
 
     private fun videoSender(s: Session) =
@@ -1445,7 +1449,7 @@ class LiveStreamer(ctx: Context, private val host: Host, private val standbyOnly
             PeerConnection.IceServer.builder(listOf("stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"))
                 .createIceServer(),
             PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()
-        )
+        ) + TurnCreds.iceServers(app) // relay for mobile data / CGNAT, when set up
         return PeerConnection.RTCConfiguration(servers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE

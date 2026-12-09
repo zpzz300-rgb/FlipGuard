@@ -155,7 +155,7 @@ object CctvPrefs {
 
     fun getConfig(ctx: Context): Map<String, Any> {
         val p = prefs(ctx)
-        return mapOf(
+        return TurnCreds.config(ctx) + mapOf(
             "lensKey" to (p.getString(KEY_LENS, "back_main") ?: "back_main"),
             "camZoom" to p.getFloat("cctv_zoom", 1.0f).toDouble(),
             "quality" to (p.getString(KEY_QUALITY, "HD") ?: "HD"),
@@ -182,6 +182,7 @@ object CctvPrefs {
             "idleSaverMin" to p.getInt(KEY_IDLE_SAVER_MIN, 10),
             "offHoursMode" to (p.getString(KEY_OFF_HOURS, "off") ?: "off"),
             "nightPowerSave" to p.getBoolean(KEY_NIGHT_PSM, true),
+            "heatScreenOff" to p.getBoolean("prot_heat_screen_off", true),
             "remoteEnabled" to p.getBoolean(KEY_REMOTE, true),
             "motionAlert" to p.getBoolean(KEY_MOTION_ALERT, true),
             "alertCooldownSec" to p.getInt(KEY_ALERT_COOLDOWN, 120),
@@ -386,6 +387,11 @@ object CctvPrefs {
     fun setTalkVolume(ctx: Context, pct: Int) = prefs(ctx).edit().putInt(KEY_TALK_VOLUME, pct.coerceIn(5, 100)).apply()
     fun allowFlash(ctx: Context) = prefs(ctx).getBoolean(KEY_ALLOW_FLASH, true)
 
+    // Heat: let the screen sleep while warm ("stay awake while charging" is put back afterwards).
+    fun heatScreenOff(ctx: Context) = prefs(ctx).getBoolean("prot_heat_screen_off", true)
+    fun savedStayOn(ctx: Context) = prefs(ctx).getInt("prot_saved_stay_on", 0)
+    fun setSavedStayOn(ctx: Context, v: Int) = prefs(ctx).edit().putInt("prot_saved_stay_on", v).apply()
+
     // "كلّمني": after the owner's voice note plays in the shop, record the shop's reply.
     fun talkReplySec(ctx: Context) = prefs(ctx).getInt("talk_reply_sec", 30).coerceIn(5, 120)
     fun setTalkReplySec(ctx: Context, s: Int) = prefs(ctx).edit().putInt("talk_reply_sec", s.coerceIn(5, 120)).apply()
@@ -429,6 +435,7 @@ object CctvPrefs {
     fun indicatorMode(ctx: Context) = prefs(ctx).getString(KEY_INDICATOR, INDICATOR_OVERLAY) ?: INDICATOR_OVERLAY
 
     fun saveConfig(ctx: Context, map: Map<String, Any?>) {
+        if (map.keys.any { it.startsWith("turn") }) TurnCreds.save(ctx, map)
         val ed = prefs(ctx).edit()
         (map["lensKey"] as? String)?.let { ed.putString(KEY_LENS, it) }
         (map["camZoom"] as? Number)?.let { ed.putFloat("cctv_zoom", it.toFloat().coerceIn(0.5f, 10f)) }
@@ -455,6 +462,7 @@ object CctvPrefs {
         (map["idleSaverMin"] as? Number)?.let { ed.putInt(KEY_IDLE_SAVER_MIN, it.toInt()) }
         (map["offHoursMode"] as? String)?.let { if (it == "off" || it == "watch") ed.putString(KEY_OFF_HOURS, it) }
         (map["nightPowerSave"] as? Boolean)?.let { ed.putBoolean(KEY_NIGHT_PSM, it) }
+        (map["heatScreenOff"] as? Boolean)?.let { ed.putBoolean("prot_heat_screen_off", it) }
         (map["remoteEnabled"] as? Boolean)?.let { ed.putBoolean(KEY_REMOTE, it) }
         (map["motionAlert"] as? Boolean)?.let { ed.putBoolean(KEY_MOTION_ALERT, it) }
         (map["alertCooldownSec"] as? Number)?.let { ed.putInt(KEY_ALERT_COOLDOWN, it.toInt()) }

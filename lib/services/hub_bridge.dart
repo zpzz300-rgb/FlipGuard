@@ -383,6 +383,11 @@ class HubBridge {
     await _methods.invokeMethod('speakerTest', {'kind': kind, 'text': text});
   }
 
+  /// Tries the TURN relay settings now; a short Arabic result.
+  Future<String> turnTest() async {
+    return (await _methods.invokeMethod<String>('turnTest')) ?? '';
+  }
+
   /// Today's prayer times for the chosen city, as ready text.
   Future<String> prayerTimes() async {
     return await _methods.invokeMethod<String>('prayerTimes') ?? '';

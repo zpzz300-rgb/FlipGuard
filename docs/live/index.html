@@ -354,6 +354,20 @@ const ICE = [
   { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
   { urls: 'stun:stun.cloudflare.com:3478' },
 ];
+// TURN relay: the camera hands over 24-hour relay credentials with its answer; they are kept
+// here (per camera) and used from the next connection on, so mobile data works both ways.
+function iceFor(t) {
+  try {
+    const s = JSON.parse(localStorage.getItem('fg_ice_' + t) || 'null');
+    if (s && Array.isArray(s.ice) && (!s.exp || s.exp - Date.now() > 600000)) return ICE.concat(s.ice);
+  } catch (e) {}
+  return ICE;
+}
+function keepIce(t, ice, exp) {
+  try {
+    if (Array.isArray(ice) && ice.length) localStorage.setItem('fg_ice_' + t, JSON.stringify({ ice, exp: exp || 0 }));
+  } catch (e) {}
+}
 const $ = (id) => document.getElementById(id);
 const v = $('v');
 const hash = new URLSearchParams(location.hash.slice(1));
@@ -795,6 +809,7 @@ function listen() {
     if (!o || o.sid !== sid || !pc) return;
     if (o.t === 'answer' && !pc.currentRemoteDescription) {
       clearTimeout(answerTimer);
+      if (o.ice) keepIce(topic, o.ice, o.iceExp);
       try {
         await pc.setRemoteDescription({ type: 'answer', sdp: o.sdp });
         show('connecting', 'الكاميرا ردّت... بيفتح الفيديو');
@@ -831,7 +846,7 @@ async function connect() {
   lastFrames = -1;
   show('connecting', 'بيتصل بالكاميرا...');
   try {
-    pc = new RTCPeerConnection({ iceServers: ICE, bundlePolicy: 'max-bundle' });
+    pc = new RTCPeerConnection({ iceServers: iceFor(topic), bundlePolicy: 'max-bundle' });
     preferCodecs(pc.addTransceiver('video', { direction: 'recvonly' }));
     audioTx = pc.addTransceiver('audio', { direction: 'sendrecv' });
     if (micTrack) await audioTx.sender.replaceTrack(micTrack);

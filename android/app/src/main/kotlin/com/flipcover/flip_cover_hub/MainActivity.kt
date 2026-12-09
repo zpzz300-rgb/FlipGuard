@@ -554,6 +554,10 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(true)
                     }
+                    "turnTest" -> Thread {
+                        val r = try { TurnCreds.test(this) } catch (e: Exception) { e.message ?: "خطأ" }
+                        runOnUiThread { result.success(r) }
+                    }.start()
                     "prayerTimes" -> result.success(ShopAnnouncer.timesText(this))
                     "liveInfo" -> {
                         result.success(

@@ -405,6 +405,12 @@ List<SNode> buildSettingsTree() => [
       true,
       sub: 'لما يقف التسجيل لهدوء أو بطارية قليلة وهو مش على الشاحن، يشغّل توفير الطاقة بتاع الموبايل. بيتقفل لوحده لما الشاحن يتوصل',
     ),
+    SNode.toggle(
+      'الشاشة تطفي لما الموبايل يدفى',
+      'heatScreenOff',
+      true,
+      sub: 'لما يدفى: الشاشة تطفي، والجودة العالية تقف، والذكاء الاصطناعي يبص أبطأ. كله يرجع بعد 5 دقايق برودة',
+    ),
   ]),
   SNode.group('النسخ على Google Drive', Icons.cloud_upload, sub: 'نسخة من التسجيلات برّه الموبايل', [
     SNode.action('اربط حساب جوجل', Icons.login, (c, m) async {
@@ -475,6 +481,23 @@ List<SNode> buildSettingsTree() => [
         (30, '30 دقيقة'),
         (60, 'ساعة'),
       ], sub: 'عشان البطارية والحرارة. تقدر تتصل تاني على طول'),
+    ]),
+    SNode.group('سيرفر TURN (للنت الموبايل)', Icons.hub, sub: 'لو البث مش بيفتح من باقة النت: سيرفر في النص يعدّي الصورة', [
+      SNode.choice('السيرفر', 'turnMode', 'off', const [
+        ('off', 'مقفول'),
+        ('cloudflare', 'Cloudflare'),
+        ('static', 'سيرفر تاني'),
+      ]),
+      SNode.text('Cloudflare: Turn Token ID', 'turnCfKeyId', sub: 'من Cloudflare ← Realtime ← TURN Server'),
+      SNode.text('Cloudflare: API Token', 'turnCfToken',
+          sub: 'بيتحفظ على الموبايل ده بس. المشاهد بياخد صلاحية 24 ساعة بس، مش التوكن نفسه'),
+      SNode.text('سيرفر تاني: العناوين', 'turnUrls', sub: 'مثلاً: turn:example.com:3478, turns:example.com:5349'),
+      SNode.text('سيرفر تاني: اسم المستخدم', 'turnUser'),
+      SNode.text('سيرفر تاني: الباسورد', 'turnPass'),
+      SNode.action('جرّب السيرفر', Icons.network_check, (c, m) async {
+        final r = await m.bridge.turnTest();
+        if (c.mounted) _snack(c, r.isEmpty ? 'مفيش نتيجة' : r);
+      }),
     ]),
     SNode.info(
       'إزاي بيشتغل وهل هو آمن؟',
