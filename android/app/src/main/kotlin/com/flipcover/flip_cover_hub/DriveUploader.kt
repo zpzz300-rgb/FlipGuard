@@ -456,8 +456,7 @@ object DriveUploader {
         if (cm.activeNetwork == null) return false
         if (p.getBoolean(K_WIFI_ONLY, true) && cm.isActiveNetworkMetered) return false
         if (p.getBoolean(K_CHARGING_ONLY, false)) {
-            val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-            if (!bm.isCharging) return false
+            if (!PowerState.plugged(ctx)) return false
         }
         return batteryTempC(ctx) < 41.0
     }

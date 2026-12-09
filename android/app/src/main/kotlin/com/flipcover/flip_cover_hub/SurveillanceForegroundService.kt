@@ -646,7 +646,7 @@ class SurveillanceForegroundService : LifecycleService() {
             return JSONObject()
                 .put("label", CctvPrefs.camLabel(ctx).ifBlank { "FlipGuard" })
                 .put("battery", bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
-                .put("charging", bm.isCharging)
+                .put("charging", PowerState.plugged(ctx))
                 .put("temp", Math.round(currentTempC * 10) / 10.0)
                 .put("rec", activeRecording != null && !isRemotePause)
                 .put("torch", torchOn)
@@ -846,7 +846,7 @@ class SurveillanceForegroundService : LifecycleService() {
         if (lightMode != "off") return
         val now = System.currentTimeMillis()
         val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-        val batteryOk = bm.isCharging || bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) >= 30
+        val batteryOk = PowerState.plugged(this) || bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) >= 30
         val recentMotion = lastMotionMs > torchChangedMs + 4_000L && now - lastMotionMs < 60_000L
         val want = CctvPrefs.autoLight(this) && CctvPrefs.allowFlash(this) && isServiceRunning &&
             !isCoolingPause && batteryOk && now >= autoLightOffUntil && (viewerWatching || recentMotion)
@@ -1142,7 +1142,7 @@ class SurveillanceForegroundService : LifecycleService() {
     private fun buildStatusText(): String {
         val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
         val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-        val charging = bm.isCharging
+        val charging = PowerState.plugged(this)
         val freeGb = try {
             val st = StatFs(Environment.getExternalStorageDirectory().path)
             st.availableBytes / 1_073_741_824.0
@@ -1281,7 +1281,7 @@ class SurveillanceForegroundService : LifecycleService() {
             appendLine()
             if (maxT > 0) appendLine("🌡️ أعلى حرارة: ${"%.1f".format(maxT)}°C" + if (hot > 0) " (قلّل الجودة $hot مرة)" else "")
             if (pauses > 0) appendLine("⏸️ وقفات تبريد: $pauses")
-            appendLine("🔋 البطارية دلوقتي: ${bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)}%" + if (bm.isCharging) " ⚡" else "")
+            appendLine("🔋 البطارية دلوقتي: ${bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)}%" + if (PowerState.plugged(this@SurveillanceForegroundService)) " ⚡" else "")
             if (freeGb >= 0) appendLine("💾 مساحة فاضية: ${"%.1f".format(freeGb)} GB")
             if (GeminiClient.key(this@SurveillanceForegroundService).isNotEmpty()) {
                 appendLine("🤖 Gemini الشهر ده: ${GeminiClient.used(this@SurveillanceForegroundService)} من ${CctvPrefs.geminiCap(this@SurveillanceForegroundService)}")
@@ -1419,10 +1419,13 @@ class SurveillanceForegroundService : LifecycleService() {
         }
         personCheckUntil = now + PERSON_WATCH_MS // keep looking while they're here
         if (personAlertsActive()) maybeSendMotionAlert(person = true)
-        if (wantFaces) faceStep(img, now)
+        if (wantFaces) faceStep(img, now, people.filter { mask == null || boxInZone(it.box, mask) }.map { android.graphics.RectF(it.box) })
     }
 
-    private fun faceStep(img: ImageProxy, now: Long) {
+    private fun faceStep(img: ImageProxy, now: Long, boxes: List<android.graphics.RectF>) {
+        // Upright width/height of the analysis frame the boxes are in (the still may be cropped to 16:9).
+        val r = img.imageInfo.rotationDegrees
+        val aspect = if (r == 90 || r == 270) img.height.toFloat() / img.width else img.width.toFloat() / img.height
         if (!visitActive) {
             visitActive = true
             visitShots = 0
@@ -1442,7 +1445,7 @@ class SurveillanceForegroundService : LifecycleService() {
         try {
             aiExecutor.execute {
                 try {
-                    (frame ?: captureStillBitmap())?.let { fc.offer(it) }
+                    (frame ?: captureStillBitmap())?.let { fc.offer(it, boxes, aspect) }
                 } finally {
                     shotBusy = false
                 }
@@ -2216,7 +2219,7 @@ class SurveillanceForegroundService : LifecycleService() {
         if (CctvPrefs.lowBatteryStop(this)) {
             val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
             val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-            val charging = bm.isCharging
+            val charging = bm.isCharging || PowerState.plugged(this)
             val limit = CctvPrefs.lowBatteryPct(this)
             if (!isLowBatteryPause && !charging && level in 0 until limit) {
                 isLowBatteryPause = true
@@ -2245,7 +2248,7 @@ class SurveillanceForegroundService : LifecycleService() {
         }
 
         // Charger plugged / unplugged: someone may be tampering with the camera.
-        val chargingNow = (getSystemService(Context.BATTERY_SERVICE) as BatteryManager).isCharging
+        val chargingNow = (battIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
         val prevCharging = lastCharging
         lastCharging = chargingNow
         if (prevCharging != null && prevCharging != chargingNow && CctvPrefs.alertPower(this)) {
@@ -2299,14 +2302,14 @@ class SurveillanceForegroundService : LifecycleService() {
                 log("hot -> 480p: temp=$t status=$thermalStatus limit=$limitC")
                 DailyStats.add(this, DailyStats.HOT)
                 DailyStats.event(this, "🌡️", "سخن ($t°C): بيسجل بجودة 480")
-                sendTelegramAlert("🌡️ $label سخن ($t°C): كمّل تسجيل بجودة أقل (480p) لحد ما يبرد")
+                if (CctvPrefs.alertHeat(this)) sendTelegramAlert("🌡️ $label سخن ($t°C): كمّل تسجيل بجودة أقل (480p) لحد ما يبرد")
                 if (!usingLowestQuality()) startHeadlessCameraAfterStop()
             } else if (thermalLow && !isCoolingPause && currentTempC <= limitC - 3.5 &&
                 (!q || thermalStatus < PowerManager.THERMAL_STATUS_MODERATE)
             ) {
                 thermalLow = false
                 log("cool -> normal quality: temp=$t status=$thermalStatus")
-                sendTelegramAlert("✅ $label برد ($t°C): رجع للجودة العادية")
+                if (CctvPrefs.alertHeat(this)) sendTelegramAlert("✅ $label برد ($t°C): رجع للجودة العادية")
                 if (!usingLowestQuality()) startHeadlessCameraAfterStop()
             }
         } else if (thermalLow || isCoolingPause) {

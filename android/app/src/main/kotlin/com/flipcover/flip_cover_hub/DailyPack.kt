@@ -431,7 +431,7 @@ object DailyPack {
         return s
     }
 
-    private fun charging(ctx: Context) = (ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager).isCharging
+    private fun charging(ctx: Context) = PowerState.plugged(ctx)
 
     private fun batteryTemp(ctx: Context): Double =
         (ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10.0

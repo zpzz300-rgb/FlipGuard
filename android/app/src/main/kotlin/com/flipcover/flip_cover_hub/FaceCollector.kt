@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.RectF
 import android.os.Build
 import android.provider.MediaStore
 import com.google.android.gms.tasks.Tasks
@@ -33,6 +34,8 @@ class FaceCollector(private val ctx: Context) {
     companion object {
         const val RELATIVE_DIR = "Pictures/FlipGuard/Faces"
         private const val CROP_MAX = 480
+        /** A head area is enlarged to about this many pixels before the face search. */
+        private const val HEAD_SIDE = 640
     }
 
     private val detector: FaceDetector = FaceDetection.getClient(
@@ -47,36 +50,97 @@ class FaceCollector(private val ctx: Context) {
     private var bestScore = 0f
     private var bestAt = 0L
 
-    /** Looks for faces in [photo] (upright) and keeps the best one so far. Recycles [photo]. */
-    fun offer(photo: Bitmap) {
+    /**
+     * Looks for faces in [photo] (upright) and keeps the best one so far. Recycles [photo].
+     *
+     * [people] are the person detector's boxes (normalised, in the analysis frame whose upright
+     * width/height is [frameAspect]). With the wide 0.5x frame a face across the shop is only
+     * ~30 px of a 1920 px still, under the detector's minimum face size, so no face was ever
+     * kept (2026-12-09: Pictures/FlipGuard never existed on the Flip). Each person's head area
+     * is cut out and enlarged first; the whole photo is searched only when there are no boxes.
+     */
+    fun offer(photo: Bitmap, people: List<RectF> = emptyList(), frameAspect: Float = 0f) {
         try {
-            val faces = Tasks.await(detector.process(InputImage.fromBitmap(photo, 0)), 6, TimeUnit.SECONDS)
-            for (f in faces) {
-                val b = f.boundingBox
-                if (b.width() < 24 || b.height() < 24) continue
-                val crop = cropWithMargin(photo, b) ?: continue
-                val sharp = sharpness(crop)
-                val turn = abs(f.headEulerAngleY).coerceAtMost(60f)
-                val tilt = abs(f.headEulerAngleZ).coerceAtMost(60f)
-                val frontal = (1f - turn / 70f) * (1f - tilt / 120f)
-                val eyesL = f.leftEyeOpenProbability
-                val eyesR = f.rightEyeOpenProbability
-                val eyes = if (eyesL != null && eyesR != null) (eyesL + eyesR) / 2f else 0.7f
-                val size = min(b.width(), 360).toFloat()
-                val score = size * (0.4f + 0.6f * min(sharp / 250f, 1f)) * frontal * (0.6f + 0.4f * eyes)
-                if (score > bestScore) {
-                    best?.recycle()
-                    best = crop
-                    bestScore = score
-                    bestAt = System.currentTimeMillis()
-                } else {
-                    crop.recycle()
+            if (people.isEmpty()) {
+                scan(photo, 1f)
+            } else {
+                for (p in people.take(4)) {
+                    val r = headArea(p, photo.width, photo.height, frameAspect) ?: continue
+                    val sub = Bitmap.createBitmap(photo, r.left, r.top, r.width(), r.height())
+                    val up = (HEAD_SIDE.toFloat() / maxOf(sub.width, sub.height)).coerceIn(1f, 3f)
+                    val img = if (up > 1.05f) {
+                        Bitmap.createScaledBitmap(sub, (sub.width * up).toInt(), (sub.height * up).toInt(), true)
+                    } else sub
+                    try {
+                        scan(img, up)
+                    } finally {
+                        if (img !== photo) img.recycle()
+                        if (sub !== img && sub !== photo) sub.recycle()
+                    }
                 }
             }
         } catch (_: Throwable) {
         } finally {
             photo.recycle()
         }
+    }
+
+    /** Finds faces in [img]; [up] is how much it was enlarged (face size is scored in real pixels). */
+    private fun scan(img: Bitmap, up: Float) {
+        val faces = Tasks.await(detector.process(InputImage.fromBitmap(img, 0)), 6, TimeUnit.SECONDS)
+        for (f in faces) {
+            val b = f.boundingBox
+            val realW = b.width() / up
+            if (realW < 18f || b.height() / up < 18f) continue
+            val crop = cropWithMargin(img, b) ?: continue
+            val sharp = sharpness(crop)
+            val turn = abs(f.headEulerAngleY).coerceAtMost(60f)
+            val tilt = abs(f.headEulerAngleZ).coerceAtMost(60f)
+            val frontal = (1f - turn / 70f) * (1f - tilt / 120f)
+            val eyesL = f.leftEyeOpenProbability
+            val eyesR = f.rightEyeOpenProbability
+            val eyes = if (eyesL != null && eyesR != null) (eyesL + eyesR) / 2f else 0.7f
+            val size = min(realW, 360f)
+            val score = size * (0.4f + 0.6f * min(sharp / 250f, 1f)) * frontal * (0.6f + 0.4f * eyes)
+            if (score > bestScore) {
+                best?.recycle()
+                best = crop
+                bestScore = score
+                bestAt = System.currentTimeMillis()
+            } else {
+                crop.recycle()
+            }
+        }
+    }
+
+    /**
+     * The upper part of a person box (head and shoulders, with room to spare) in [pw]x[ph]
+     * photo pixels. The still may be a centre crop of the analysis frame's view (16:9 vs 4:3):
+     * [frameAspect] maps one onto the other.
+     */
+    private fun headArea(p: RectF, pw: Int, ph: Int, frameAspect: Float): Rect? {
+        var l = p.left - p.width() * 0.25f
+        var r = p.right + p.width() * 0.25f
+        var t = p.top - p.height() * 0.15f
+        var b = p.top + p.height() * 0.6f
+        if (frameAspect > 0f) {
+            val ap = pw.toFloat() / ph
+            if (ap > frameAspect * 1.02f) {
+                val k = frameAspect / ap
+                t = (t - (1f - k) / 2f) / k
+                b = (b - (1f - k) / 2f) / k
+            } else if (ap < frameAspect / 1.02f) {
+                val k = ap / frameAspect
+                l = (l - (1f - k) / 2f) / k
+                r = (r - (1f - k) / 2f) / k
+            }
+        }
+        val x0 = (l.coerceIn(0f, 1f) * pw).toInt()
+        val x1 = (r.coerceIn(0f, 1f) * pw).toInt()
+        val y0 = (t.coerceIn(0f, 1f) * ph).toInt()
+        val y1 = (b.coerceIn(0f, 1f) * ph).toInt()
+        if (x1 - x0 < 32 || y1 - y0 < 32) return null
+        return Rect(x0, y0, x1, y1)
     }
 
     val hasFace: Boolean get() = best != null

@@ -83,6 +83,7 @@ object CctvPrefs {
     private const val KEY_MOTION_ALERT = "rc_motion_alert"
     private const val KEY_ALERT_COOLDOWN = "rc_alert_cooldown_s"
     private const val KEY_ALERT_POWER = "rc_alert_power"
+    private const val KEY_ALERT_HEAT = "rc_alert_heat"
     private const val KEY_ALLOW_TALK = "rc_allow_talk"
     private const val KEY_TALK_VOLUME = "rc_talk_volume"
     private const val KEY_ALLOW_FLASH = "rc_allow_flash"
@@ -189,6 +190,7 @@ object CctvPrefs {
             "motionAlert" to p.getBoolean(KEY_MOTION_ALERT, true),
             "alertCooldownSec" to p.getInt(KEY_ALERT_COOLDOWN, 120),
             "alertPower" to p.getBoolean(KEY_ALERT_POWER, true),
+            "alertHeat" to p.getBoolean(KEY_ALERT_HEAT, true),
             "allowTalk" to p.getBoolean(KEY_ALLOW_TALK, true),
             "talkVolume" to p.getInt(KEY_TALK_VOLUME, 85),
             "allowFlash" to p.getBoolean(KEY_ALLOW_FLASH, true),
@@ -384,6 +386,7 @@ object CctvPrefs {
     fun motionAlert(ctx: Context) = prefs(ctx).getBoolean(KEY_MOTION_ALERT, true)
     fun alertCooldownMs(ctx: Context) = prefs(ctx).getInt(KEY_ALERT_COOLDOWN, 120).coerceIn(30, 3600) * 1000L
     fun alertPower(ctx: Context) = prefs(ctx).getBoolean(KEY_ALERT_POWER, true)
+    fun alertHeat(ctx: Context) = prefs(ctx).getBoolean(KEY_ALERT_HEAT, true)
     fun allowTalk(ctx: Context) = prefs(ctx).getBoolean(KEY_ALLOW_TALK, true)
     fun talkVolume(ctx: Context) = prefs(ctx).getInt(KEY_TALK_VOLUME, 85).coerceIn(5, 100)
     fun setTalkVolume(ctx: Context, pct: Int) = prefs(ctx).edit().putInt(KEY_TALK_VOLUME, pct.coerceIn(5, 100)).apply()
@@ -475,6 +478,7 @@ object CctvPrefs {
         (map["motionAlert"] as? Boolean)?.let { ed.putBoolean(KEY_MOTION_ALERT, it) }
         (map["alertCooldownSec"] as? Number)?.let { ed.putInt(KEY_ALERT_COOLDOWN, it.toInt()) }
         (map["alertPower"] as? Boolean)?.let { ed.putBoolean(KEY_ALERT_POWER, it) }
+        (map["alertHeat"] as? Boolean)?.let { ed.putBoolean(KEY_ALERT_HEAT, it) }
         (map["allowTalk"] as? Boolean)?.let { ed.putBoolean(KEY_ALLOW_TALK, it) }
         (map["talkVolume"] as? Number)?.let { ed.putInt(KEY_TALK_VOLUME, it.toInt()) }
         (map["allowFlash"] as? Boolean)?.let { ed.putBoolean(KEY_ALLOW_FLASH, it) }
