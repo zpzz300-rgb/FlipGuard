@@ -39,7 +39,8 @@ class ScheduleAlarmReceiver : BroadcastReceiver() {
                 CctvPrefs.rescheduleAllAlarms(context)
             }
             ACTION_STOP -> {
-                SurveillanceForegroundService.stop(context)
+                // "Watch" outside the windows: keep running; the service drops to motion-only by itself.
+                if (CctvPrefs.offHoursMode(context) != "watch") SurveillanceForegroundService.stop(context)
                 CctvPrefs.rescheduleAllAlarms(context)
             }
             else -> {

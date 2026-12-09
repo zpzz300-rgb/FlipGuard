@@ -74,6 +74,9 @@ object CctvPrefs {
     private const val KEY_LOW_BATT_PCT = "prot_low_batt_pct"
     private const val KEY_IDLE_SAVER = "prot_idle_saver"
     private const val KEY_IDLE_SAVER_MIN = "prot_idle_saver_min"
+    private const val KEY_OFF_HOURS = "cctv_off_hours_mode"
+    private const val KEY_NIGHT_PSM = "prot_night_psm"
+    private const val KEY_PSM_BY_US = "prot_psm_by_us"
 
     // Remote control & alerts (Telegram)
     private const val KEY_REMOTE = "rc_enabled"
@@ -177,6 +180,8 @@ object CctvPrefs {
             "lowBatteryPct" to p.getInt(KEY_LOW_BATT_PCT, 15),
             "idleSaver" to (p.getString(KEY_IDLE_SAVER, "battery") ?: "battery"),
             "idleSaverMin" to p.getInt(KEY_IDLE_SAVER_MIN, 10),
+            "offHoursMode" to (p.getString(KEY_OFF_HOURS, "off") ?: "off"),
+            "nightPowerSave" to p.getBoolean(KEY_NIGHT_PSM, true),
             "remoteEnabled" to p.getBoolean(KEY_REMOTE, true),
             "motionAlert" to p.getBoolean(KEY_MOTION_ALERT, true),
             "alertCooldownSec" to p.getInt(KEY_ALERT_COOLDOWN, 120),
@@ -405,6 +410,13 @@ object CctvPrefs {
     /** "battery" (only off the charger), "always", or "off". */
     fun idleSaver(ctx: Context) = prefs(ctx).getString(KEY_IDLE_SAVER, "battery") ?: "battery"
     fun idleSaverMin(ctx: Context) = prefs(ctx).getInt(KEY_IDLE_SAVER_MIN, 10).coerceIn(2, 60)
+    /** Outside the schedule windows: "off" (service stops) or "watch" (records only when someone moves). */
+    fun offHoursMode(ctx: Context) = prefs(ctx).getString(KEY_OFF_HOURS, "off") ?: "off"
+    fun offHoursWatch(ctx: Context) =
+        isSchedulerEnabled(ctx) && offHoursMode(ctx) == "watch" && !isNowInsideActiveWindow(ctx)
+    fun nightPowerSave(ctx: Context) = prefs(ctx).getBoolean(KEY_NIGHT_PSM, true)
+    fun psmByUs(ctx: Context) = prefs(ctx).getBoolean(KEY_PSM_BY_US, false)
+    fun setPsmByUs(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean(KEY_PSM_BY_US, v).apply()
 
     fun isStampEnabled(ctx: Context) = prefs(ctx).getBoolean(KEY_STAMP, true)
     fun camLabel(ctx: Context) = prefs(ctx).getString(KEY_CAM_LABEL, "") ?: ""
@@ -435,6 +447,8 @@ object CctvPrefs {
         (map["lowBatteryPct"] as? Number)?.let { ed.putInt(KEY_LOW_BATT_PCT, it.toInt()) }
         (map["idleSaver"] as? String)?.let { if (it in listOf("battery", "always", "off")) ed.putString(KEY_IDLE_SAVER, it) }
         (map["idleSaverMin"] as? Number)?.let { ed.putInt(KEY_IDLE_SAVER_MIN, it.toInt()) }
+        (map["offHoursMode"] as? String)?.let { if (it == "off" || it == "watch") ed.putString(KEY_OFF_HOURS, it) }
+        (map["nightPowerSave"] as? Boolean)?.let { ed.putBoolean(KEY_NIGHT_PSM, it) }
         (map["remoteEnabled"] as? Boolean)?.let { ed.putBoolean(KEY_REMOTE, it) }
         (map["motionAlert"] as? Boolean)?.let { ed.putBoolean(KEY_MOTION_ALERT, it) }
         (map["alertCooldownSec"] as? Number)?.let { ed.putInt(KEY_ALERT_COOLDOWN, it.toInt()) }

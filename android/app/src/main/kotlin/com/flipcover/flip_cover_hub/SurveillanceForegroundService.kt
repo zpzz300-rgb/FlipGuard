@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.camera2.CaptureRequest
+import android.provider.Settings
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -1721,26 +1722,49 @@ class SurveillanceForegroundService : LifecycleService() {
 
     /** Called every tick: no motion for the set minutes -> stop recording; charger/setting change -> back. */
     private fun maybeIdleSaver(plugged: Boolean, now: Long) {
+        if (plugged) setBatterySaver(false)
         if (isStopping || audioMode()) return
-        val wanted = idleSaverWanted(plugged)
+        // Outside the schedule in "watch" mode: record only while someone moves, whatever the charger.
+        val offHours = CctvPrefs.offHoursWatch(this)
+        val wanted = offHours || idleSaverWanted(plugged)
         if (isIdleSaver) {
-            if (!wanted) exitIdleSaver(if (plugged) "الشاحن اتوصل" else "التوفير اتقفل")
+            if (!wanted) exitIdleSaver(if (plugged) "الشاحن اتوصل" else "وقت التسجيل الكامل")
             return
         }
         if (!wanted || !analysisBound || boundCamera == null || viewerWatching) return
         if (isCoolingPause || isLowBatteryPause || isRemotePause || isRebinding) return
-        val idleMs = TimeUnit.MINUTES.toMillis(CctvPrefs.idleSaverMin(this).toLong())
+        val idleMs = if (offHours) 60_000L else TimeUnit.MINUTES.toMillis(CctvPrefs.idleSaverMin(this).toLong())
         if (now - lastMotionMs < idleMs || now - cameraReadyMs < idleMs) return
-        enterIdleSaver(plugged)
+        enterIdleSaver(plugged, offHours)
     }
 
-    private fun enterIdleSaver(plugged: Boolean) {
+    /** Android's own battery saver (we hold WRITE_SECURE_SETTINGS); switched off again only if we switched it on. */
+    private fun setBatterySaver(on: Boolean) {
+        try {
+            val cr = contentResolver
+            if (on) {
+                if (!CctvPrefs.nightPowerSave(this) || Settings.Global.getInt(cr, "low_power", 0) == 1) return
+                Settings.Global.putInt(cr, "low_power", 1)
+                CctvPrefs.setPsmByUs(this, true)
+                log("battery saver on")
+                DailyStats.event(this, "🔋", "شغّلت توفير الطاقة (مش على الشاحن)")
+            } else if (CctvPrefs.psmByUs(this)) {
+                CctvPrefs.setPsmByUs(this, false)
+                if (Settings.Global.getInt(cr, "low_power", 0) == 1) Settings.Global.putInt(cr, "low_power", 0)
+                log("battery saver off")
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun enterIdleSaver(plugged: Boolean, offHours: Boolean) {
         isIdleSaver = true
-        val min = CctvPrefs.idleSaverMin(this)
-        log("idle saver on: no motion for ${min}m")
+        if (!plugged) setBatterySaver(true)
+        val min = if (offHours) 1 else CctvPrefs.idleSaverMin(this)
+        log("idle saver on: no motion for ${min}m offHours=$offHours")
         DailyStats.event(this, "😴", "توفير: مفيش حركة من $min دقيقة")
         val now = System.currentTimeMillis()
-        if (CctvPrefs.alertPower(this) && now - lastSaverMsgMs > 2 * 3_600_000L) {
+        if (CctvPrefs.alertPower(this) && !offHours && now - lastSaverMsgMs > 2 * 3_600_000L) {
             lastSaverMsgMs = now
             val level = (getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
                 .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
@@ -2084,6 +2108,7 @@ class SurveillanceForegroundService : LifecycleService() {
             val limit = CctvPrefs.lowBatteryPct(this)
             if (!isLowBatteryPause && !charging && level in 0 until limit) {
                 isLowBatteryPause = true
+                setBatterySaver(true)
                 updateNotification("إيقاف مؤقت: البطارية $level% — وصّل الشاحن وهيكمّل لوحده")
                 sendTelegramAlert("🔋 المراقبة اتوقفت مؤقتاً: البطارية $level% ومش على الشاحن")
                 try {

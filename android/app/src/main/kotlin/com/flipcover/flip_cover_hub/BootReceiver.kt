@@ -21,7 +21,7 @@ class BootReceiver : BroadcastReceiver() {
             if (scheduler) CctvPrefs.rescheduleAllAlarms(context)
 
             val wantRunning = CctvPrefs.shouldCctvRun(context) ||
-                (scheduler && CctvPrefs.isNowInsideActiveWindow(context))
+                (scheduler && (CctvPrefs.isNowInsideActiveWindow(context) || CctvPrefs.offHoursMode(context) == "watch"))
             if (wantRunning) {
                 // Not started directly: Android 14/15 block camera services started from
                 // boot/update broadcasts. A short exact alarm is an allowed trigger.

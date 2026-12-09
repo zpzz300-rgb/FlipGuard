@@ -399,6 +399,12 @@ List<SNode> buildSettingsTree() => [
       (20, '20 دقيقة'),
       (30, 'نص ساعة'),
     ], visible: (m) => m.cctv['idleSaver'] != 'off'),
+    SNode.toggle(
+      'شغّل توفير الطاقة لما الكهربا تقطع',
+      'nightPowerSave',
+      true,
+      sub: 'لما يقف التسجيل لهدوء أو بطارية قليلة وهو مش على الشاحن، يشغّل توفير الطاقة بتاع الموبايل. بيتقفل لوحده لما الشاحن يتوصل',
+    ),
   ]),
   SNode.group('النسخ على Google Drive', Icons.cloud_upload, sub: 'نسخة من التسجيلات برّه الموبايل', [
     SNode.action('اربط حساب جوجل', Icons.login, (c, m) async {

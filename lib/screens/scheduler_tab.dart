@@ -40,6 +40,7 @@ class _SchedulerTabState extends State<SchedulerTab> {
   bool _thermalGuard = true;
   bool _motionOnly = false;
   bool _schedulerEnabled = false;
+  String _offHours = 'off';
   bool _blackoutOnStart = false;
 
   // Toggleable timed recording (start delay + auto-stop duration, or disabled completely)
@@ -127,6 +128,7 @@ class _SchedulerTabState extends State<SchedulerTab> {
       _thermalGuard = cfg['thermalGuard'] != false;
       _motionOnly = cfg['motionOnly'] == true;
       _schedulerEnabled = cfg['schedulerEnabled'] == true;
+      _offHours = (cfg['offHoursMode'] as String?) ?? 'off';
       _personOnly = cfg['personOnly'] != false;
       _faceShots = cfg['faceShots'] != false;
       _faceToTelegram = cfg['faceToTelegram'] != false;
@@ -811,6 +813,27 @@ class _SchedulerTabState extends State<SchedulerTab> {
                     ),
                   ],
                 ),
+                const SizedBox(height: 4),
+                const Text('بره المواعيد دي (بالليل مثلاً):', style: TextStyle(fontSize: 11)),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final o in const [('off', 'يقفل خالص'), ('watch', 'يسجل بس لما حد يتحرك')])
+                      ChoiceChip(
+                        label: Text(o.$2, style: const TextStyle(fontSize: 10)),
+                        selected: _offHours == o.$1,
+                        onSelected: (_) async {
+                          setState(() => _offHours = o.$1);
+                          await _bridge.saveCctvConfig({'offHoursMode': o.$1});
+                        },
+                      ),
+                  ],
+                ),
+                if (_offHours == 'watch')
+                  const Text(
+                    'الكاميرا تفضل بتراقب بأقل استهلاك، وأول ما حد يتحرك يسجل. ولو مش على الشاحن يشغّل توفير الطاقة عشان البطارية تكفّي لحد ما الكهربا ترجع.',
+                    style: TextStyle(fontSize: 10, color: Fg.soft),
+                  ),
                 const SizedBox(height: 4),
                 for (var i = 0; i < _windows.length; i++)
                   Row(
