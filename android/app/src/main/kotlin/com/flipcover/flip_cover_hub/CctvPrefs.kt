@@ -86,6 +86,10 @@ object CctvPrefs {
     private const val KEY_ALERT_HEAT = "rc_alert_heat"
     private const val KEY_FACE_MATCH = "rc_face_match_pct"
     private const val KEY_KNOWN_ALERTS = "rc_known_alerts"
+    private const val KEY_TTS_VOICE = "rc_tts_voice"
+    private const val KEY_PHONE_VOICE = "rc_phone_voice"
+    private const val KEY_TALK_PROMPT = "rc_talk_prompt"
+    private const val KEY_ALERT_BOXES = "rc_alert_boxes"
     private const val KEY_ALLOW_TALK = "rc_allow_talk"
     private const val KEY_TALK_VOLUME = "rc_talk_volume"
     private const val KEY_ALLOW_FLASH = "rc_allow_flash"
@@ -195,6 +199,10 @@ object CctvPrefs {
             "alertHeat" to p.getBoolean(KEY_ALERT_HEAT, true),
             "faceMatchPct" to p.getInt(KEY_FACE_MATCH, 62),
             "knownAlerts" to p.getBoolean(KEY_KNOWN_ALERTS, true),
+            "ttsVoice" to (p.getString(KEY_TTS_VOICE, "Charon") ?: "Charon"),
+            "phoneVoice" to p.getBoolean(KEY_PHONE_VOICE, false),
+            "talkPrompt" to p.getBoolean(KEY_TALK_PROMPT, false),
+            "alertBoxes" to p.getBoolean(KEY_ALERT_BOXES, true),
             "allowTalk" to p.getBoolean(KEY_ALLOW_TALK, true),
             "talkVolume" to p.getInt(KEY_TALK_VOLUME, 85),
             "allowFlash" to p.getBoolean(KEY_ALLOW_FLASH, true),
@@ -394,6 +402,14 @@ object CctvPrefs {
     /** How alike a face must be to a named one (cosine, 0.50 loose … 0.80 strict). */
     fun faceMatch(ctx: Context) = prefs(ctx).getInt(KEY_FACE_MATCH, 62).coerceIn(45, 85) / 100f
     fun knownAlerts(ctx: Context) = prefs(ctx).getBoolean(KEY_KNOWN_ALERTS, true)
+    fun ttsVoice(ctx: Context) = prefs(ctx).getString(KEY_TTS_VOICE, "Charon") ?: "Charon"
+    fun setTtsVoice(ctx: Context, v: String) = prefs(ctx).edit().putString(KEY_TTS_VOICE, v).apply()
+    /** Fall back to the phone's own (robotic) voice when Gemini's voice fails. Off by default. */
+    fun phoneVoice(ctx: Context) = prefs(ctx).getBoolean(KEY_PHONE_VOICE, false)
+    /** "كلّمني": say "<name> is waiting for your reply" before recording. Off: beep only. */
+    fun talkPrompt(ctx: Context) = prefs(ctx).getBoolean(KEY_TALK_PROMPT, false)
+    /** Green boxes on people and yellow squares on faces in the alert photo. */
+    fun alertBoxes(ctx: Context) = prefs(ctx).getBoolean(KEY_ALERT_BOXES, true)
     fun allowTalk(ctx: Context) = prefs(ctx).getBoolean(KEY_ALLOW_TALK, true)
     fun talkVolume(ctx: Context) = prefs(ctx).getInt(KEY_TALK_VOLUME, 85).coerceIn(5, 100)
     fun setTalkVolume(ctx: Context, pct: Int) = prefs(ctx).edit().putInt(KEY_TALK_VOLUME, pct.coerceIn(5, 100)).apply()
@@ -488,6 +504,10 @@ object CctvPrefs {
         (map["alertHeat"] as? Boolean)?.let { ed.putBoolean(KEY_ALERT_HEAT, it) }
         (map["faceMatchPct"] as? Number)?.let { ed.putInt(KEY_FACE_MATCH, it.toInt()) }
         (map["knownAlerts"] as? Boolean)?.let { ed.putBoolean(KEY_KNOWN_ALERTS, it) }
+        (map["ttsVoice"] as? String)?.let { ed.putString(KEY_TTS_VOICE, it) }
+        (map["phoneVoice"] as? Boolean)?.let { ed.putBoolean(KEY_PHONE_VOICE, it) }
+        (map["talkPrompt"] as? Boolean)?.let { ed.putBoolean(KEY_TALK_PROMPT, it) }
+        (map["alertBoxes"] as? Boolean)?.let { ed.putBoolean(KEY_ALERT_BOXES, it) }
         (map["allowTalk"] as? Boolean)?.let { ed.putBoolean(KEY_ALLOW_TALK, it) }
         (map["talkVolume"] as? Number)?.let { ed.putInt(KEY_TALK_VOLUME, it.toInt()) }
         (map["allowFlash"] as? Boolean)?.let { ed.putBoolean(KEY_ALLOW_FLASH, it) }

@@ -31,6 +31,15 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
 
         /** The live-view link, or null when live view is off. */
         fun liveLink(): String?
+
+        /** The last [sec] seconds of video as a small MP4 (closes the current clip), or null. */
+        fun clip(sec: Int): File? = null
+
+        /** Light pattern: on, off, strobe, traffic, sos, fast, double. */
+        fun setLight(mode: String): Boolean = false
+
+        /** True while a video clip is being recorded (not paused, not sound-only). */
+        fun recording(): Boolean = true
     }
 
     companion object {
@@ -49,11 +58,47 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         const val BTN_TALK = "🎙️ كلّمني"
         const val BTN_TALK_CALL = "📣 ناديه يرد دلوقتي"
         const val BTN_TALK_END = "❌ خلّصت كلام"
+        const val BTN_MORE = "📋 كل الأزرار"
+        const val BTN_VIDEO = "🎥 فيديو 20 ثانية"
+        const val BTN_LISTEN = "🎧 اسمع المحل 30 ثانية"
+
+        /** The big button panel ("📋 كل الأزرار"), as rows of (key, label). */
+        private val MENU: List<List<Pair<String, String>>> = listOf(
+            listOf("/snap" to "📸 صورة", "/flash" to "🔦 صورة بالفلاش", "burst" to "🖼️ 3 صور ورا بعض"),
+            listOf("ai" to "🤖 صورة وجيميناي يوصفها"),
+            listOf("v10" to "🎥 فيديو 10 ث", "v30" to "🎥 فيديو 30 ث", "v60" to "🎥 فيديو دقيقة"),
+            listOf("l15" to "🎧 اسمع 15 ث", "l30" to "🎧 اسمع 30 ث", "l60" to "🎧 اسمع دقيقة"),
+            listOf("/live" to "📺 بث مباشر", "talk" to "🎙️ كلّمني"),
+            listOf("voicehelp" to "🎤 ابعتلهم فويس يتسمع"),
+            listOf("/bell" to "🔔 جرس", "siren" to "🚨 سرينة 10 ث", "sirenoff" to "🔇 وقّف السرينة"),
+            listOf("s0" to "🗣️ استنى، صاحب المحل جاي", "s1" to "🗣️ أهلاً، ثواني"),
+            listOf("s2" to "🗣️ المكان متراقب", "s3" to "🗣️ ممنوع الدخول"),
+            listOf("/light_on" to "💡 نوّر", "/light_off" to "⚫ طفّي", "blink" to "✨ يرمش", "sos" to "🆘 استغاثة"),
+            listOf("volup" to "🔊 علّي الصوت", "voldown" to "🔉 وطّي الصوت"),
+            listOf("/status" to "📊 الحالة", "/report" to "📅 تقرير النهارده", "storage" to "💾 المساحة"),
+            listOf("faces" to "👤 وشوش النهارده", "who" to "🧑 مين جه النهارده"),
+            listOf("/arm" to "🛡️ شغّل الإنذار", "/disarm" to "😴 أنا موجود"),
+            listOf("/pause" to "⏸️ وقّف التسجيل", "/resume" to "▶️ كمّل التسجيل"),
+            listOf("/av" to "🎬 صوت وصورة", "/audio" to "🎧 صوت بس", "/video" to "🎥 صورة بس"),
+            listOf("/prayer" to "🕌 مواعيد الصلاة", "/salawat" to "📿 صلّوا على النبي"),
+            listOf("qual" to "🎚️ الجودة التكيفية", "/backup" to "☁️ النسخ الاحتياطي"),
+            listOf("tts:Charon" to "🗣️ صوت راجل هادي", "tts:Puck" to "🗣️ راجل مبهج", "tts:Fenrir" to "🗣️ راجل تخين"),
+            listOf("tts:Kore" to "🗣️ صوت ست", "tts:Aoede" to "🗣️ ست هادية", "help" to "❓ المساعدة"),
+        )
+
+        fun menuJson(): String {
+            val rows = JSONArray()
+            for (r in MENU) {
+                rows.put(JSONArray().apply { r.forEach { (k, l) -> put(JSONObject().put("text", l).put("callback_data", "m:$k")) } })
+            }
+            return JSONObject().put("inline_keyboard", rows).toString()
+        }
         val TALK_SECS = listOf(15, 30, 60)
         private const val TALK_IDLE_MS = 15 * 60_000L
         private val MAIN_BUTTONS = setOf(
             BTN_SNAP, BTN_SNAP_FLASH, BTN_BELL, BTN_STATUS, BTN_TORCH_ON, BTN_TORCH_OFF,
-            BTN_ARM, BTN_DISARM, BTN_LIVE, BTN_MODE_AV, BTN_MODE_AUDIO, BTN_MODE_VIDEO, BTN_TALK
+            BTN_ARM, BTN_DISARM, BTN_LIVE, BTN_MODE_AV, BTN_MODE_AUDIO, BTN_MODE_VIDEO, BTN_TALK,
+            BTN_MORE, BTN_VIDEO, BTN_LISTEN
         )
 
         private fun api(token: String, method: String) = URL("https://api.telegram.org/bot$token/$method")
@@ -199,6 +244,36 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             return upload("sendVoice", "voice") || upload("sendAudio", "audio")
         }
 
+        /** Uploads an MP4 as a Telegram video (up to 50 MB). */
+        fun sendVideo(token: String, chatId: String, file: File, caption: String): Boolean = try {
+            val boundary = "----FlipGuard${System.nanoTime()}"
+            val conn = api(token, "sendVideo").openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = 10000
+            conn.readTimeout = 180000
+            conn.setChunkedStreamingMode(64 * 1024)
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            DataOutputStream(conn.outputStream).use { out ->
+                fun part(name: String, value: String) {
+                    out.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n")
+                    out.write(value.toByteArray(Charsets.UTF_8))
+                    out.writeBytes("\r\n")
+                }
+                part("chat_id", chatId)
+                part("caption", caption)
+                part("supports_streaming", "true")
+                out.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"video\"; filename=\"clip.mp4\"\r\nContent-Type: video/mp4\r\n\r\n")
+                file.inputStream().use { it.copyTo(out) }
+                out.writeBytes("\r\n--$boundary--\r\n")
+            }
+            val ok = conn.responseCode in 200..299
+            conn.disconnect()
+            ok
+        } catch (_: Exception) {
+            false
+        }
+
         /** The keyboard while "كلّمني" is on: reply length, call them now, done. */
         fun talkKeyboardJson(sec: Int): String {
             val rows = JSONArray()
@@ -211,8 +286,10 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         fun keyboardJson(): String {
             val rows = JSONArray()
             fun row(vararg b: String) = rows.put(JSONArray().apply { b.forEach { put(JSONObject().put("text", it)) } })
+            row(BTN_MORE)
             row(BTN_LIVE, BTN_TALK)
-            row(BTN_SNAP, BTN_SNAP_FLASH)
+            row(BTN_SNAP, BTN_VIDEO)
+            row(BTN_LISTEN, BTN_SNAP_FLASH)
             row(BTN_BELL, BTN_STATUS)
             row(BTN_TORCH_ON, BTN_TORCH_OFF)
             row(BTN_ARM, BTN_DISARM)
@@ -322,6 +399,10 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                         "myid" to "رقم الشات",
                         "pause" to "وقّف التسجيل مؤقتاً",
                         "resume" to "كمّل التسجيل",
+                        "menu" to "📋 كل الأزرار",
+                        "clip" to "فيديو آخر 20 ثانية: /clip 30",
+                        "listen" to "اسمع المحل: /listen 30",
+                        "tts" to "صوت جيميناي في المحل",
                         "help" to "المساعدة"
                     ).forEach { put(JSONObject().put("command", it.first).put("description", it.second)) }
                 }.toString()
@@ -333,7 +414,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             try {
                 val url = URL(
                     "https://api.telegram.org/bot$t/getUpdates?timeout=50&offset=$offset" +
-                        "&allowed_updates=" + URLEncoder.encode("[\"message\"]", "UTF-8")
+                        "&allowed_updates=" + URLEncoder.encode("[\"message\",\"callback_query\"]", "UTF-8")
                 )
                 val c = url.openConnection() as HttpURLConnection
                 conn = c
@@ -349,6 +430,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                     offset = upd.optLong("update_id") + 1
                     CctvPrefs.setTgOffset(ctx, offset)
                     upd.optJSONObject("message")?.let { handleMessage(it) }
+                    upd.optJSONObject("callback_query")?.let { handleCallback(it) }
                 }
                 backoff = 5_000L
             } catch (_: InterruptedException) {
@@ -404,6 +486,10 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         val arg = text.substringAfter(' ', "").trim()
         if (handleTalkText(text, cmd, arg)) return
         when {
+            text == BTN_MORE || cmd == "/menu" || cmd == "/start" -> sendMenu()
+            text == BTN_VIDEO || cmd == "/clip" -> doClip(arg.toIntOrNull()?.coerceIn(5, 60) ?: 20)
+            text == BTN_LISTEN || cmd == "/listen" -> doListen(arg.toIntOrNull()?.coerceIn(5, 120) ?: 30)
+            cmd == "/tts" -> runAction(if (arg.isEmpty()) "ttslist" else "tts:$arg")
             text == BTN_LIVE || cmd == "/live" || text == "بث" -> {
                 val link = handler.liveLink()
                 if (link == null) {
@@ -566,6 +652,197 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         }
     }
 
+    private fun sendMenu() {
+        val t = token
+        val c = chatId
+        Thread {
+            post(t, "sendMessage", mapOf("chat_id" to c, "text" to "📋 كل الأزرار: دوس على اللي انت عايزه", "reply_markup" to menuJson()))
+            // Also refresh the keyboard under the typing box (new buttons).
+            sendText(t, c, "الزراير الأساسية تحت 👇", keyboard = true)
+        }.start()
+    }
+
+    /** A tap on one of the "📋 كل الأزرار" buttons. */
+    private fun handleCallback(cq: JSONObject) {
+        val id = cq.optString("id")
+        val from = cq.optJSONObject("message")?.optJSONObject("chat")?.optLong("id")?.toString()
+            ?: cq.optJSONObject("from")?.optLong("id")?.toString() ?: ""
+        val data = cq.optString("data")
+        val t = token
+        if (from != chatId || !data.startsWith("m:")) {
+            post(t, "answerCallbackQuery", mapOf("callback_query_id" to id, "text" to "مش مسموح"))
+            return
+        }
+        post(t, "answerCallbackQuery", mapOf("callback_query_id" to id))
+        runAction(data.removePrefix("m:"))
+    }
+
+    /** Runs a panel button: either a typed command ("/snap") or one of the panel's own actions. */
+    private fun runAction(key: String) {
+        if (key.startsWith("/")) {
+            handleMessage(
+                JSONObject().put("chat", JSONObject().put("id", chatId.toLongOrNull() ?: 0L))
+                    .put("date", System.currentTimeMillis() / 1000).put("text", key)
+            )
+            return
+        }
+        Thread({
+            try {
+                action(key)
+            } catch (_: Exception) {
+                send("حصلت مشكلة، جرّب تاني")
+            }
+        }, "FlipGuard-BotAction").start()
+    }
+
+    private fun label() = CctvPrefs.camLabel(ctx).ifBlank { "FlipGuard" }
+
+    private fun action(key: String) {
+        val t = token
+        val c = chatId
+        when {
+            key == "burst" -> {
+                val shots = ArrayList<ByteArray>()
+                for (i in 0 until 3) {
+                    handler.snap(false)?.let { shots += it }
+                    if (i < 2) Thread.sleep(1500)
+                }
+                if (shots.isEmpty()) send("الكاميرا مش جاهزة دلوقتي") else sendAlbum(t, c, shots, "🖼️ ${shots.size} صور ورا بعض — ${label()}")
+            }
+            key == "ai" -> {
+                val jpeg = handler.snap(false) ?: return send("الكاميرا مش جاهزة دلوقتي")
+                val msgId = sendPhotoId(t, c, jpeg, "📸 ${label()} — جيميناي بيوصف الصورة…")
+                val d = GeminiClient.describe(ctx, jpeg)
+                if (msgId > 1) editCaption(t, c, msgId, "📸 ${label()}\n🤖 " + (d ?: "جيميناي ما ردّش (المفتاح أو النت)"))
+            }
+            key.startsWith("v") && key.drop(1).toIntOrNull() != null -> doClip(key.drop(1).toInt())
+            key.startsWith("l") && key.drop(1).toIntOrNull() != null -> doListen(key.drop(1).toInt())
+            key == "talk" -> handleTalkText(BTN_TALK, "", "")
+            key == "voicehelp" -> send("🎤 سجّل رسالة صوتية هنا في الشات وابعتها: هتتسمع بصوت عالي في المحل على طول.\nعايز ردّهم كمان؟ دوس 🎙️ كلّمني الأول.")
+            key == "siren" -> {
+                if (!CctvPrefs.allowTalk(ctx)) return send("الصوت من بعيد مقفول من إعدادات التطبيق")
+                ShopSpeaker.siren(ctx, 10)
+                send("🚨 السرينة شغالة 10 ثواني")
+            }
+            key == "sirenoff" -> {
+                ShopSpeaker.stopSiren()
+                send("🔇 السرينة وقفت")
+            }
+            key.length == 2 && key[0] == 's' && key[1].isDigit() -> {
+                if (!CctvPrefs.allowTalk(ctx)) return send("الصوت من بعيد مقفول من إعدادات التطبيق")
+                val line = GeminiVoice.PRESETS.getOrNull(key[1] - '0') ?: return
+                ShopSpeaker.say(ctx, line) { why ->
+                    send(if (why == null) "🗣️ اتقال في المحل: $line" else "ما اتقالش: صوت جيميناي ما اشتغلش ($why)")
+                }
+            }
+            key == "blink" || key == "sos" -> {
+                if (!CctvPrefs.allowFlash(ctx)) return send("الفلاش من بعيد مقفول من إعدادات التطبيق")
+                val ok = handler.setLight(if (key == "blink") "strobe" else "sos")
+                send(if (ok) (if (key == "blink") "✨ النور بيرمش. دوس ⚫ طفّي عشان يقف" else "🆘 النور بيعمل إشارة استغاثة. دوس ⚫ طفّي عشان يقف") else "الكاميرا مش جاهزة دلوقتي")
+            }
+            key == "volup" || key == "voldown" -> {
+                val (lvl, max) = ShopSpeaker.talkLevel(ctx)
+                val n = ShopSpeaker.setTalkLevel(ctx, lvl + if (key == "volup") 2 else -2)
+                send("🔊 صوت المحل بقى $n من $max")
+                if (CctvPrefs.allowTalk(ctx)) ShopSpeaker.ringBell(ctx, 1)
+            }
+            key == "storage" -> {
+                val st = LoopStorageManager.getStats(ctx)
+                send("💾 فاضي ${"%.1f".format(java.util.Locale.US, st.freeGb)} جيجا من ${"%.0f".format(java.util.Locale.US, st.totalGb)}\n🎥 التسجيلات واخدة ${"%.1f".format(java.util.Locale.US, st.survGb)} جيجا")
+            }
+            key == "faces" -> {
+                val shots = FaceCollector.todayShots(ctx).takeLast(30)
+                if (shots.isEmpty()) return send("👤 لسه مفيش وشوش النهارده")
+                val tags = try { FaceBook.shotTags(ctx) } catch (_: Throwable) { emptyMap() }
+                val names = shots.mapNotNull { tags[it.first]?.get("person") as? String }.distinct()
+                val jpegs = shots.mapNotNull { (_, u) -> try { ctx.contentResolver.openInputStream(u)?.use { it.readBytes() } } catch (_: Exception) { null } }
+                jpegs.chunked(10).forEachIndexed { i, part ->
+                    val cap = if (i == 0) "👤 وشوش النهارده (${shots.size})" + (if (names.isNotEmpty()) "\nمنهم: " + names.joinToString("، ") else "") else ""
+                    sendAlbum(t, c, part, cap)
+                }
+            }
+            key == "who" -> {
+                val shots = FaceCollector.todayShots(ctx)
+                val tags = try { FaceBook.shotTags(ctx) } catch (_: Throwable) { emptyMap() }
+                val count = LinkedHashMap<String, MutableList<String>>()
+                var unknown = 0
+                for ((fn, _) in shots) {
+                    val p = tags[fn]?.get("person") as? String
+                    if (p == null) { unknown++; continue }
+                    // FACE_yyyyMMdd_HHmmss.jpg → HH:mm
+                    val hm = fn.substringAfter('_').substringAfter('_').take(4).let { if (it.length == 4) it.take(2) + ":" + it.drop(2) else "" }
+                    count.getOrPut(p) { ArrayList() } += hm
+                }
+                send(
+                    if (count.isEmpty() && unknown == 0) "🧑 لسه محدش جه النهارده (أو لقطات الوشوش مقفولة)"
+                    else "🧑 مين جه النهارده:\n" + count.entries.joinToString("\n") { "• ${it.key}: ${it.value.size} مرة (${it.value.joinToString("، ")})" } +
+                        (if (unknown > 0) "\n• ناس من غير اسم: $unknown — سمّيهم من التطبيق (الوشوش والأسامي)" else "")
+                )
+            }
+            key == "qual" -> {
+                val on = !CctvPrefs.adaptiveQuality(ctx)
+                CctvPrefs.saveConfig(ctx, mapOf("adaptiveQuality" to on))
+                send("🎚️ الجودة التكيفية " + if (on) "اشتغلت: الجودة بتعلى لما حد يبقى قدام الكاميرا" else "اتقفلت")
+            }
+            key == "ttslist" -> post(t, "sendMessage", mapOf("chat_id" to c, "text" to "🗣️ اختار صوت جيميناي اللي بيتكلم في المحل:", "reply_markup" to menuJson()))
+            key.startsWith("tts:") -> {
+                val v = key.removePrefix("tts:")
+                val pick = GeminiVoice.VOICES.firstOrNull { it.equals(v, true) } ?: return send("الأصوات: " + GeminiVoice.VOICES.joinToString(" • "))
+                CctvPrefs.setTtsVoice(ctx, pick)
+                send("🗣️ تمام، ده الصوت دلوقتي. هيتقال جملة تجربة في المحل…")
+                if (CctvPrefs.allowTalk(ctx)) ShopSpeaker.say(ctx, "أهلاً، ده صوتي الجديد") { why ->
+                    if (why != null) send("صوت جيميناي ما اشتغلش: $why")
+                }
+            }
+            key == "help" -> send(helpText(), keyboard = true)
+        }
+    }
+
+    @Volatile
+    private var clipBusy = false
+
+    /** "🎥 فيديو": the last [sec] seconds as a video message. */
+    private fun doClip(sec: Int) {
+        if (clipBusy) return send("⏳ لسه بجهّز الفيديو اللي فات")
+        if (!handler.recording()) return send("🎥 مفيش فيديو بيتسجل دلوقتي (التسجيل واقف أو على صوت بس)")
+        clipBusy = true
+        Thread({
+            try {
+                send("🎥 بجهّز آخر $sec ثانية…")
+                val f = handler.clip(sec)
+                if (f == null) {
+                    send("ما قدرتش أجهّز الفيديو دلوقتي، جرّب كمان شوية")
+                } else {
+                    val ok = sendVideo(token, chatId, f, "🎥 آخر $sec ثانية — ${label()}")
+                    f.delete()
+                    if (!ok) send("الفيديو اتجهّز بس ما اتبعتش (النت؟)")
+                }
+            } finally {
+                clipBusy = false
+            }
+        }, "FlipGuard-Clip").start()
+    }
+
+    /** "🎧 اسمع": [sec] seconds from the shop's microphone as a voice note. */
+    private fun doListen(sec: Int) {
+        if (talkBusy) return send("⏳ المايك مشغول دلوقتي، استنى ثواني")
+        talkBusy = true
+        Thread({
+            try {
+                send("🎧 بسمع المحل $sec ثانية…")
+                val f = TalkRecorder.record(ctx, sec)
+                if (f == null) {
+                    send("المايك ما اشتغلش")
+                } else {
+                    if (!sendVoice(token, chatId, f, "🎧 صوت المحل دلوقتي ($sec ثانية) — ${label()}")) send("اتسجّل بس ما اتبعتش (النت؟)")
+                    f.delete()
+                }
+            } finally {
+                talkBusy = false
+            }
+        }, "FlipGuard-Listen").start()
+    }
+
     private fun doSnap(flash: Boolean) {
         if (flash && !CctvPrefs.allowFlash(ctx)) return send("الفلاش من بعيد مقفول من إعدادات التطبيق")
         val jpeg = handler.snap(flash)
@@ -595,7 +872,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                 val sec = CctvPrefs.talkReplySec(ctx)
                 sendTalk(
                     "🎙️ وضع الكلام شغال\n" +
-                        "• ابعت رسالة صوتية (أو اكتب كلام): تتسمع في المحل، وبعدها الموبايل يقول \"${CctvPrefs.talkName(ctx)} مستني ردك\" ويصفّر.\n" +
+                        "• ابعت رسالة صوتية (أو اكتب كلام يتقال بصوت جيميناي): تتسمع في المحل، وبعدها الموبايل يصفّر بس.\n" +
                         "• يسجّل ردهم $sec ثانية، يصفّر لما الوقت يخلص، ويبعتهولك هنا.\n" +
                         "• عايز تكمّل؟ ابعت صوتية تانية.\n" +
                         "اختار مدة الرد من تحت. \"📣 ناديه\" = يسجّل ردهم من غير ما تبعت حاجة.\n" +
@@ -656,7 +933,11 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                     ShopSpeaker.ringBell(ctx, 1) { rung.countDown() }
                     rung.await(6, java.util.concurrent.TimeUnit.SECONDS)
                 }
-                ShopSpeaker.sayAndWait(ctx, "${CctvPrefs.talkName(ctx)} مستني ردك. اتكلم بعد الصفارة، معاك ${secondsWords(sec)}")
+                // The "<name> is waiting for your reply" line is off by default (people laughed at it):
+                // just the beep, then recording.
+                if (CctvPrefs.talkPrompt(ctx)) {
+                    ShopSpeaker.sayAndWait(ctx, "${CctvPrefs.talkName(ctx)} مستني ردك. اتكلم بعد الصفارة، معاك ${secondsWords(sec)}")
+                }
                 ShopSpeaker.beepStart(ctx)
                 sendTalk("🔴 بيسجّل ردهم دلوقتي ($sec ثانية)…")
                 val reply = TalkRecorder.record(ctx, sec)

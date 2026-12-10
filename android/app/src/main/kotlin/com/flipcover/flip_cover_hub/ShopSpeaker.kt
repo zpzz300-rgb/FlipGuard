@@ -315,8 +315,13 @@ object ShopSpeaker {
                 onDone?.invoke(null)
             } else {
                 val why = GeminiVoice.lastError ?: "مفيش رد"
-                android.util.Log.i("FlipGuard", "say: phone voice ($why)")
-                phoneSay(app, text, bell = false)
+                // The phone's own voice is off unless the owner turns it on (it sounded silly in the shop).
+                if (CctvPrefs.phoneVoice(app)) {
+                    android.util.Log.i("FlipGuard", "say: phone voice ($why)")
+                    phoneSay(app, text, bell = false)
+                } else {
+                    android.util.Log.i("FlipGuard", "say: nothing said, Gemini voice failed ($why)")
+                }
                 onDone?.invoke(why)
             }
         }.start()

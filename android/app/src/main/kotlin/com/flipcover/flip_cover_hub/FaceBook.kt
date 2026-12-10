@@ -36,7 +36,7 @@ object FaceBook {
     private const val MAX_SAMPLES = 24
     const val DEFAULT_MATCH = 0.62f
 
-    data class Person(val id: String, var name: String, var alert: Boolean, val embs: MutableList<FloatArray>)
+    data class Person(val id: String, var name: String, var alert: Boolean, val embs: MutableList<FloatArray>, var short: String = "")
     data class Tag(val id: String, val auto: Boolean, val score: Float)
     data class Match(val person: Person, val score: Float)
 
@@ -75,7 +75,7 @@ object FaceBook {
                     val embs = ArrayList<FloatArray>()
                     val ea = p.optJSONArray("embs") ?: JSONArray()
                     for (j in 0 until ea.length()) embs += toFloats(ea.getJSONArray(j))
-                    people[p.getString("id")] = Person(p.getString("id"), p.getString("name"), p.optBoolean("alert", false), embs)
+                    people[p.getString("id")] = Person(p.getString("id"), p.getString("name"), p.optBoolean("alert", false), embs, p.optString("short", ""))
                 }
                 val t = o.optJSONObject("tags") ?: JSONObject()
                 for (k in t.keys()) {
@@ -99,7 +99,7 @@ object FaceBook {
         val arr = JSONArray()
         for (p in people.values) {
             arr.put(JSONObject().apply {
-                put("id", p.id); put("name", p.name); put("alert", p.alert)
+                put("id", p.id); put("name", p.name); put("alert", p.alert); put("short", p.short)
                 put("embs", JSONArray().apply { p.embs.forEach { put(toJson(it)) } })
             })
         }
@@ -264,7 +264,7 @@ object FaceBook {
         val out = HashMap<String, Map<String, Any?>>()
         for ((k, t) in tags) {
             val p = people[t.id] ?: continue
-            out[k] = mapOf("person" to p.name, "personId" to p.id, "auto" to t.auto, "score" to t.score.toDouble(), "alert" to p.alert)
+            out[k] = mapOf("person" to p.name, "short" to p.short.ifBlank { p.name }, "personId" to p.id, "auto" to t.auto, "score" to t.score.toDouble(), "alert" to p.alert)
         }
         return out
     }
@@ -275,7 +275,7 @@ object FaceBook {
         return people.values.map { p ->
             val shots = tags.filterValues { it.id == p.id }.keys.sortedDescending()
             mapOf(
-                "id" to p.id, "name" to p.name, "alert" to p.alert,
+                "id" to p.id, "name" to p.name, "short" to p.short, "alert" to p.alert,
                 "samples" to p.embs.size, "shots" to shots.size,
                 "lastShot" to shots.firstOrNull()
             )
@@ -294,7 +294,7 @@ object FaceBook {
         if (clean.isEmpty()) return mapOf("ok" to false, "msg" to "اكتب اسم")
         val e = embedShot(ctx, fileName, uri)
             ?: return mapOf("ok" to false, "msg" to "الوش في الصورة دي مش واضح كفاية، جرّب لقطة تانية")
-        val p = people.values.firstOrNull { it.name == clean }
+        val p = people.values.firstOrNull { it.name == clean || (it.short.isNotBlank() && it.short == clean) }
             ?: Person("p${nextId++}", clean, alert ?: false, ArrayList()).also { people[it.id] = it }
         if (alert != null) p.alert = alert
         // A shot that was wrongly guessed as someone else stops teaching that person.
@@ -331,9 +331,10 @@ object FaceBook {
     }
 
     @Synchronized
-    fun updatePerson(ctx: Context, id: String, name: String?, alert: Boolean?): Boolean {
+    fun updatePerson(ctx: Context, id: String, name: String?, alert: Boolean?, short: String? = null): Boolean {
         load(ctx)
         val p = people[id] ?: return false
+        if (short != null) p.short = short.trim()
         if (!name.isNullOrBlank()) {
             val other = people.values.firstOrNull { it.name == name.trim() && it.id != id }
             if (other != null) {

@@ -536,8 +536,8 @@ class HubBridge {
     await _methods.invokeMethod('faceClear', {'file': file});
   }
 
-  Future<bool> facePersonUpdate(String id, {String? person, bool? alert}) async {
-    return await _methods.invokeMethod<bool>('facePersonUpdate', {'id': id, 'person': person, 'alert': alert}) ?? false;
+  Future<bool> facePersonUpdate(String id, {String? person, bool? alert, String? short}) async {
+    return await _methods.invokeMethod<bool>('facePersonUpdate', {'id': id, 'person': person, 'alert': alert, 'short': short}) ?? false;
   }
 
   Future<bool> facePersonDelete(String id) async {

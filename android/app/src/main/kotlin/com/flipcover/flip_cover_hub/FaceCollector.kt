@@ -36,6 +36,26 @@ class FaceCollector(private val ctx: Context) {
         private const val CROP_MAX = 480
         /** A head area is enlarged to about this many pixels before the face search. */
         private const val HEAD_SIDE = 640
+
+        /** Today's saved face shots, oldest first: (file name, uri). */
+        fun todayShots(ctx: Context): List<Pair<String, android.net.Uri>> {
+            val out = ArrayList<Pair<String, android.net.Uri>>()
+            val col = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            val day = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+            try {
+                ctx.contentResolver.query(
+                    col, arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME),
+                    "${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?", arrayOf("FACE_$day%"),
+                    "${MediaStore.Images.Media.DISPLAY_NAME} ASC"
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        out += (c.getString(1) ?: "") to android.content.ContentUris.withAppendedId(col, c.getLong(0))
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            return out
+        }
     }
 
     private val detector: FaceDetector = FaceDetection.getClient(
@@ -101,11 +121,15 @@ class FaceCollector(private val ctx: Context) {
             val eyesR = f.rightEyeOpenProbability
             val eyes = if (eyesL != null && eyesR != null) (eyesL + eyesR) / 2f else 0.7f
             val size = min(realW, 360f)
-            val score = size * (0.4f + 0.6f * min(sharp / 250f, 1f)) * frontal * (0.6f + 0.4f * eyes)
+            // A face turned straight to the camera wins clearly over a bigger side view.
+            val score = size * (0.4f + 0.6f * min(sharp / 250f, 1f)) * frontal * frontal * (0.6f + 0.4f * eyes)
             if (score > bestScore) {
                 best?.recycle()
                 best = crop
                 bestScore = score
+                bestFrontal = frontal
+                bestSize = realW
+                bestSharp = sharp
                 bestAt = System.currentTimeMillis()
             } else {
                 crop.recycle()
@@ -118,11 +142,15 @@ class FaceCollector(private val ctx: Context) {
      * photo pixels. The still may be a centre crop of the analysis frame's view (16:9 vs 4:3):
      * [frameAspect] maps one onto the other.
      */
-    private fun headArea(p: RectF, pw: Int, ph: Int, frameAspect: Float): Rect? {
-        var l = p.left - p.width() * 0.25f
-        var r = p.right + p.width() * 0.25f
-        var t = p.top - p.height() * 0.15f
-        var b = p.top + p.height() * 0.6f
+    private fun headArea(p: RectF, pw: Int, ph: Int, frameAspect: Float): Rect? =
+        mapArea(p.left - p.width() * 0.25f, p.top - p.height() * 0.15f, p.right + p.width() * 0.25f, p.top + p.height() * 0.6f, pw, ph, frameAspect)
+
+    /** Normalised analysis-frame rectangle → photo pixels (see [headArea]). */
+    private fun mapArea(l0: Float, t0: Float, r0: Float, b0: Float, pw: Int, ph: Int, frameAspect: Float): Rect? {
+        var l = l0
+        var r = r0
+        var t = t0
+        var b = b0
         if (frameAspect > 0f) {
             val ap = pw.toFloat() / ph
             if (ap > frameAspect * 1.02f) {
@@ -145,6 +173,68 @@ class FaceCollector(private val ctx: Context) {
 
     val hasFace: Boolean get() = best != null
 
+    /**
+     * The best face so far is already big, sharp and looking straight at the camera: no need
+     * for more photos this visit. Until then the service keeps shooting (a bit more often),
+     * so the shot is taken once the person turns their face to the camera.
+     */
+    val goodEnough: Boolean get() = best != null && bestFrontal >= 0.82f && bestSize >= 70f && bestSharp >= 120f
+
+    private var bestFrontal = 0f
+    private var bestSize = 0f
+    private var bestSharp = 0f
+
+    /**
+     * Alert photo with boxes: a green box around each person and a yellow square on each face
+     * found in their head area. [people] as in [offer]. Returns the original on any problem.
+     */
+    fun markJpeg(jpeg: ByteArray, people: List<RectF>, frameAspect: Float): ByteArray {
+        if (people.isEmpty()) return jpeg
+        val src = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return jpeg
+        return try {
+            val w = src.width
+            val h = src.height
+            val faces = ArrayList<RectF>()
+            for (p in people.take(6)) {
+                val r = headArea(p, w, h, frameAspect) ?: continue
+                val sub = Bitmap.createBitmap(src, r.left, r.top, r.width(), r.height())
+                val up = (HEAD_SIDE.toFloat() / maxOf(sub.width, sub.height)).coerceIn(1f, 3f)
+                val img = if (up > 1.05f) Bitmap.createScaledBitmap(sub, (sub.width * up).toInt(), (sub.height * up).toInt(), true) else sub
+                try {
+                    val found = Tasks.await(detector.process(InputImage.fromBitmap(img, 0)), 5, TimeUnit.SECONDS)
+                    for (f in found) {
+                        val b = f.boundingBox
+                        faces += RectF(r.left + b.left / up, r.top + b.top / up, r.left + b.right / up, r.top + b.bottom / up)
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    if (img !== sub) img.recycle()
+                    if (sub !== src) sub.recycle()
+                }
+            }
+            val bmp = src.copy(Bitmap.Config.ARGB_8888, true)
+            val c = android.graphics.Canvas(bmp)
+            val sw = maxOf(3f, w / 300f)
+            val green = android.graphics.Paint().apply { style = android.graphics.Paint.Style.STROKE; strokeWidth = sw; color = 0xFF22C55E.toInt(); isAntiAlias = true }
+            val yellow = android.graphics.Paint().apply { style = android.graphics.Paint.Style.STROKE; strokeWidth = sw * 1.4f; color = 0xFFFACC15.toInt(); isAntiAlias = true }
+            for (p in people.take(6)) {
+                mapArea(p.left, p.top, p.right, p.bottom, w, h, frameAspect)?.let { c.drawRect(RectF(it), green) }
+            }
+            for (f in faces) {
+                val pad = f.width() * 0.15f
+                c.drawRoundRect(RectF(f.left - pad, f.top - pad, f.right + pad, f.bottom + pad), sw * 2, sw * 2, yellow)
+            }
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            bmp.recycle()
+            out.toByteArray()
+        } catch (_: Throwable) {
+            jpeg
+        } finally {
+            src.recycle()
+        }
+    }
+
     /** File name of the last shot [finishVisit] saved (for FaceBook), or null. */
     var lastSavedName: String? = null
         private set
@@ -154,6 +244,9 @@ class FaceCollector(private val ctx: Context) {
         val bmp = best ?: return null
         best = null
         bestScore = 0f
+        bestFrontal = 0f
+        bestSize = 0f
+        bestSharp = 0f
         return try {
             val out = ByteArrayOutputStream()
             bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)

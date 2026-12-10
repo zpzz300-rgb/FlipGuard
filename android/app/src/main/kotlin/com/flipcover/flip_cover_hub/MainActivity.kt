@@ -791,8 +791,9 @@ class MainActivity : FlutterActivity() {
                         val id = call.argument<String>("id") ?: ""
                         val name = call.argument<String>("person")
                         val alert = call.argument<Boolean>("alert")
+                        val short = call.argument<String>("short")
                         bgExecutor.execute {
-                            val ok = FaceBook.updatePerson(this, id, name, alert)
+                            val ok = FaceBook.updatePerson(this, id, name, alert, short)
                             runOnUiThread { result.success(ok) }
                         }
                     }

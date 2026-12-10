@@ -189,6 +189,11 @@ class _FacesScreenState extends State<FacesScreen> {
     final known = f['person'] as String?;
     final auto = f['auto'] == true;
     final nameCtl = TextEditingController(text: known ?? '');
+    String knownShort = '';
+    for (final p in people) {
+      if (p['id'] == f['personId']) knownShort = (p['short'] as String?) ?? '';
+    }
+    final shortCtl = TextEditingController(text: knownShort);
     bool warn = f['alert'] == true;
     String lastTyped = known ?? '';
 
@@ -203,7 +208,7 @@ class _FacesScreenState extends State<FacesScreen> {
             if (match.isNotEmpty) warn = match.first['alert'] == true;
           }
           final suggestions = people
-              .where((p) => typed.isEmpty || (p['name'] as String).contains(typed))
+              .where((p) => typed.isEmpty || (p['name'] as String).contains(typed) || ((p['short'] as String?) ?? '').contains(typed))
               .where((p) => p['name'] != typed)
               .take(8)
               .toList();
@@ -250,6 +255,19 @@ class _FacesScreenState extends State<FacesScreen> {
                       ),
                       onChanged: (_) => setD(() {}),
                     ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: shortCtl,
+                      textDirection: TextDirection.rtl,
+                      style: const TextStyle(fontSize: 16),
+                      decoration: const InputDecoration(
+                        labelText: 'اختصار (اختياري)',
+                        hintText: 'مثلاً: حمادة، أبو علي، ج.أحمد',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.short_text),
+                        isDense: true,
+                      ),
+                    ),
                     if (suggestions.isNotEmpty) ...[
                       const SizedBox(height: 6),
                       Wrap(
@@ -259,7 +277,7 @@ class _FacesScreenState extends State<FacesScreen> {
                           for (final p in suggestions)
                             ActionChip(
                               avatar: Icon(p['alert'] == true ? Icons.warning_amber : Icons.person_outline, size: 16),
-                              label: Text(p['name'] as String),
+                              label: Text(((p['short'] as String?) ?? '').isEmpty ? p['name'] as String : '${p['name']} (${p['short']})'),
                               onPressed: () => setD(() => nameCtl.text = p['name'] as String),
                             ),
                         ],
@@ -319,6 +337,10 @@ class _FacesScreenState extends State<FacesScreen> {
       final res = await bridge.faceName(file, uri, nameCtl.text.trim(), alert: warn);
       if (!mounted) return;
       if (res['ok'] == true) {
+        final pid = res['id'] as String?;
+        if (pid != null && shortCtl.text.trim() != knownShort) {
+          await bridge.facePersonUpdate(pid, short: shortCtl.text.trim());
+        }
         final found = (res['found'] as num?)?.toInt() ?? 0;
         _toast(found > 0 ? '✓ ${res['msg']} — ولقيته كمان في $found صورة تانية' : '✓ ${res['msg']}');
       } else {
@@ -347,6 +369,7 @@ class _FacesScreenState extends State<FacesScreen> {
   Future<void> _openPerson(Map<String, dynamic> p) async {
     final id = p['id'] as String;
     final ctl = TextEditingController(text: p['name'] as String);
+    final shortCtl = TextEditingController(text: (p['short'] as String?) ?? '');
     bool warn = p['alert'] == true;
     final action = await showModalBottomSheet<String>(
       context: context,
@@ -364,6 +387,12 @@ class _FacesScreenState extends State<FacesScreen> {
                   controller: ctl,
                   style: const TextStyle(fontSize: 18),
                   decoration: const InputDecoration(labelText: 'الاسم', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: shortCtl,
+                  style: const TextStyle(fontSize: 16),
+                  decoration: const InputDecoration(labelText: 'اختصار (بيظهر على الصور)', border: OutlineInputBorder(), isDense: true),
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
@@ -394,7 +423,7 @@ class _FacesScreenState extends State<FacesScreen> {
     );
     if (!mounted || action == null) return;
     if (action == 'save') {
-      await bridge.facePersonUpdate(id, person: ctl.text.trim(), alert: warn);
+      await bridge.facePersonUpdate(id, person: ctl.text.trim(), alert: warn, short: shortCtl.text.trim());
       await _load();
     } else if (action == 'show') {
       setState(() {
@@ -500,7 +529,7 @@ class _FacesScreenState extends State<FacesScreen> {
                         future: _img(t),
                         builder: (_, s) => s.data == null ? Container(color: Fg.tint) : Image.memory(s.data!, fit: BoxFit.cover, gaplessPlayback: true),
                       ),
-                label: p['name'] as String,
+                label: ((p['short'] as String?) ?? '').isNotEmpty ? p['short'] as String : p['name'] as String,
                 selected: _who == p['id'],
                 warn: p['alert'] == true,
                 badge: today > 0 ? '$today' : null,
@@ -623,7 +652,7 @@ class _FacesScreenState extends State<FacesScreen> {
   Widget _tile(Map<String, dynamic> f) {
     final uri = f['uri'] as String;
     final selected = _selectedUris.contains(uri);
-    final person = f['person'] as String?;
+    final person = (f['short'] as String?) ?? f['person'] as String?;
     final auto = f['auto'] == true;
     final warn = f['alert'] == true;
     final d = DateTime.fromMillisecondsSinceEpoch((f['date'] as num).toInt());

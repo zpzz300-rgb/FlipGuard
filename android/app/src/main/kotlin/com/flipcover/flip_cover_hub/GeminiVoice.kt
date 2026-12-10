@@ -23,15 +23,18 @@ object GeminiVoice {
         "gemini-3.1-flash-tts-preview",
         "gemini-3.8-flash-lite-tts",
     )
-    const val VOICE = "Charon" // a calm, clear man's voice
+    /** Gemini voices the owner can pick (settings «صوت الكلام» or /tts). */
+    val VOICES = listOf("Charon", "Puck", "Fenrir", "Kore", "Aoede")
+    const val DEFAULT_VOICE = "Charon"
     private const val URL_FMT = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent"
     private const val PREFS = "flip_ai_prefs"
     private const val MAX_CACHE = 80
 
+    // Plain and natural, like Gemini talking normally (the old "polite shop man" style sounded
+    // like a TV drama and made people in the shop laugh, 2026-12-10).
     private const val STYLE =
-        "اقرا الجملة اللي جاية بصوت راجل مصري، باللهجة المصرية العامية، بصوت واضح وهادي ومسموع " +
-            "ومن غير استعجال، زي واحد بيكلم الناس في محل بأدب. اقراها زي ما هي بالظبط من غير ما تزوّد " +
-            "أو تشيل أي كلمة:\n"
+        "قول الكلام ده بالمصري بشكل عادي وطبيعي خالص، زي ما حد بيتكلم في التليفون، من غير تمثيل " +
+            "ولا مبالغة. قوله زي ما هو بالظبط:\n"
 
     /** The phrases on the live page: made ahead of time so they play instantly. */
     val PRESETS = listOf(
@@ -48,8 +51,12 @@ object GeminiVoice {
 
     private fun dir(ctx: Context) = File(ctx.filesDir, "voice").apply { mkdirs() }
 
+    fun voice(ctx: Context): String = CctvPrefs.ttsVoice(ctx).takeIf { it in VOICES } ?: DEFAULT_VOICE
+
+    @Volatile private var curVoice = DEFAULT_VOICE
+
     private fun hash(text: String): String {
-        val d = MessageDigest.getInstance("SHA-1").digest("$VOICE|v1|${text.trim()}".toByteArray(Charsets.UTF_8))
+        val d = MessageDigest.getInstance("SHA-1").digest("$curVoice|v2|${text.trim()}".toByteArray(Charsets.UTF_8))
         return d.joinToString("") { "%02x".format(it) }.take(24)
     }
 
@@ -65,12 +72,16 @@ object GeminiVoice {
         }
     }
 
-    fun isCached(ctx: Context, text: String) = cached(ctx, text) != null
+    fun isCached(ctx: Context, text: String): Boolean {
+        curVoice = voice(ctx)
+        return cached(ctx, text) != null
+    }
 
     /** The sentence as 16-bit mono PCM, from the phone or from Gemini; null when not possible. */
     fun get(ctx: Context, text: String): Pcm? {
         val t = text.trim().take(400)
         if (t.isEmpty()) return null
+        curVoice = voice(ctx)
         cached(ctx, t)?.let { return it }
         val key = GeminiClient.key(ctx)
         if (key.isEmpty()) {
@@ -85,7 +96,7 @@ object GeminiVoice {
         val known = p.getString("tts_model", null)
         val order = (listOfNotNull(known) + MODELS).distinct()
         for (m in order) {
-            val r = call(key, m, t)
+            val r = call(key, m, t, curVoice)
             if (r != null) {
                 if (m != known) p.edit().putString("tts_model", m).apply()
                 save(ctx, t, r)
@@ -129,7 +140,7 @@ object GeminiVoice {
         }
     }
 
-    private fun call(key: String, model: String, text: String): Pcm? {
+    private fun call(key: String, model: String, text: String, voiceName: String): Pcm? {
         return try {
             val body = JSONObject()
                 .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", STYLE + text)))))
@@ -138,7 +149,7 @@ object GeminiVoice {
                         .put("responseModalities", JSONArray().put("AUDIO"))
                         .put(
                             "speechConfig", JSONObject().put(
-                                "voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", VOICE))
+                                "voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", voiceName))
                             )
                         )
                 )

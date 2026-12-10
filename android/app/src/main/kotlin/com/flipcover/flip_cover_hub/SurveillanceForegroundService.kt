@@ -76,6 +76,7 @@ private const val VISIT_GAP_MS = 20_000L     // no person this long = the visit 
 private const val ADAPTIVE_HOLD_MS = 150_000L // keep the boosted quality this long after people leave
 private const val MAX_SHOTS = 6              // face photos per visit
 private const val SHOT_EVERY_MS = 2_500L
+private const val MAX_SHOTS_FRONTAL = 14     // keep trying until the face is turned to the camera
 
 class SurveillanceForegroundService : LifecycleService() {
 
@@ -1000,24 +1001,8 @@ class SurveillanceForegroundService : LifecycleService() {
     private val remoteHandler = object : TelegramBot.Handler {
         override fun snap(flash: Boolean): ByteArray? = takeSnapshot(flash, stamp = true)
 
-        override fun setTorch(on: Boolean): Boolean {
-            val cam = boundCamera ?: return false
-            val latch = CountDownLatch(1)
-            var ok = false
-            handler.post {
-                try {
-                    if (cam.cameraInfo.hasFlashUnit()) {
-                        cam.cameraControl.enableTorch(on)
-                        torchOn = on
-                        ok = true
-                    }
-                } catch (_: Exception) {
-                }
-                latch.countDown()
-            }
-            latch.await(3, TimeUnit.SECONDS)
-            return ok
-        }
+        // Same path as the live page: "off" also stops a blinking pattern from the bot's panel.
+        override fun setTorch(on: Boolean): Boolean = liveHost.setLight(if (on) "on" else "off")
 
         override fun statusText(): String = buildStatusText()
 
@@ -1044,6 +1029,42 @@ class SurveillanceForegroundService : LifecycleService() {
 
         override fun liveLink(): String? =
             if (CctvPrefs.liveEnabled(this@SurveillanceForegroundService)) CctvPrefs.liveUrl(this@SurveillanceForegroundService) else null
+
+        override fun clip(sec: Int): java.io.File? = cutRecentClip(sec)
+
+        override fun setLight(mode: String): Boolean = liveHost.setLight(mode)
+
+        override fun recording(): Boolean = activeRecording != null && !isRemotePause
+    }
+
+    @Volatile
+    private var finalizeWaiter: ((android.net.Uri, Long) -> Unit)? = null
+
+    /**
+     * The bot's "🎥 فيديو": closes the clip being recorded (a new one starts right after,
+     * ~1 s gap), then cuts its last [sec] seconds into a small MP4. Worker thread; null = not possible.
+     */
+    private fun cutRecentClip(sec: Int): java.io.File? {
+        if (audioMode() || activeRecording == null || isRemotePause) return null
+        val latch = CountDownLatch(1)
+        var uri: android.net.Uri? = null
+        var durMs = 0L
+        finalizeWaiter = { u, d -> uri = u; durMs = d; latch.countDown() }
+        handler.post { rotateChunk() }
+        if (!latch.await(20, TimeUnit.SECONDS)) {
+            finalizeWaiter = null
+            return null
+        }
+        val u = uri ?: return null
+        if (durMs < 1_000L) return null
+        val out = java.io.File(cacheDir, "tg_clip_${System.currentTimeMillis()}.mp4")
+        val err = ClipCutter.cut(applicationContext, u, (durMs - sec * 1000L).coerceAtLeast(0L), durMs, out)
+        if (err != null || out.length() < 1000) {
+            log("bot clip failed: $err")
+            out.delete()
+            return null
+        }
+        return out
     }
 
     /**
@@ -1208,7 +1229,13 @@ class SurveillanceForegroundService : LifecycleService() {
                 TelegramBot.sendText(token, chat, "$what تاني — $time (📸 صورة لو عايز تشوف)")
                 return@execute
             }
-            val jpeg = takeSnapshot(flash = false, stamp = true)
+            var jpeg = takeSnapshot(flash = false, stamp = true)
+            // Boxes on the people and their faces, from the detector's latest look.
+            val boxes = lastPeople
+            if (jpeg != null && person && boxes.isNotEmpty() && System.currentTimeMillis() - lastPeopleMs < 4_000L && CctvPrefs.alertBoxes(this)) {
+                val m = boxMarker ?: FaceCollector(applicationContext).also { boxMarker = it }
+                jpeg = m.markJpeg(jpeg, boxes, lastPeopleAspect)
+            }
             val caption = "$what — $time\nابعت 🔔 جرس أو رسالة صوتية تتسمع في المكان"
             val msgId = if (jpeg != null) TelegramBot.sendPhotoId(token, chat, jpeg, caption) else 0L
             if (msgId == 0L) TelegramBot.sendText(token, chat, caption)
@@ -1378,7 +1405,7 @@ class SurveillanceForegroundService : LifecycleService() {
         val wantAlert = personAlertsActive() && alertPossible(now)
         // Fast while there's something to gain, slow just to keep a visit alive.
         val every0 = when {
-            wantAlert || (wantFaces && visitShots < MAX_SHOTS) -> 500L
+            wantAlert || (wantFaces && visitShots < faceShotCap()) -> 500L
             visitActive -> 2_000L
             // Nothing to send: still note who was there, slowly, for the day's summary.
             CctvPrefs.dailyPack(this) -> 3_000L
@@ -1420,8 +1447,22 @@ class SurveillanceForegroundService : LifecycleService() {
         }
         personCheckUntil = now + PERSON_WATCH_MS // keep looking while they're here
         if (personAlertsActive()) maybeSendMotionAlert(person = true)
-        if (wantFaces) faceStep(img, now, people.filter { mask == null || boxInZone(it.box, mask) }.map { android.graphics.RectF(it.box) })
+        val inZone = people.filter { mask == null || boxInZone(it.box, mask) }.map { android.graphics.RectF(it.box) }
+        val rot = img.imageInfo.rotationDegrees
+        lastPeopleAspect = if (rot == 90 || rot == 270) img.height.toFloat() / img.width else img.width.toFloat() / img.height
+        lastPeople = inZone
+        lastPeopleMs = now
+        if (wantFaces) faceStep(img, now, inZone)
     }
+
+    // The last person boxes (for the boxes drawn on the alert photo).
+    @Volatile private var lastPeople: List<android.graphics.RectF> = emptyList()
+    @Volatile private var lastPeopleAspect = 0f
+    @Volatile private var lastPeopleMs = 0L
+    private var boxMarker: FaceCollector? = null
+
+    /** Face photos per visit: more while the face isn't turned to the camera yet, fewer when hot. */
+    private fun faceShotCap(): Int = if (thermalLow || thermalWarm) MAX_SHOTS else MAX_SHOTS_FRONTAL
 
     private fun faceStep(img: ImageProxy, now: Long, boxes: List<android.graphics.RectF>) {
         // Upright width/height of the analysis frame the boxes are in (the still may be cropped to 16:9).
@@ -1432,8 +1473,12 @@ class SurveillanceForegroundService : LifecycleService() {
             visitShots = 0
             lastShotMs = 0L
         }
-        if (visitShots >= MAX_SHOTS || shotBusy || now - lastShotMs < SHOT_EVERY_MS) return
         val fc = faces ?: FaceCollector(applicationContext).also { faces = it }
+        // Already a big, sharp face looking at the camera: done for this visit.
+        if (fc.goodEnough) return
+        // Once some face is in hand, shoot a little faster to catch the moment they look up.
+        val every = if (fc.hasFace) 1_500L else SHOT_EVERY_MS
+        if (visitShots >= faceShotCap() || shotBusy || now - lastShotMs < every) return
         lastShotMs = now
         visitShots++
         shotBusy = true
@@ -2060,6 +2105,14 @@ class SurveillanceForegroundService : LifecycleService() {
                         is VideoRecordEvent.Finalize -> {
                             activeRecording = null
                             handler.removeCallbacks(chunkRollRunnable)
+                            // The bot asked for "the last N seconds": hand over the finished file.
+                            finalizeWaiter?.let { w ->
+                                finalizeWaiter = null
+                                try {
+                                    w(event.outputResults.outputUri, event.recordingStats.recordedDurationNanos / 1_000_000L)
+                                } catch (_: Exception) {
+                                }
+                            }
                             // A finished clip is ready: let the Drive uploader pick it up.
                             DriveUploader.onRecordingFinished(this)
                             if (isStopping) {
