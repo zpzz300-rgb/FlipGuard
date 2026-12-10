@@ -367,10 +367,12 @@ class SurveillanceForegroundService : LifecycleService() {
 
     private val chunkRollRunnable = Runnable { rotateChunk() }
     private val recoveryRunnable = Runnable { startHeadlessCamera() }
+    private var adbTick = 0
     private val thermalMonitorRunnable = object : Runnable {
         override fun run() {
             if (isStopping) return
             checkThermalAndMotion()
+            if (++adbTick % 4 == 0) AdbWifi.keepAlive(this@SurveillanceForegroundService)
             handler.postDelayed(this, 15_000L)
         }
     }

@@ -90,6 +90,7 @@ object CctvPrefs {
     private const val KEY_PHONE_VOICE = "rc_phone_voice"
     private const val KEY_TALK_PROMPT = "rc_talk_prompt"
     private const val KEY_ALERT_BOXES = "rc_alert_boxes"
+    private const val KEY_KEEP_ADB = "rc_keep_adb"
     private const val KEY_ALLOW_TALK = "rc_allow_talk"
     private const val KEY_TALK_VOLUME = "rc_talk_volume"
     private const val KEY_ALLOW_FLASH = "rc_allow_flash"
@@ -203,6 +204,7 @@ object CctvPrefs {
             "phoneVoice" to p.getBoolean(KEY_PHONE_VOICE, false),
             "talkPrompt" to p.getBoolean(KEY_TALK_PROMPT, false),
             "alertBoxes" to p.getBoolean(KEY_ALERT_BOXES, true),
+            "keepAdb" to p.getBoolean(KEY_KEEP_ADB, false),
             "allowTalk" to p.getBoolean(KEY_ALLOW_TALK, true),
             "talkVolume" to p.getInt(KEY_TALK_VOLUME, 85),
             "allowFlash" to p.getBoolean(KEY_ALLOW_FLASH, true),
@@ -410,6 +412,8 @@ object CctvPrefs {
     fun talkPrompt(ctx: Context) = prefs(ctx).getBoolean(KEY_TALK_PROMPT, false)
     /** Green boxes on people and yellow squares on faces in the alert photo. */
     fun alertBoxes(ctx: Context) = prefs(ctx).getBoolean(KEY_ALERT_BOXES, true)
+    /** Keep Android's wireless debugging switched on (the PC needs it to update/check the phone). Off by default. */
+    fun keepAdb(ctx: Context) = prefs(ctx).getBoolean(KEY_KEEP_ADB, false)
     fun allowTalk(ctx: Context) = prefs(ctx).getBoolean(KEY_ALLOW_TALK, true)
     fun talkVolume(ctx: Context) = prefs(ctx).getInt(KEY_TALK_VOLUME, 85).coerceIn(5, 100)
     fun setTalkVolume(ctx: Context, pct: Int) = prefs(ctx).edit().putInt(KEY_TALK_VOLUME, pct.coerceIn(5, 100)).apply()
@@ -508,6 +512,7 @@ object CctvPrefs {
         (map["phoneVoice"] as? Boolean)?.let { ed.putBoolean(KEY_PHONE_VOICE, it) }
         (map["talkPrompt"] as? Boolean)?.let { ed.putBoolean(KEY_TALK_PROMPT, it) }
         (map["alertBoxes"] as? Boolean)?.let { ed.putBoolean(KEY_ALERT_BOXES, it) }
+        (map["keepAdb"] as? Boolean)?.let { ed.putBoolean(KEY_KEEP_ADB, it) }
         (map["allowTalk"] as? Boolean)?.let { ed.putBoolean(KEY_ALLOW_TALK, it) }
         (map["talkVolume"] as? Number)?.let { ed.putInt(KEY_TALK_VOLUME, it.toInt()) }
         (map["allowFlash"] as? Boolean)?.let { ed.putBoolean(KEY_ALLOW_FLASH, it) }

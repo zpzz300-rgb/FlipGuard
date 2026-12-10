@@ -78,6 +78,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             listOf("/status" to "📊 الحالة", "/report" to "📅 تقرير النهارده", "storage" to "💾 المساحة"),
             listOf("faces" to "👤 وشوش النهارده", "who" to "🧑 مين جه النهارده"),
             listOf("askhelp" to "🤖 اسأل الكاميرا (اكتب سؤالك)"),
+            listOf("/adb on" to "🔧 شغّل التصحيح اللاسلكي"),
             listOf("/arm" to "🛡️ شغّل الإنذار", "/disarm" to "😴 أنا موجود"),
             listOf("/pause" to "⏸️ وقّف التسجيل", "/resume" to "▶️ كمّل التسجيل"),
             listOf("/av" to "🎬 صوت وصورة", "/audio" to "🎧 صوت بس", "/video" to "🎥 صورة بس"),
@@ -402,6 +403,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                         "resume" to "كمّل التسجيل",
                         "menu" to "📋 كل الأزرار",
                         "ask" to "اسأل الكاميرا: /ask كام واحد جه النهارده؟",
+                        "adb" to "التصحيح اللاسلكي للكمبيوتر: on / off",
                         "clip" to "فيديو آخر 20 ثانية: /clip 30",
                         "listen" to "اسمع المحل: /listen 30",
                         "tts" to "صوت جيميناي في المحل",
@@ -492,6 +494,21 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             text == BTN_VIDEO || cmd == "/clip" -> doClip(arg.toIntOrNull()?.coerceIn(5, 60) ?: 20)
             text == BTN_LISTEN || cmd == "/listen" -> doListen(arg.toIntOrNull()?.coerceIn(5, 120) ?: 30)
             cmd == "/tts" -> runAction(if (arg.isEmpty()) "ttslist" else "tts:$arg")
+            cmd == "/adb" -> {
+                when (arg.lowercase()) {
+                    "on", "شغل", "شغّل" -> {
+                        CctvPrefs.saveConfig(ctx, mapOf("keepAdb" to true))
+                        val ok = AdbWifi.set(ctx, true)
+                        send(if (ok) "🔧 التصحيح اللاسلكي اشتغل، وهفضل أرجّعه لو الواي فاي فصل ورجع. الكمبيوتر يقدر يوصل دلوقتي." else "ما قدرتش أشغّله (الإذن ناقص أو خيارات المطوّر مقفولة)")
+                    }
+                    "off", "اقفل", "وقف" -> {
+                        CctvPrefs.saveConfig(ctx, mapOf("keepAdb" to false))
+                        AdbWifi.set(ctx, false)
+                        send("🔧 التصحيح اللاسلكي اتقفل، ومش هرجّعه")
+                    }
+                    else -> send("🔧 التصحيح اللاسلكي: " + (if (AdbWifi.isOn(ctx)) "شغال" else "مقفول") + " • تثبيته: " + (if (CctvPrefs.keepAdb(ctx)) "شغال" else "مقفول") + "\n/adb on • /adb off")
+                }
+            }
             cmd == "/ask" || cmd == "/اسأل" -> {
                 if (arg.isEmpty()) send(askHelp()) else askCamera(arg)
             }
