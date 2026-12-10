@@ -36,7 +36,7 @@ object FaceBook {
     private const val MAX_SAMPLES = 24
     const val DEFAULT_MATCH = 0.62f
 
-    data class Person(val id: String, var name: String, var alert: Boolean, val embs: MutableList<FloatArray>, var short: String = "")
+    data class Person(val id: String, var name: String, var alert: Boolean, val embs: MutableList<FloatArray>, var short: String = "", var visitor: Boolean = false)
     data class Tag(val id: String, val auto: Boolean, val score: Float)
     data class Match(val person: Person, val score: Float)
 
@@ -45,6 +45,8 @@ object FaceBook {
     private val tags = HashMap<String, Tag>()        // shot file name → person
     private val embCache = HashMap<String, FloatArray>()
     private var nextId = 1
+    private var nextVisitor = 1
+    private val rejected = HashSet<String>()      // shots the owner said "not him" about: never auto-named again
     private var interpreter: Interpreter? = null
     private var modelFailed = false
 
@@ -69,13 +71,15 @@ object FaceBook {
             if (f.exists()) {
                 val o = JSONObject(f.readText())
                 nextId = o.optInt("next", 1)
+                nextVisitor = o.optInt("nextV", 1)
+                o.optJSONArray("rej")?.let { a -> for (i in 0 until a.length()) rejected += a.getString(i) }
                 val arr = o.optJSONArray("people") ?: JSONArray()
                 for (i in 0 until arr.length()) {
                     val p = arr.getJSONObject(i)
                     val embs = ArrayList<FloatArray>()
                     val ea = p.optJSONArray("embs") ?: JSONArray()
                     for (j in 0 until ea.length()) embs += toFloats(ea.getJSONArray(j))
-                    people[p.getString("id")] = Person(p.getString("id"), p.getString("name"), p.optBoolean("alert", false), embs, p.optString("short", ""))
+                    people[p.getString("id")] = Person(p.getString("id"), p.getString("name"), p.optBoolean("alert", false), embs, p.optString("short", ""), p.optBoolean("visitor", false))
                 }
                 val t = o.optJSONObject("tags") ?: JSONObject()
                 for (k in t.keys()) {
@@ -99,13 +103,13 @@ object FaceBook {
         val arr = JSONArray()
         for (p in people.values) {
             arr.put(JSONObject().apply {
-                put("id", p.id); put("name", p.name); put("alert", p.alert); put("short", p.short)
+                put("id", p.id); put("name", p.name); put("alert", p.alert); put("short", p.short); put("visitor", p.visitor)
                 put("embs", JSONArray().apply { p.embs.forEach { put(toJson(it)) } })
             })
         }
         val t = JSONObject()
         for ((k, v) in tags) t.put(k, JSONObject().apply { put("id", v.id); put("auto", v.auto); put("s", v.score.toDouble()) })
-        writeAtomic(File(dir(ctx), "people.json"), JSONObject().apply { put("next", nextId); put("people", arr); put("tags", t) }.toString())
+        writeAtomic(File(dir(ctx), "people.json"), JSONObject().apply { put("next", nextId); put("nextV", nextVisitor); put("people", arr); put("tags", t); put("rej", JSONArray(rejected.toList())) }.toString())
     }
 
     private fun saveCache(ctx: Context) {
@@ -236,11 +240,26 @@ object FaceBook {
 
     /**
      * A visit's best face was just saved as [fileName]: who is it? Writes the guess on the
-     * shot and returns it (null = nobody you named, or no clear face).
+     * shot, files it into «ملف الوشوش» (the person's folder, "زائر N" for a face that came
+     * back without a name, "غير معروف" for a first-time face) and returns the guess
+     * (null = nobody known, or no clear face).
      */
     @Synchronized
     fun identifyNew(ctx: Context, fileName: String, jpeg: ByteArray): Match? {
         load(ctx)
+        var result: Match? = null
+        try {
+            result = guess(ctx, fileName, jpeg)
+        } catch (_: Throwable) {
+        }
+        try {
+            FaceArchive.place(ctx, fileName, result?.person?.name, jpeg)
+        } catch (_: Throwable) {
+        }
+        return result
+    }
+
+    private fun guess(ctx: Context, fileName: String, jpeg: ByteArray): Match? {
         val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return null
         val e = try {
             embedBitmap(ctx, bmp)
@@ -249,10 +268,47 @@ object FaceBook {
         } ?: return null
         embCache[fileName] = e
         saveCache(ctx)
-        val m = best(e)?.takeIf { it.score >= CctvPrefs.faceMatch(ctx) } ?: return null
-        tags[fileName] = Tag(m.person.id, true, m.score)
+        val th = CctvPrefs.faceMatch(ctx)
+        val m = best(e)?.takeIf { it.score >= th }
+        if (m != null) {
+            tags[fileName] = Tag(m.person.id, true, m.score)
+            savePeople(ctx)
+            return m
+        }
+        // Nobody named. Has this face been here before without a name? Then it becomes "زائر N"
+        // so its visits pile up in one folder (only repeats get a folder: one-off faces stay "غير معروف").
+        val strict = (th + 0.04f).coerceAtMost(0.9f)
+        val same = ArrayList<Pair<String, Float>>()
+        for ((fn, oe) in embCache) {
+            if (fn == fileName || tags.containsKey(fn) || fn in rejected) continue
+            val s = cos(e, oe)
+            if (s >= strict) same += fn to s
+        }
+        if (same.isEmpty()) return null
+        val p = Person("p${nextId++}", "زائر ${nextVisitor++}", false, ArrayList(), "", true)
+        people[p.id] = p
+        p.embs += e
+        same.sortedByDescending { it.second }.take(MAX_SAMPLES - 1).forEach { p.embs += embCache[it.first]!! }
+        tags[fileName] = Tag(p.id, true, same.maxOf { it.second })
+        for ((fn, s) in same) tags[fn] = Tag(p.id, true, s)
         savePeople(ctx)
-        return m
+        for ((fn, _) in same) try { FaceArchive.place(ctx, fn, p.name) } catch (_: Throwable) {}
+        return Match(p, same.maxOf { it.second })
+    }
+
+    /** How many shots (visits) this person has. */
+    @Synchronized
+    fun shotCount(ctx: Context, id: String): Int {
+        load(ctx)
+        return tags.values.count { it.id == id }
+    }
+
+    /** Moves the archive copies of [names] to the folder of whoever they are tagged as now. */
+    private fun rearchive(ctx: Context, names: Collection<String>) {
+        for (fn in names) {
+            val who = tags[fn]?.let { people[it.id]?.name }
+            try { FaceArchive.place(ctx, fn, who) } catch (_: Throwable) {}
+        }
     }
 
     // ---------- used by the app ----------
@@ -275,7 +331,7 @@ object FaceBook {
         return people.values.map { p ->
             val shots = tags.filterValues { it.id == p.id }.keys.sortedDescending()
             mapOf(
-                "id" to p.id, "name" to p.name, "short" to p.short, "alert" to p.alert,
+                "id" to p.id, "name" to p.name, "short" to p.short, "alert" to p.alert, "visitor" to p.visitor,
                 "samples" to p.embs.size, "shots" to shots.size,
                 "lastShot" to shots.firstOrNull()
             )
@@ -294,13 +350,33 @@ object FaceBook {
         if (clean.isEmpty()) return mapOf("ok" to false, "msg" to "اكتب اسم")
         val e = embedShot(ctx, fileName, uri)
             ?: return mapOf("ok" to false, "msg" to "الوش في الصورة دي مش واضح كفاية، جرّب لقطة تانية")
-        val p = people.values.firstOrNull { it.name == clean || (it.short.isNotBlank() && it.short == clean) }
-            ?: Person("p${nextId++}", clean, alert ?: false, ArrayList()).also { people[it.id] = it }
+        val named = people.values.firstOrNull { !it.visitor && (it.name == clean || (it.short.isNotBlank() && it.short == clean)) }
+        val cur = tags[fileName]?.let { people[it.id] }?.takeIf { it.visitor }
+        val moved = HashSet<String>()
+        val p: Person
+        if (named != null) {
+            p = named
+            if (cur != null && cur.id != p.id) {
+                // The owner named a "زائر N": all that visitor's shots belong to this person now.
+                p.embs += cur.embs
+                for ((k, t) in tags.entries.toList()) if (t.id == cur.id) { tags[k] = t.copy(id = p.id); moved += k }
+                people.remove(cur.id)
+            }
+        } else if (cur != null) {
+            p = cur
+            p.name = clean
+            p.visitor = false
+            for ((k, t) in tags) if (t.id == p.id) moved += k
+        } else {
+            p = Person("p${nextId++}", clean, alert ?: false, ArrayList()).also { people[it.id] = it }
+        }
         if (alert != null) p.alert = alert
+        rejected.remove(fileName)
         // A shot that was wrongly guessed as someone else stops teaching that person.
         p.embs += e
         while (p.embs.size > MAX_SAMPLES) p.embs.removeAt(0)
         tags[fileName] = Tag(p.id, false, 1f)
+        moved += fileName
         // Look for the same face among the other shots that nobody named by hand.
         var found = 0
         val th = CctvPrefs.faceMatch(ctx)
@@ -308,15 +384,18 @@ object FaceBook {
             if (fn == fileName) continue
             val old = tags[fn]
             if (old != null && !old.auto) continue
+            if (fn in rejected) continue
             val oe = embedShot(ctx, fn, u) ?: continue
             val s = p.embs.maxOf { cos(it, oe) }
             if (s >= th && (old == null || s > old.score || old.id == p.id)) {
                 if (old?.id != p.id) found++
                 tags[fn] = Tag(p.id, true, s)
+                moved += fn
             }
         }
         saveCache(ctx)
         savePeople(ctx)
+        rearchive(ctx, moved)
         return mapOf("ok" to true, "msg" to "اتحفظ ${p.name}", "found" to found, "id" to p.id)
     }
 
@@ -325,9 +404,11 @@ object FaceBook {
     fun clearShot(ctx: Context, fileName: String) {
         load(ctx)
         val t = tags.remove(fileName) ?: return
+        rejected += fileName
         // If it was taught by hand, forget that sample too.
         if (!t.auto) embCache[fileName]?.let { e -> people[t.id]?.embs?.removeAll { cos(it, e) > 0.999f } }
         savePeople(ctx)
+        rearchive(ctx, listOf(fileName))
     }
 
     @Synchronized
@@ -341,13 +422,20 @@ object FaceBook {
                 // Same name as someone already known: merge the two.
                 other.embs += p.embs
                 while (other.embs.size > MAX_SAMPLES) other.embs.removeAt(0)
-                for ((k, t) in tags.entries.toList()) if (t.id == id) tags[k] = t.copy(id = other.id)
+                val moved = ArrayList<String>()
+                for ((k, t) in tags.entries.toList()) if (t.id == id) { tags[k] = t.copy(id = other.id); moved += k }
                 people.remove(id)
                 if (alert != null) other.alert = alert
                 savePeople(ctx)
+                rearchive(ctx, moved)
                 return true
             }
-            p.name = name.trim()
+            if (p.name != name.trim()) {
+                p.name = name.trim()
+                p.visitor = false
+                savePeople(ctx)
+                rearchive(ctx, tags.filterValues { it.id == id }.keys)
+            }
         }
         if (alert != null) p.alert = alert
         savePeople(ctx)
@@ -358,8 +446,10 @@ object FaceBook {
     fun deletePerson(ctx: Context, id: String): Boolean {
         load(ctx)
         people.remove(id) ?: return false
+        val gone = tags.filterValues { it.id == id }.keys.toList()
         tags.entries.removeAll { it.value.id == id }
         savePeople(ctx)
+        rearchive(ctx, gone)
         return true
     }
 
@@ -369,6 +459,8 @@ object FaceBook {
         load(ctx)
         val changed = tags.remove(fileName) != null
         embCache.remove(fileName)
+        rejected.remove(fileName)
         if (changed) savePeople(ctx)
+        FaceArchive.forget(ctx, fileName)
     }
 }

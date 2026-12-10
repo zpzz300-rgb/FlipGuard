@@ -45,7 +45,9 @@ class FaceCollector(private val ctx: Context) {
             try {
                 ctx.contentResolver.query(
                     col, arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME),
-                    "${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?", arrayOf("FACE_$day%"),
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "${MediaStore.Images.Media.DISPLAY_NAME} LIKE ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+                    else "${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?",
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) arrayOf("FACE_$day%", "$RELATIVE_DIR/%") else arrayOf("FACE_$day%"),
                     "${MediaStore.Images.Media.DISPLAY_NAME} ASC"
                 )?.use { c ->
                     while (c.moveToNext()) {

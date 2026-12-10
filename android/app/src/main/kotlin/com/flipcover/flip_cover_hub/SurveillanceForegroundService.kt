@@ -1538,7 +1538,7 @@ class SurveillanceForegroundService : LifecycleService() {
                 }
                 TelegramBot.sendPhoto(
                     CctvPrefs.tgToken(this), CctvPrefs.tgChatId(this), jpeg,
-                    if (who != null) "👤 ${who.person.name} دخل $label — $time" else "👤 أوضح لقطة لوش اللي دخل $label — $time"
+                    if (who != null) "👤 ${who.person.name} دخل $label — $time (الزيارة رقم ${FaceBook.shotCount(this, who.person.id)})" else "👤 أوضح لقطة لوش اللي دخل $label — $time"
                 )
             }
         } catch (_: Exception) {

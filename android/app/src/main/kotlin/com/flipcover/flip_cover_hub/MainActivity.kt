@@ -780,6 +780,13 @@ class MainActivity : FlutterActivity() {
                             runOnUiThread { result.success(res) }
                         }
                     }
+                    "faceForget" -> {
+                        val file = call.argument<String>("file") ?: ""
+                        bgExecutor.execute {
+                            FaceBook.forgetShot(this, file)
+                            runOnUiThread { result.success(true) }
+                        }
+                    }
                     "faceClear" -> {
                         val file = call.argument<String>("file") ?: ""
                         bgExecutor.execute {

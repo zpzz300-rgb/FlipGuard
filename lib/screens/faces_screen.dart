@@ -165,7 +165,9 @@ class _FacesScreenState extends State<FacesScreen> {
     );
     if (okConfirm != true) return;
     for (final uri in _selectedUris.toList()) {
+      final name = faces.where((e) => e['uri'] == uri).map((e) => e['name'] as String? ?? '').firstOrNull ?? '';
       await bridge.deleteMedia(uri);
+      if (name.isNotEmpty) await bridge.faceForget(name);
       faces.removeWhere((e) => e['uri'] == uri);
     }
     if (mounted) {
@@ -352,6 +354,7 @@ class _FacesScreenState extends State<FacesScreen> {
       await _load();
     } else if (action == 'delete') {
       final ok = await bridge.deleteMedia(uri);
+      if (ok && file.isNotEmpty) await bridge.faceForget(file);
       if (ok && mounted) {
         setState(() => faces.removeWhere((e) => e['uri'] == uri));
       } else if (mounted) {
@@ -533,7 +536,11 @@ class _FacesScreenState extends State<FacesScreen> {
                 selected: _who == p['id'],
                 warn: p['alert'] == true,
                 badge: today > 0 ? '$today' : null,
-                onTap: () => setState(() => _who = _who == p['id'] ? null : p['id'] as String),
+                onTap: () => setState(() {
+                  _who = _who == p['id'] ? null : p['id'] as String;
+                  // A person's page shows ALL their visits, day by day.
+                  if (_who != null) _dayFilter = 'all';
+                }),
                 onLong: () => _openPerson(p),
               );
             }),
@@ -584,6 +591,15 @@ class _FacesScreenState extends State<FacesScreen> {
           child: CustomScrollView(
             slivers: [
               SliverToBoxAdapter(child: _controls()),
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(14, 2, 14, 0),
+                  child: Text(
+                    'كل وش بيتحفظ لوحده في فولدر «ملف الوشوش» على الموبايل: فولدر لكل شخص وجواه فولدر لكل يوم، واسم الصورة فيه الساعة. اختار الفولدر ده في برنامج الكلاود هوم عشان يترفع.',
+                    style: TextStyle(fontSize: 11, color: Fg.soft),
+                  ),
+                ),
+              ),
               SliverToBoxAdapter(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
@@ -596,6 +612,7 @@ class _FacesScreenState extends State<FacesScreen> {
                 ),
               ),
               SliverToBoxAdapter(child: _peopleStrip()),
+              if (whoP != null) SliverToBoxAdapter(child: _personCard(whoP)),
               SliverToBoxAdapter(child: _filters()),
               SliverToBoxAdapter(
                 child: Padding(
@@ -645,6 +662,36 @@ class _FacesScreenState extends State<FacesScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  /// The selected person's history: first/last time, number of days and visits.
+  Widget _personCard(Map<String, dynamic> p) {
+    final mine = faces.where((f) => f['personId'] == p['id']).toList();
+    if (mine.isEmpty) return const SizedBox.shrink();
+    final ds = mine.map((f) => DateTime.fromMillisecondsSinceEpoch((f['date'] as num).toInt())).toList()..sort();
+    final days = <String>{for (final d in ds) '${d.year}-${_two(d.month)}-${_two(d.day)}'};
+    String fmt(DateTime d) => '${_day(d)} ${_two(d.hour)}:${_two(d.minute)}';
+    final visitor = p['visitor'] == true;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 4, 10, 4),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(color: Fg.tint, borderRadius: BorderRadius.circular(12), border: Border.all(color: Fg.line)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(visitor ? '${p['name']} (رجع أكتر من مرة ومالوش اسم لسه)' : '${p['name']}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          Text('جه ${days.length} يوم • ${mine.length} زيارة', style: const TextStyle(fontSize: 13)),
+          Text('أول مرة: ${fmt(ds.first)}', style: const TextStyle(fontSize: 12, color: Fg.soft)),
+          Text('آخر مرة: ${fmt(ds.last)}', style: const TextStyle(fontSize: 12, color: Fg.soft)),
+          if (visitor)
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text('دوس على أي صورة له واكتب اسمه، وكل زياراته تتسمّى.', style: TextStyle(fontSize: 12, color: Fg.soft)),
+            ),
+        ],
       ),
     );
   }

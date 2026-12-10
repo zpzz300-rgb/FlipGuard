@@ -532,6 +532,11 @@ class HubBridge {
     return Map<String, dynamic>.from(res ?? {});
   }
 
+  /// A shot was deleted: drop its name and its archive copy too.
+  Future<void> faceForget(String file) async {
+    await _methods.invokeMethod('faceForget', {'file': file});
+  }
+
   Future<void> faceClear(String file) async {
     await _methods.invokeMethod('faceClear', {'file': file});
   }
