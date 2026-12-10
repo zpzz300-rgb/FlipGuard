@@ -336,6 +336,7 @@ class SurveillanceForegroundService : LifecycleService() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashGuard.install()
         instance = this
         // Samsung's camera refuses the flash while the Flip stands half open: watch the hinge
         // so the viewer can say why the light stays dark. On-change sensor: no battery cost.

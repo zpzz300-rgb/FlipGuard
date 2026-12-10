@@ -882,6 +882,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashGuard.install()
         // Volume keys (when not the shutter) change the media volume, even with a video paused.
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         UpdateManager.scheduleBackgroundChecks(this)
