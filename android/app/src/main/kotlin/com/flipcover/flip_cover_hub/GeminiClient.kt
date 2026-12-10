@@ -81,6 +81,18 @@ object GeminiClient {
     }
 
     /**
+     * A question about several photos at once (the owner asks the camera in Telegram): the
+     * photos are sent in order, [prompt] says which is which. Returns (answer, error).
+     */
+    fun askImages(ctx: Context, images: List<ByteArray>, prompt: String): Pair<String?, String?> {
+        val k = key(ctx)
+        if (k.isEmpty()) return null to "مفيش مفتاح Gemini محفوظ على الموبايل ده"
+        if (!take(ctx)) return null to "وصلت للحد الشهري لاستخدام Gemini"
+        val small = images.mapNotNull { shrink(it) }
+        return call(k, small.firstOrNull(), null, null, prompt, small.drop(1), 500)
+    }
+
+    /**
      * Checks a key with a tiny text request: (ok, message). Google's "503 overloaded" says
      * nothing about the key, so then the key is checked by listing models (no AI call): a key
      * that lists fine is kept, and the alerts simply retry later.
@@ -142,12 +154,14 @@ object GeminiClient {
         jpeg: ByteArray?,
         audio: ByteArray? = null,
         audioMime: String? = null,
-        prompt: String = PROMPT
+        prompt: String = PROMPT,
+        more: List<ByteArray> = emptyList(),
+        maxTokens: Int = 0
     ): Pair<String?, String?> {
         var last: Pair<String?, String?> = null to "مفيش رد"
         for (model in MODELS) {
             for (attempt in 0..1) {
-                val r = callOnce(model, key, jpeg, audio, audioMime, prompt)
+                val r = callOnce(model, key, jpeg, audio, audioMime, prompt, more, maxTokens)
                 if (r.first != null) return r
                 last = r
                 val err = r.second ?: ""
@@ -168,7 +182,9 @@ object GeminiClient {
         jpeg: ByteArray?,
         audio: ByteArray?,
         audioMime: String?,
-        prompt: String
+        prompt: String,
+        more: List<ByteArray> = emptyList(),
+        maxTokens: Int = 0
     ): Pair<String?, String?> {
         return try {
             val parts = JSONArray().put(JSONObject().put("text", prompt))
@@ -177,6 +193,14 @@ object GeminiClient {
                     JSONObject().put(
                         "inline_data",
                         JSONObject().put("mime_type", "image/jpeg").put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP))
+                    )
+                )
+            }
+            for (m in more) {
+                parts.put(
+                    JSONObject().put(
+                        "inline_data",
+                        JSONObject().put("mime_type", "image/jpeg").put("data", Base64.encodeToString(m, Base64.NO_WRAP))
                     )
                 )
             }
@@ -190,12 +214,12 @@ object GeminiClient {
             }
             val body = JSONObject()
                 .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
-                .put("generationConfig", JSONObject().put("maxOutputTokens", if (audio != null) 450 else 280).put("temperature", 0.3))
+                .put("generationConfig", JSONObject().put("maxOutputTokens", if (maxTokens > 0) maxTokens else if (audio != null) 450 else 280).put("temperature", 0.3))
             val c = URL(URL_FMT.format(model)).openConnection() as HttpURLConnection
             c.requestMethod = "POST"
             c.doOutput = true
             c.connectTimeout = 12_000
-            c.readTimeout = if (audio != null) 28_000 else 18_000
+            c.readTimeout = if (audio != null || more.isNotEmpty()) 28_000 else 18_000
             c.setRequestProperty("Content-Type", "application/json")
             c.setRequestProperty("x-goog-api-key", key)
             c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
@@ -225,7 +249,7 @@ object GeminiClient {
             val ps = cand?.optJSONObject("content")?.optJSONArray("parts")
             if (ps != null) for (i in 0 until ps.length()) out.append(ps.optJSONObject(i)?.optString("text") ?: "")
             val s = out.toString().trim()
-            if (s.isEmpty()) null to "رد فاضي" else s.take(600) to null
+            if (s.isEmpty()) null to "رد فاضي" else s.take(if (more.isNotEmpty()) 1200 else 600) to null
         } catch (e: Exception) {
             android.util.Log.w("GeminiClient", "model=$model ${e.javaClass.simpleName}: ${e.message?.take(120)}")
             // Before, every failure (even a slow model) read "no internet" and stopped the search.

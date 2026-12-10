@@ -81,6 +81,7 @@ class FaceCollector(private val ctx: Context) {
      */
     fun offer(photo: Bitmap, people: List<RectF> = emptyList(), frameAspect: Float = 0f) {
         try {
+            keepBody(photo, people, frameAspect)
             if (people.isEmpty()) {
                 scan(photo, 1f)
             } else {
@@ -102,6 +103,24 @@ class FaceCollector(private val ctx: Context) {
         } catch (_: Throwable) {
         } finally {
             photo.recycle()
+        }
+    }
+
+    /** Saves a small whole-person photo of the biggest person (for "ask the camera"), at most one per [VisitShots.GAP_MS]. */
+    private fun keepBody(photo: Bitmap, people: List<RectF>, frameAspect: Float) {
+        if (people.isEmpty() || !VisitShots.due(System.currentTimeMillis())) return
+        try {
+            val p = people.maxByOrNull { it.width() * it.height() } ?: return
+            val r = mapArea(p.left - p.width() * 0.1f, p.top - p.height() * 0.05f, p.right + p.width() * 0.1f, p.bottom + p.height() * 0.05f, photo.width, photo.height, frameAspect) ?: return
+            val sub = Bitmap.createBitmap(photo, r.left, r.top, r.width(), r.height())
+            val sc = min(1f, 320f / maxOf(sub.width, sub.height))
+            val img = if (sc < 1f) Bitmap.createScaledBitmap(sub, (sub.width * sc).toInt().coerceAtLeast(1), (sub.height * sc).toInt().coerceAtLeast(1), true) else sub
+            val out = ByteArrayOutputStream()
+            img.compress(Bitmap.CompressFormat.JPEG, 72, out)
+            if (img !== sub) img.recycle()
+            if (sub !== photo) sub.recycle()
+            VisitShots.save(ctx, out.toByteArray())
+        } catch (_: Throwable) {
         }
     }
 

@@ -92,6 +92,77 @@ object BotBrain {
         return text ?: ("ما قدرتش أدور: " + (err ?: "مفيش رد"))
     }
 
+    private val NOW_WORDS = listOf("دلوقتي", "دلوقت", "الآن", "الان", "حالا", "حاليا", "حالياً", "في اللحظة", "لسه", "قدام الكاميرا", "بيعمل", "بيعملوا")
+    private val SEE_WORDS = listOf("لابس", "لابسة", "لابسين", "لون", "تيشيرت", "قميص", "جاكت", "شنطة", "نضارة", "حجاب", "طرحة", "كاب", "شكله", "شكلها", "بيحمل", "ماسك", "ماسكة", "طويل", "قصير", "أحمر", "احمر", "أزرق", "ازرق", "أخضر", "اخضر", "أصفر", "اصفر", "أسود", "اسود", "أبيض", "ابيض")
+
+    /**
+     * "Ask the camera": the owner types a question in Telegram ("كام واحد جه النهارده؟",
+     * "في حد لابس تيشيرت أحمر؟", "فيه كام شخص دلوقتي؟"). The answer comes from today's numbers,
+     * the visit log, who the owner named, Gemini's notes, today's whole-person photos and,
+     * for "now" questions, a fresh photo. Blocking: worker thread only.
+     */
+    fun ask(ctx: Context, question: String, live: () -> ByteArray?): String {
+        if (GeminiClient.key(ctx).isEmpty()) return "عشان أجاوب على الأسئلة محتاج مفتاح Gemini في إعدادات التطبيق."
+        val q = question.trim()
+        val now = System.currentTimeMillis()
+        val wantLive = NOW_WORDS.any { q.contains(it) }
+        val images = ArrayList<ByteArray>()
+        val labels = StringBuilder()
+        if (wantLive) {
+            live()?.let {
+                images += it
+                labels.append("الصورة 1: لقطة حية من الكاميرا الآن (").append(SimpleDateFormat("HH:mm", Locale.US).format(Date(now))).append(")\n")
+            }
+        }
+        // Today's photos of people (clothes visible), spread over the day.
+        val shots = VisitShots.today(ctx, if (wantLive) 12 else 14)
+        for ((hm, jpeg) in shots) {
+            images += jpeg
+            labels.append("الصورة ").append(images.size).append(": شخص دخل الساعة ").append(hm).append('\n')
+        }
+        val st = StringBuilder()
+        st.append("الوقت دلوقتي: ").append(clock(now)).append('\n')
+        st.append("أرقام النهارده: زيارات=").append(DailyStats.get(ctx, DailyStats.VISITS))
+            .append("، إنذارات=").append(DailyStats.get(ctx, DailyStats.ALERTS))
+            .append("، لقطات وشوش=").append(DailyStats.get(ctx, DailyStats.FACES)).append('\n')
+        // Who the owner named, with times.
+        try {
+            val tags = FaceBook.shotTags(ctx)
+            val who = LinkedHashMap<String, MutableList<String>>()
+            for ((fn, _) in FaceCollector.todayShots(ctx)) {
+                val p = tags[fn]?.get("person") as? String ?: continue
+                val hm = fn.substringAfter('_').substringAfter('_').take(4).let { if (it.length == 4) it.take(2) + ":" + it.drop(2) else "" }
+                who.getOrPut(p) { ArrayList() } += hm
+            }
+            if (who.isNotEmpty()) st.append("ناس معروفين جُم النهارده: ").append(who.entries.joinToString("، ") { "${it.key} (${it.value.joinToString(" ")})" }).append('\n')
+        } catch (_: Throwable) {
+        }
+        val visits = visitSummary(ctx, 1)
+        if (visits.isNotBlank()) st.append("أوقات وجود ناس النهارده (وأقصى عدد مع بعض):\n").append(visits)
+        val notes = recentNotes(ctx, 1)
+        if (notes.isNotBlank()) st.append("وصف لقطات الإنذار النهارده:\n").append(notes.lines().takeLast(25).joinToString("\n")).append('\n')
+        try {
+            val ev = DailyStats.events(ctx)
+            val lines = ArrayList<String>()
+            for (i in maxOf(0, ev.length() - 25) until ev.length()) {
+                val o = ev.optJSONObject(i) ?: continue
+                lines += SimpleDateFormat("HH:mm", Locale.US).format(Date(o.optLong("ts"))) + " " + o.optString("x")
+            }
+            if (lines.isNotEmpty()) st.append("أحداث النهارده:\n").append(lines.joinToString("\n")).append('\n')
+        } catch (_: Throwable) {
+        }
+        val prompt = "إنت مساعد كاميرا مراقبة في محل، وصاحب المحل بيسألك. جاوب بالعامية المصرية في سطر أو اتنين، " +
+            "واضح ومباشر، بالأرقام لو السؤال عن عدد. اعتمد على المعلومات والصور اللي تحت بس ومتألفش. " +
+            "الزيارات رقم تقريبي بيتحسب من حركة ناس قدام الكاميرا (نفس الشخص لو خرج ورجع ممكن يتعدّ مرتين). " +
+            "الصور مش كل اللي دخلوا، هي عينة صغيرة بتتاخد كل حوالي دقيقة وتتخزن النهارده بس: قول كده لو بتحكم من الصور، " +
+            "ولو السؤال عن حاجة مش ظاهرة في الصور قول إنك ما شفتهاش في اللقطات اللي معاك بدل ما تنفيها نهائياً. " +
+            "لو السؤال عن عدد الناس دلوقتي، عدّهم من اللقطة الحية. ما تخمّنش هوية حد ولا اسمه من وشه إلا من القايمة المكتوبة.\n\n" +
+            "المعلومات:\n" + st + "\nالصور بالترتيب:\n" + labels.toString().ifBlank { "(مفيش صور متخزنة لسه)\n" } +
+            "\nسؤال صاحب المحل: " + q
+        val (text, err) = GeminiClient.askImages(ctx, images, prompt)
+        return text ?: ("ما قدرتش أجاوب: " + (err ?: "مفيش رد"))
+    }
+
     // ---- voice orders ----
     private val ORDERS = setOf(
         "snap", "flash", "bell", "status", "report", "light_on", "light_off", "live",

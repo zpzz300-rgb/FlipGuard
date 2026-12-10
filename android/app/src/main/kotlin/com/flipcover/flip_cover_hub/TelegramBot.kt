@@ -77,6 +77,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             listOf("volup" to "🔊 علّي الصوت", "voldown" to "🔉 وطّي الصوت"),
             listOf("/status" to "📊 الحالة", "/report" to "📅 تقرير النهارده", "storage" to "💾 المساحة"),
             listOf("faces" to "👤 وشوش النهارده", "who" to "🧑 مين جه النهارده"),
+            listOf("askhelp" to "🤖 اسأل الكاميرا (اكتب سؤالك)"),
             listOf("/arm" to "🛡️ شغّل الإنذار", "/disarm" to "😴 أنا موجود"),
             listOf("/pause" to "⏸️ وقّف التسجيل", "/resume" to "▶️ كمّل التسجيل"),
             listOf("/av" to "🎬 صوت وصورة", "/audio" to "🎧 صوت بس", "/video" to "🎥 صورة بس"),
@@ -400,6 +401,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                         "pause" to "وقّف التسجيل مؤقتاً",
                         "resume" to "كمّل التسجيل",
                         "menu" to "📋 كل الأزرار",
+                        "ask" to "اسأل الكاميرا: /ask كام واحد جه النهارده؟",
                         "clip" to "فيديو آخر 20 ثانية: /clip 30",
                         "listen" to "اسمع المحل: /listen 30",
                         "tts" to "صوت جيميناي في المحل",
@@ -490,6 +492,9 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             text == BTN_VIDEO || cmd == "/clip" -> doClip(arg.toIntOrNull()?.coerceIn(5, 60) ?: 20)
             text == BTN_LISTEN || cmd == "/listen" -> doListen(arg.toIntOrNull()?.coerceIn(5, 120) ?: 30)
             cmd == "/tts" -> runAction(if (arg.isEmpty()) "ttslist" else "tts:$arg")
+            cmd == "/ask" || cmd == "/اسأل" -> {
+                if (arg.isEmpty()) send(askHelp()) else askCamera(arg)
+            }
             text == BTN_LIVE || cmd == "/live" || text == "بث" -> {
                 val link = handler.liveLink()
                 if (link == null) {
@@ -648,8 +653,34 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                 handler.onArmedChanged(false)
                 send("😴 تمام، مش هبعت إنذارات حركة لحد ما تضغط \"شغّل الإنذار\". التسجيل مكمّل عادي.")
             }
+            // A plain sentence = a question for the camera ("كام واحد جه النهارده؟").
+            !text.startsWith("/") && text.length >= 4 && text !in MAIN_BUTTONS -> askCamera(text)
             else -> send(helpText(), keyboard = true)
         }
+    }
+
+    private fun askHelp() = "🤖 اسألني عن المحل بكلام عادي، من غير أمر، وأنا أرد عليك. مثلاً:\n" +
+        "• كام واحد جه النهارده؟\n• فيه كام شخص دلوقتي؟\n• حد جه النهارده لابس تيشيرت أحمر؟\n• مين جه من الناس اللي أعرفهم؟\n• إيه اللي حصل الصبح؟\n" +
+        "بشوف أرقام اليوم وصور الناس اللي دخلوا، ولو سؤالك عن \"دلوقتي\" باخد لقطة حية وأعدّ الناس منها."
+
+    @Volatile
+    private var askBusy = false
+
+    /** Answers a free question about the shop (numbers, today's photos, a live photo when it says "now"). */
+    private fun askCamera(question: String) {
+        if (askBusy) return send("⏳ لسه بجاوب على السؤال اللي فات")
+        askBusy = true
+        Thread({
+            try {
+                send("🤔 بسأل الكاميرا…")
+                val answer = BotBrain.ask(ctx, question) { handler.snap(false) }
+                send("🤖 $answer")
+            } catch (e: Exception) {
+                send("ما قدرتش أجاوب دلوقتي، جرّب كمان شوية")
+            } finally {
+                askBusy = false
+            }
+        }, "FlipGuard-Ask").start()
     }
 
     private fun sendMenu() {
@@ -794,6 +825,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                     if (why != null) send("صوت جيميناي ما اشتغلش: $why")
                 }
             }
+            key == "askhelp" -> send(askHelp())
             key == "help" -> send(helpText(), keyboard = true)
         }
     }
@@ -1044,6 +1076,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         appendLine("📿 /salawat تذكير صلّوا على النبي")
         appendLine("/pause و /resume التسجيل")
         appendLine("/arm و /disarm إنذار الحركة")
+        appendLine("🤖 اكتب أي سؤال عادي: \"كام واحد جه النهارده؟\" \"فيه حد لابس أحمر؟\" \"كام شخص دلوقتي؟\" وأنا أرد")
         appendLine("🔎 /find سؤال: بدور في سجل الأسبوع (مثلاً: /find امتى آخر مرة دخلت ست؟)")
         appendLine("🗣️ ابعت رسالة صوتية واكتب عليها \"امر\" وأنا أنفذها • /voice on يخلي كل الرسايل الصوتية أوامر")
         appendLine("👥 /viewer مشاهدين بالنظر بس • /myid رقم الشات • /backup النسخ الاحتياطي على درايف")
