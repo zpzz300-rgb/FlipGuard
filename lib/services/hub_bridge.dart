@@ -520,6 +520,30 @@ class HubBridge {
     return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
   }
 
+  /// The people the owner named: [{id, name, alert, samples, shots, lastShot}].
+  Future<List<Map<String, dynamic>>> facePeople() async {
+    final res = await _methods.invokeMethod<List>('facePeople') ?? [];
+    return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  /// "This shot is [person]": learns the face and tags the same face in other shots. {ok, msg, found}.
+  Future<Map<String, dynamic>> faceName(String file, String uri, String person, {bool? alert}) async {
+    final res = await _methods.invokeMethod<Map>('faceName', {'file': file, 'uri': uri, 'person': person, 'alert': alert});
+    return Map<String, dynamic>.from(res ?? {});
+  }
+
+  Future<void> faceClear(String file) async {
+    await _methods.invokeMethod('faceClear', {'file': file});
+  }
+
+  Future<bool> facePersonUpdate(String id, {String? person, bool? alert}) async {
+    return await _methods.invokeMethod<bool>('facePersonUpdate', {'id': id, 'person': person, 'alert': alert}) ?? false;
+  }
+
+  Future<bool> facePersonDelete(String id) async {
+    return await _methods.invokeMethod<bool>('facePersonDelete', {'id': id}) ?? false;
+  }
+
   /// Captures and saves a face shot right now from running surveillance (-1=not running, 0=no face, 1=saved).
   Future<int> captureFaceNow() async {
     return await _methods.invokeMethod<int>('captureFaceNow') ?? -1;

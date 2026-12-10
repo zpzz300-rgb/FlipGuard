@@ -756,7 +756,52 @@ class MainActivity : FlutterActivity() {
                     }
                     "facesList" -> bgExecutor.execute {
                         val list = listFaceShots()
+                        val tags = try { FaceBook.shotTags(this) } catch (_: Throwable) { emptyMap() }
+                        val merged = list.map { m -> tags[m["name"] as? String]?.let { m + it } ?: m }
+                        runOnUiThread { result.success(merged) }
+                    }
+                    "facePeople" -> bgExecutor.execute {
+                        val list = try { FaceBook.peopleList(this) } catch (_: Throwable) { emptyList() }
                         runOnUiThread { result.success(list) }
+                    }
+                    "faceName" -> {
+                        val file = call.argument<String>("file") ?: ""
+                        val uri = call.argument<String>("uri") ?: ""
+                        val name = call.argument<String>("person") ?: ""
+                        val alert = call.argument<Boolean>("alert")
+                        bgExecutor.execute {
+                            // The same person is looked for among the newest 200 shots.
+                            val shots = listFaceShots().take(200).associate { (it["name"] as String) to (it["uri"] as String) }
+                            val res = try {
+                                FaceBook.nameShot(this, file, uri, name, alert, shots)
+                            } catch (e: Throwable) {
+                                mapOf("ok" to false, "msg" to "حصلت مشكلة: ${e.message}")
+                            }
+                            runOnUiThread { result.success(res) }
+                        }
+                    }
+                    "faceClear" -> {
+                        val file = call.argument<String>("file") ?: ""
+                        bgExecutor.execute {
+                            FaceBook.clearShot(this, file)
+                            runOnUiThread { result.success(true) }
+                        }
+                    }
+                    "facePersonUpdate" -> {
+                        val id = call.argument<String>("id") ?: ""
+                        val name = call.argument<String>("person")
+                        val alert = call.argument<Boolean>("alert")
+                        bgExecutor.execute {
+                            val ok = FaceBook.updatePerson(this, id, name, alert)
+                            runOnUiThread { result.success(ok) }
+                        }
+                    }
+                    "facePersonDelete" -> {
+                        val id = call.argument<String>("id") ?: ""
+                        bgExecutor.execute {
+                            val ok = FaceBook.deletePerson(this, id)
+                            runOnUiThread { result.success(ok) }
+                        }
                     }
                     "captureFaceNow" -> bgExecutor.execute {
                         val res = SurveillanceForegroundService.captureFaceNow(this)

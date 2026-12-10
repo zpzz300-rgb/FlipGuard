@@ -5,7 +5,9 @@ import '../theme.dart';
 import '../services/hub_bridge.dart';
 import 'zones_screen.dart';
 
-/// Album + live control panel for face monitoring ("المراقب بالوشوش ولقطات الوجوه").
+/// The day's faces + the people the owner named ("الوشوش والأسامي").
+/// Write a name under a face: the phone learns it, finds the same face in other shots,
+/// and (for people marked "warn me") sends a Telegram warning when they come in.
 class FacesScreen extends StatefulWidget {
   const FacesScreen({super.key});
 
@@ -16,6 +18,7 @@ class FacesScreen extends StatefulWidget {
 class _FacesScreenState extends State<FacesScreen> {
   final bridge = HubBridge.instance;
   List<Map<String, dynamic>> faces = [];
+  List<Map<String, dynamic>> people = [];
   bool loading = true;
   bool capturing = false;
   final Map<String, Future<Uint8List?>> _bytes = {};
@@ -24,12 +27,15 @@ class _FacesScreenState extends State<FacesScreen> {
   bool _faceShots = true;
   bool _personOnly = true;
   bool _faceToTg = true;
+  bool _knownAlerts = true;
+  int _matchPct = 62;
   bool _serviceRunning = false;
   String _zones = '';
 
-  // Filters
-  String _dayFilter = 'all'; // all | today | yesterday | week
+  // Filters: the day's list opens first.
+  String _dayFilter = 'today'; // all | today | yesterday | week
   String _timeFilter = 'all'; // all | morning | afternoon | evening | night
+  String? _who; // null = everyone, '?' = no name yet, else a person id
   bool _newestFirst = true;
 
   // Multi-select batch deletion
@@ -51,15 +57,19 @@ class _FacesScreenState extends State<FacesScreen> {
       _faceShots = cfg['faceShots'] != false;
       _personOnly = cfg['personOnly'] != false;
       _faceToTg = cfg['faceToTelegram'] != false;
+      _knownAlerts = cfg['knownAlerts'] != false;
+      _matchPct = (cfg['faceMatchPct'] as num?)?.toInt() ?? 62;
       _zones = (cfg['zones'] as String?) ?? '';
       faces = await bridge.facesList();
+      people = await bridge.facePeople();
     } catch (_) {
       faces = [];
     }
+    if (_who != null && _who != '?' && !people.any((p) => p['id'] == _who)) _who = null;
     if (mounted) setState(() => loading = false);
   }
 
-  Future<void> _saveToggle(String key, bool val) async {
+  Future<void> _saveToggle(String key, Object val) async {
     await bridge.saveCctvConfig({key: val});
   }
 
@@ -70,12 +80,12 @@ class _FacesScreenState extends State<FacesScreen> {
     if (!mounted) return;
     setState(() => capturing = false);
     if (res == 1) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✓ تم التقاط وحفظ لقطة الوش!')));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✓ اتاخدت لقطة الوش واتحفظت')));
       await _load();
     } else if (res == 0) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('مفيش وش واضح قدام الكاميرا دلوقتي')));
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('شغّل المراقبة الخلفية الأول عشان تاخد لقطة فورية')));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('شغّل المراقبة الأول عشان تاخد لقطة')));
     }
   }
 
@@ -93,10 +103,32 @@ class _FacesScreenState extends State<FacesScreen> {
     return '${d.year}-${_two(d.month)}-${_two(d.day)}';
   }
 
+  String? _thumbFor(Map<String, dynamic> p) {
+    final last = p['lastShot'] as String?;
+    for (final f in faces) {
+      if (f['name'] == last) return f['uri'] as String;
+    }
+    for (final f in faces) {
+      if (f['personId'] == p['id']) return f['uri'] as String;
+    }
+    return null;
+  }
+
+  int _todayCount(String id) {
+    final now = DateTime.now();
+    return faces.where((f) {
+      if (f['personId'] != id) return false;
+      final d = DateTime.fromMillisecondsSinceEpoch((f['date'] as num).toInt());
+      return d.year == now.year && d.month == now.month && d.day == now.day;
+    }).length;
+  }
+
   List<Map<String, dynamic>> _filtered() {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final list = faces.where((f) {
+      if (_who == '?' && f['personId'] != null) return false;
+      if (_who != null && _who != '?' && f['personId'] != _who) return false;
       final d = DateTime.fromMillisecondsSinceEpoch((f['date'] as num).toInt());
       final that = DateTime(d.year, d.month, d.day);
       final diffDays = today.difference(that).inDays;
@@ -123,11 +155,11 @@ class _FacesScreenState extends State<FacesScreen> {
     final okConfirm = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('مسح اللقطات المحددة'),
-        content: Text('هل تريد مسح $count لقطة وش؟'),
+        title: const Text('مسح اللقطات اللي اخترتها'),
+        content: Text('تمسح $count لقطة؟'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('مسح')),
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('لأ')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('امسح')),
         ],
       ),
     );
@@ -144,6 +176,7 @@ class _FacesScreenState extends State<FacesScreen> {
     }
   }
 
+  /// One shot: big photo, who it is (write / change the name), warn-me switch, delete.
   Future<void> _open(Map<String, dynamic> f) async {
     final uri = f['uri'] as String;
     if (_selectMode) {
@@ -153,39 +186,205 @@ class _FacesScreenState extends State<FacesScreen> {
       return;
     }
     final d = DateTime.fromMillisecondsSinceEpoch((f['date'] as num).toInt());
-    final del = await showDialog<bool>(
+    final known = f['person'] as String?;
+    final auto = f['auto'] == true;
+    final nameCtl = TextEditingController(text: known ?? '');
+    bool warn = f['alert'] == true;
+    String lastTyped = known ?? '';
+
+    final action = await showDialog<String>(
       context: context,
-      builder: (c) => Dialog(
-        child: Directionality(
-          textDirection: TextDirection.rtl,
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                FutureBuilder<Uint8List?>(
-                  future: _img(uri),
-                  builder: (_, s) => s.data == null
-                      ? const SizedBox(height: 200, child: Center(child: CircularProgressIndicator()))
-                      : ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.memory(s.data!)),
-                ),
-                const SizedBox(height: 8),
-                Text('${_day(d)} • ${_two(d.hour)}:${_two(d.minute)}', style: const TextStyle(fontSize: 16)),
-                const SizedBox(height: 8),
-                Row(
+      builder: (c) => StatefulBuilder(
+        builder: (c, setD) {
+          final typed = nameCtl.text.trim();
+          final match = people.where((p) => p['name'] == typed).toList();
+          if (typed != lastTyped) {
+            lastTyped = typed;
+            if (match.isNotEmpty) warn = match.first['alert'] == true;
+          }
+          final suggestions = people
+              .where((p) => typed.isEmpty || (p['name'] as String).contains(typed))
+              .where((p) => p['name'] != typed)
+              .take(8)
+              .toList();
+          return Dialog(
+            insetPadding: const EdgeInsets.all(14),
+            child: Directionality(
+              textDirection: TextDirection.rtl,
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        icon: const Icon(Icons.delete_outline),
-                        label: const Text('امسحها'),
-                        onPressed: () => Navigator.pop(c, true),
-                      ),
+                    FutureBuilder<Uint8List?>(
+                      future: _img(uri),
+                      builder: (_, s) => s.data == null
+                          ? const SizedBox(height: 200, child: Center(child: CircularProgressIndicator()))
+                          : ClipRRect(
+                              borderRadius: BorderRadius.circular(10),
+                              child: Image.memory(s.data!, height: 260, fit: BoxFit.contain),
+                            ),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: FilledButton(onPressed: () => Navigator.pop(c, false), child: const Text('تمام')),
+                    const SizedBox(height: 6),
+                    Text('${_day(d)} • ${_two(d.hour)}:${_two(d.minute)}', textAlign: TextAlign.center, style: const TextStyle(fontSize: 15)),
+                    if (known != null && auto)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          'أنا شايف إنه $known (شبهه ${((f['score'] as num?) ?? 0) * 100 ~/ 1}٪) — لو صح دوس احفظ، لو غلط امسح الاسم',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 12, color: Fg.soft),
+                        ),
+                      ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: nameCtl,
+                      textDirection: TextDirection.rtl,
+                      style: const TextStyle(fontSize: 18),
+                      decoration: const InputDecoration(
+                        labelText: 'اسمه إيه؟',
+                        hintText: 'مثلاً: أحمد الجار',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.person),
+                      ),
+                      onChanged: (_) => setD(() {}),
+                    ),
+                    if (suggestions.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          for (final p in suggestions)
+                            ActionChip(
+                              avatar: Icon(p['alert'] == true ? Icons.warning_amber : Icons.person_outline, size: 16),
+                              label: Text(p['name'] as String),
+                              onPressed: () => setD(() => nameCtl.text = p['name'] as String),
+                            ),
+                        ],
+                      ),
+                    ],
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: warn,
+                      onChanged: (v) => setD(() => warn = v),
+                      title: const Text('حذّرني لما يدخل', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                      subtitle: const Text('تجيلك رسالة تحذير على التليجرام بصورته أول ما يدخل', style: TextStyle(fontSize: 12)),
+                      secondary: Icon(Icons.warning_amber, color: warn ? Fg.danger : Fg.soft),
+                    ),
+                    const SizedBox(height: 4),
+                    FilledButton.icon(
+                      icon: const Icon(Icons.check),
+                      label: const Text('احفظ الاسم', style: TextStyle(fontSize: 16)),
+                      onPressed: nameCtl.text.trim().isEmpty ? null : () => Navigator.pop(c, 'save'),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        if (known != null)
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              icon: const Icon(Icons.person_off_outlined),
+                              label: const Text('مش هو'),
+                              onPressed: () => Navigator.pop(c, 'clear'),
+                            ),
+                          ),
+                        if (known != null) const SizedBox(width: 6),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            icon: const Icon(Icons.delete_outline),
+                            label: const Text('امسح الصورة'),
+                            onPressed: () => Navigator.pop(c, 'delete'),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: TextButton(onPressed: () => Navigator.pop(c), child: const Text('رجوع')),
+                        ),
+                      ],
                     ),
                   ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    if (!mounted) return;
+    final file = f['name'] as String? ?? '';
+    if (action == 'save') {
+      _toast('بتعلّم الوش ده وبدوّر عليه في باقي الصور…');
+      final res = await bridge.faceName(file, uri, nameCtl.text.trim(), alert: warn);
+      if (!mounted) return;
+      if (res['ok'] == true) {
+        final found = (res['found'] as num?)?.toInt() ?? 0;
+        _toast(found > 0 ? '✓ ${res['msg']} — ولقيته كمان في $found صورة تانية' : '✓ ${res['msg']}');
+      } else {
+        _toast('${res['msg'] ?? 'ما اتحفظش'}');
+      }
+      await _load();
+    } else if (action == 'clear') {
+      await bridge.faceClear(file);
+      await _load();
+    } else if (action == 'delete') {
+      final ok = await bridge.deleteMedia(uri);
+      if (ok && mounted) {
+        setState(() => faces.removeWhere((e) => e['uri'] == uri));
+      } else if (mounted) {
+        _toast('ما اتمسحتش');
+      }
+    }
+  }
+
+  void _toast(String s) {
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s)));
+  }
+
+  /// A named person: rename, warn on/off, show only their shots, forget them.
+  Future<void> _openPerson(Map<String, dynamic> p) async {
+    final id = p['id'] as String;
+    final ctl = TextEditingController(text: p['name'] as String);
+    bool warn = p['alert'] == true;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      builder: (c) => StatefulBuilder(
+        builder: (c, setS) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + MediaQuery.of(c).viewInsets.bottom),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: ctl,
+                  style: const TextStyle(fontSize: 18),
+                  decoration: const InputDecoration(labelText: 'الاسم', border: OutlineInputBorder()),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: warn,
+                  onChanged: (v) => setS(() => warn = v),
+                  title: const Text('حذّرني لما يدخل', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                  secondary: Icon(Icons.warning_amber, color: warn ? Fg.danger : Fg.soft),
+                ),
+                Text('اتعلّم وشه من ${p['samples']} صورة • ظهر في ${p['shots']} لقطة', style: const TextStyle(fontSize: 12, color: Fg.soft)),
+                const SizedBox(height: 10),
+                FilledButton(onPressed: () => Navigator.pop(c, 'save'), child: const Text('احفظ', style: TextStyle(fontSize: 16))),
+                const SizedBox(height: 6),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.photo_library_outlined),
+                  label: const Text('اعرض صوره بس'),
+                  onPressed: () => Navigator.pop(c, 'show'),
+                ),
+                TextButton.icon(
+                  icon: const Icon(Icons.delete_outline, color: Fg.danger),
+                  label: const Text('انسى الشخص ده', style: TextStyle(color: Fg.danger)),
+                  onPressed: () => Navigator.pop(c, 'delete'),
                 ),
               ],
             ),
@@ -193,14 +392,125 @@ class _FacesScreenState extends State<FacesScreen> {
         ),
       ),
     );
-    if (del == true) {
-      final ok = await bridge.deleteMedia(uri);
-      if (ok && mounted) {
-        setState(() => faces.removeWhere((e) => e['uri'] == uri));
-      } else if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('ما اتمسحتش')));
+    if (!mounted || action == null) return;
+    if (action == 'save') {
+      await bridge.facePersonUpdate(id, person: ctl.text.trim(), alert: warn);
+      await _load();
+    } else if (action == 'show') {
+      setState(() {
+        _who = id;
+        _dayFilter = 'all';
+      });
+    } else if (action == 'delete') {
+      final sure = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: Text('تنسى ${p['name']}؟'),
+          content: const Text('الصور نفسها مش هتتمسح، بس الاسم والتحذير هيتشالوا.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('لأ')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('انسى')),
+          ],
+        ),
+      );
+      if (sure == true) {
+        await bridge.facePersonDelete(id);
+        await _load();
       }
     }
+  }
+
+  Widget _peopleStrip() {
+    final unnamedToday = faces.where((f) {
+      if (f['personId'] != null) return false;
+      final d = DateTime.fromMillisecondsSinceEpoch((f['date'] as num).toInt());
+      final n = DateTime.now();
+      return d.year == n.year && d.month == n.month && d.day == n.day;
+    }).length;
+    Widget bubble({required Widget pic, required String label, required bool selected, bool warn = false, String? badge, required VoidCallback onTap, VoidCallback? onLong}) {
+      return InkWell(
+        onTap: onTap,
+        onLongPress: onLong,
+        borderRadius: BorderRadius.circular(12),
+        child: SizedBox(
+          width: 74,
+          child: Column(
+            children: [
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Container(
+                    width: 58,
+                    height: 58,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(color: selected ? Fg.accent : (warn ? Fg.danger : Fg.line), width: selected ? 3 : 2),
+                    ),
+                    child: ClipOval(child: pic),
+                  ),
+                  if (warn)
+                    const Positioned(left: -2, top: -2, child: Icon(Icons.warning_amber, color: Fg.danger, size: 18)),
+                  if (badge != null)
+                    Positioned(
+                      right: -4,
+                      bottom: -2,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                        decoration: BoxDecoration(color: Fg.accent, borderRadius: BorderRadius.circular(8)),
+                        child: Text(badge, style: const TextStyle(fontSize: 10, color: Colors.white)),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 3),
+              Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return SizedBox(
+      height: 92,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        children: [
+          bubble(
+            pic: Container(color: Fg.tint, child: const Icon(Icons.groups, size: 30)),
+            label: 'الكل',
+            selected: _who == null,
+            onTap: () => setState(() => _who = null),
+          ),
+          bubble(
+            pic: Container(color: Fg.tint, child: const Icon(Icons.help_outline, size: 30)),
+            label: 'مين دول؟',
+            selected: _who == '?',
+            badge: unnamedToday > 0 ? '$unnamedToday' : null,
+            onTap: () => setState(() => _who = '?'),
+          ),
+          for (final p in people)
+            Builder(builder: (_) {
+              final t = _thumbFor(p);
+              final today = _todayCount(p['id'] as String);
+              return bubble(
+                pic: t == null
+                    ? Container(color: Fg.tint, child: const Icon(Icons.person, size: 30))
+                    : FutureBuilder<Uint8List?>(
+                        future: _img(t),
+                        builder: (_, s) => s.data == null ? Container(color: Fg.tint) : Image.memory(s.data!, fit: BoxFit.cover, gaplessPlayback: true),
+                      ),
+                label: p['name'] as String,
+                selected: _who == p['id'],
+                warn: p['alert'] == true,
+                badge: today > 0 ? '$today' : null,
+                onTap: () => setState(() => _who = _who == p['id'] ? null : p['id'] as String),
+                onLong: () => _openPerson(p),
+              );
+            }),
+        ],
+      ),
+    );
   }
 
   @override
@@ -211,18 +521,22 @@ class _FacesScreenState extends State<FacesScreen> {
       final d = DateTime.fromMillisecondsSinceEpoch((f['date'] as num).toInt());
       groups.putIfAbsent(_day(d), () => []).add(f);
     }
+    Map<String, dynamic>? whoP;
+    for (final p in people) {
+      if (p['id'] == _who) whoP = p;
+    }
 
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
         appBar: AppBar(
-          title: Text(_selectMode ? 'محدد: ${_selectedUris.length}' : 'المراقب بالوشوش ولقطاتها', style: const TextStyle(fontSize: 16)),
+          title: Text(_selectMode ? 'اخترت: ${_selectedUris.length}' : 'الوشوش والأسامي', style: const TextStyle(fontSize: 16)),
           actions: [
             if (_selectMode && _selectedUris.isNotEmpty)
               IconButton(icon: const Icon(Icons.delete, color: Fg.danger), onPressed: _deleteSelected),
             IconButton(
               icon: Icon(_selectMode ? Icons.close : Icons.checklist),
-              tooltip: _selectMode ? 'إلغاء التحديد' : 'تحديد وحذف',
+              tooltip: _selectMode ? 'إلغاء الاختيار' : 'اختار وامسح',
               onPressed: () => setState(() {
                 _selectMode = !_selectMode;
                 if (!_selectMode) _selectedUris.clear();
@@ -230,250 +544,302 @@ class _FacesScreenState extends State<FacesScreen> {
             ),
             IconButton(
               icon: Icon(_newestFirst ? Icons.arrow_downward : Icons.arrow_upward),
-              tooltip: _newestFirst ? 'الأحدث أولاً' : 'الأقدم أولاً',
+              tooltip: _newestFirst ? 'الأحدث الأول' : 'الأقدم الأول',
               onPressed: () => setState(() => _newestFirst = !_newestFirst),
             ),
             IconButton(icon: const Icon(Icons.refresh), onPressed: _load),
           ],
         ),
-        body: Column(
-          children: [
-            // 1. Live Face Monitor Controls
-            Container(
-              margin: const EdgeInsets.fromLTRB(10, 8, 10, 4),
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: Fg.tint,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Fg.line),
+        body: RefreshIndicator(
+          onRefresh: _load,
+          child: CustomScrollView(
+            slivers: [
+              SliverToBoxAdapter(child: _controls()),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+                  child: Text(
+                    people.isEmpty
+                        ? 'دوس على أي وش واكتب اسمه، وأنا هعرفه المرة الجاية لوحدي'
+                        : 'الناس اللي تعرفهم (دوسة طويلة على حد عشان تعدّل اسمه أو التحذير)',
+                    style: const TextStyle(fontSize: 12, color: Fg.soft),
+                  ),
+                ),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: SwitchListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('أخذ لقطات الوشوش تلقائياً', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                          value: _faceShots,
-                          onChanged: (v) {
-                            setState(() => _faceShots = v);
-                            _saveToggle('faceShots', v);
-                          },
-                        ),
-                      ),
-                    ],
+              SliverToBoxAdapter(child: _peopleStrip()),
+              SliverToBoxAdapter(child: _filters()),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Text(
+                    '${whoP != null ? '${whoP['name']}: ' : (_who == '?' ? 'من غير اسم: ' : '')}${filtered.length} من ${faces.length} لقطة',
+                    style: const TextStyle(fontSize: 11, color: Fg.soft),
                   ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilterChip(
-                          label: const Text('أشخاص فقط', style: TextStyle(fontSize: 11)),
-                          selected: _personOnly,
-                          onSelected: (v) {
-                            setState(() => _personOnly = v);
-                            _saveToggle('personOnly', v);
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: FilterChip(
-                          label: const Text('إرسال لتليجرام', style: TextStyle(fontSize: 11)),
-                          selected: _faceToTg,
-                          onSelected: (v) {
-                            setState(() => _faceToTg = v);
-                            _saveToggle('faceToTelegram', v);
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: _serviceRunning && !capturing ? _captureNow : null,
-                          icon: capturing
-                              ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-                              : const Icon(Icons.camera_alt, size: 16),
-                          label: Text(_serviceRunning ? 'التقاط وش الآن' : 'شغّل المراقبة أولاً', style: const TextStyle(fontSize: 11)),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      OutlinedButton.icon(
-                        icon: const Icon(Icons.gesture, size: 16),
-                        label: const Text('المناطق', style: TextStyle(fontSize: 11)),
-                        onPressed: () async {
-                          final res = await Navigator.of(context).push<String>(
-                            MaterialPageRoute(
-                              builder: (_) => Theme(data: Fg.videoTheme(), child: ZonesScreen(initial: _zones)),
-                            ),
-                          );
-                          if (res != null) {
-                            setState(() => _zones = res);
-                            await bridge.saveCctvConfig({'zones': res});
-                          }
-                        },
-                      ),
-                    ],
-                  ),
-                ],
+                ),
               ),
-            ),
-
-            // 2. Day + Time Filters
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              child: Row(
-                children: [
-                  for (final d in const [('all', 'كل الأيام'), ('today', 'النهارده'), ('yesterday', 'امبارح'), ('week', 'آخر 7 أيام')])
-                    Padding(
-                      padding: const EdgeInsetsDirectional.only(end: 6),
-                      child: ChoiceChip(
-                        label: Text(d.$2, style: const TextStyle(fontSize: 11)),
-                        selected: _dayFilter == d.$1,
-                        onSelected: (_) => setState(() => _dayFilter = d.$1),
+              if (loading)
+                const SliverFillRemaining(child: Center(child: CircularProgressIndicator()))
+              else if (filtered.isEmpty)
+                const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Text(
+                        'مفيش وشوش هنا.\n\nجرّب «كل الأيام»، واتأكد إن لقطات الوشوش شغالة والمراقبة شغالة.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 14, color: Fg.soft),
                       ),
                     ),
-                ],
-              ),
-            ),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.fromLTRB(10, 0, 10, 4),
-              child: Row(
-                children: [
-                  for (final t in const [
-                    ('all', 'كل الأوقات'),
-                    ('morning', 'صباحاً 6–12'),
-                    ('afternoon', 'ظهراً 12–6'),
-                    ('evening', 'مساءً 6–12'),
-                    ('night', 'ليلاً 12–6')
-                  ])
-                    Padding(
-                      padding: const EdgeInsetsDirectional.only(end: 6),
-                      child: ChoiceChip(
-                        label: Text(t.$2, style: const TextStyle(fontSize: 10)),
-                        selected: _timeFilter == t.$1,
-                        onSelected: (_) => setState(() => _timeFilter = t.$1),
-                      ),
+                  ),
+                )
+              else
+                for (final g in groups.entries) ...[
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+                      child: Text('${g.key} (${g.value.length})', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
                     ),
+                  ),
+                  SliverPadding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    sliver: SliverGrid.count(
+                      crossAxisCount: 3,
+                      mainAxisSpacing: 6,
+                      crossAxisSpacing: 6,
+                      childAspectRatio: 0.72,
+                      children: [for (final f in g.value) _tile(f)],
+                    ),
+                  ),
                 ],
-              ),
-            ),
-
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: Text('عرض ${filtered.length} من ${faces.length} لقطة', style: const TextStyle(fontSize: 11, color: Fg.soft)),
-              ),
-            ),
-
-            // 3. Faces Grid
-            Expanded(
-              child: loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : filtered.isEmpty
-                      ? const Center(
-                          child: Padding(
-                            padding: EdgeInsets.all(24),
-                            child: Text(
-                              'مفيش لقطات وشوش مطابقة للفلتر ده.\n\nتأكد من تفعيل أخذ لقطات الوشوش وتشغيل المراقبة.',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(fontSize: 14, color: Fg.soft),
-                            ),
-                          ),
-                        )
-                      : RefreshIndicator(
-                          onRefresh: _load,
-                          child: ListView(
-                            padding: const EdgeInsets.all(10),
-                            children: [
-                              for (final g in groups.entries) ...[
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(4, 8, 4, 6),
-                                  child: Text('${g.key} (${g.value.length})', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-                                ),
-                                GridView.count(
-                                  crossAxisCount: 3,
-                                  shrinkWrap: true,
-                                  physics: const NeverScrollableScrollPhysics(),
-                                  mainAxisSpacing: 6,
-                                  crossAxisSpacing: 6,
-                                  childAspectRatio: 0.8,
-                                  children: [
-                                    for (final f in g.value)
-                                      Builder(builder: (_) {
-                                        final uri = f['uri'] as String;
-                                        final selected = _selectedUris.contains(uri);
-                                        return InkWell(
-                                          onTap: () => _open(f),
-                                          onLongPress: () => setState(() {
-                                            _selectMode = true;
-                                            _selectedUris.add(uri);
-                                          }),
-                                          child: Stack(
-                                            fit: StackFit.expand,
-                                            children: [
-                                              Container(
-                                                decoration: BoxDecoration(
-                                                  borderRadius: BorderRadius.circular(8),
-                                                  border: selected ? Border.all(color: Fg.accent, width: 3) : null,
-                                                ),
-                                                child: ClipRRect(
-                                                  borderRadius: BorderRadius.circular(8),
-                                                  child: FutureBuilder<Uint8List?>(
-                                                    future: _img(uri),
-                                                    builder: (_, s) => s.data == null
-                                                        ? Container(color: Fg.tint)
-                                                        : Image.memory(s.data!, fit: BoxFit.cover, gaplessPlayback: true),
-                                                  ),
-                                                ),
-                                              ),
-                                              Positioned(
-                                                left: 4,
-                                                bottom: 4,
-                                                child: Container(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                                  decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(6)),
-                                                  child: Builder(
-                                                    builder: (_) {
-                                                      final d = DateTime.fromMillisecondsSinceEpoch((f['date'] as num).toInt());
-                                                      return Text('${_two(d.hour)}:${_two(d.minute)}', style: const TextStyle(fontSize: 11));
-                                                    },
-                                                  ),
-                                                ),
-                                              ),
-                                              if (_selectMode)
-                                                Positioned(
-                                                  top: 4,
-                                                  right: 4,
-                                                  child: Icon(
-                                                    selected ? Icons.check_circle : Icons.radio_button_unchecked,
-                                                    color: selected ? Fg.accent : Colors.white70,
-                                                    size: 20,
-                                                  ),
-                                                ),
-                                            ],
-                                          ),
-                                        );
-                                      }),
-                                  ],
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-            ),
-          ],
+              const SliverToBoxAdapter(child: SizedBox(height: 24)),
+            ],
+          ),
         ),
       ),
+    );
+  }
+
+  Widget _tile(Map<String, dynamic> f) {
+    final uri = f['uri'] as String;
+    final selected = _selectedUris.contains(uri);
+    final person = f['person'] as String?;
+    final auto = f['auto'] == true;
+    final warn = f['alert'] == true;
+    final d = DateTime.fromMillisecondsSinceEpoch((f['date'] as num).toInt());
+    return InkWell(
+      onTap: () => _open(f),
+      onLongPress: () => setState(() {
+        _selectMode = true;
+        _selectedUris.add(uri);
+      }),
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          border: selected ? Border.all(color: Fg.accent, width: 3) : (warn ? Border.all(color: Fg.danger, width: 2) : null),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              FutureBuilder<Uint8List?>(
+                future: _img(uri),
+                builder: (_, s) => s.data == null ? Container(color: Fg.tint) : Image.memory(s.data!, fit: BoxFit.cover, gaplessPlayback: true),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                  color: person == null ? Colors.black54 : (warn ? Fg.danger.withValues(alpha: 0.85) : Colors.black87),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          person == null ? 'اكتب اسمه' : '${auto ? '؟ ' : ''}$person',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: Colors.white, fontWeight: person == null ? FontWeight.normal : FontWeight.bold),
+                        ),
+                      ),
+                      Text('${_two(d.hour)}:${_two(d.minute)}', style: const TextStyle(fontSize: 10, color: Colors.white70)),
+                    ],
+                  ),
+                ),
+              ),
+              if (_selectMode)
+                Positioned(
+                  top: 4,
+                  right: 4,
+                  child: Icon(
+                    selected ? Icons.check_circle : Icons.radio_button_unchecked,
+                    color: selected ? Fg.accent : Colors.white70,
+                    size: 20,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _controls() {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Fg.tint,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Fg.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('خد لقطات للوشوش لوحدك', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+            value: _faceShots,
+            onChanged: (v) {
+              setState(() => _faceShots = v);
+              _saveToggle('faceShots', v);
+            },
+          ),
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('تحذيرات الناس اللي معلّم عليهم', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+            subtitle: const Text('رسالة على التليجرام أول ما حد منهم يدخل', style: TextStyle(fontSize: 11)),
+            value: _knownAlerts,
+            onChanged: (v) {
+              setState(() => _knownAlerts = v);
+              _saveToggle('knownAlerts', v);
+            },
+          ),
+          Row(
+            children: [
+              const Text('التعرّف: ', style: TextStyle(fontSize: 12)),
+              for (final m in const [(55, 'سهل'), (62, 'عادي'), (70, 'دقيق')])
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 6),
+                  child: ChoiceChip(
+                    label: Text(m.$2, style: const TextStyle(fontSize: 11)),
+                    selected: _matchPct == m.$1,
+                    onSelected: (_) {
+                      setState(() => _matchPct = m.$1);
+                      _saveToggle('faceMatchPct', m.$1);
+                    },
+                  ),
+                ),
+            ],
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: FilterChip(
+                  label: const Text('أشخاص بس', style: TextStyle(fontSize: 11)),
+                  selected: _personOnly,
+                  onSelected: (v) {
+                    setState(() => _personOnly = v);
+                    _saveToggle('personOnly', v);
+                  },
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: FilterChip(
+                  label: const Text('ابعتها تليجرام', style: TextStyle(fontSize: 11)),
+                  selected: _faceToTg,
+                  onSelected: (v) {
+                    setState(() => _faceToTg = v);
+                    _saveToggle('faceToTelegram', v);
+                  },
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: _serviceRunning && !capturing ? _captureNow : null,
+                  icon: capturing
+                      ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.camera_alt, size: 16),
+                  label: Text(_serviceRunning ? 'خد لقطة وش دلوقتي' : 'شغّل المراقبة الأول', style: const TextStyle(fontSize: 11)),
+                ),
+              ),
+              const SizedBox(width: 6),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.gesture, size: 16),
+                label: const Text('المناطق', style: TextStyle(fontSize: 11)),
+                onPressed: () async {
+                  final res = await Navigator.of(context).push<String>(
+                    MaterialPageRoute(
+                      builder: (_) => Theme(data: Fg.videoTheme(), child: ZonesScreen(initial: _zones)),
+                    ),
+                  );
+                  if (res != null) {
+                    setState(() => _zones = res);
+                    await bridge.saveCctvConfig({'zones': res});
+                  }
+                },
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _filters() {
+    return Column(
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          child: Row(
+            children: [
+              for (final d in const [('today', 'النهارده'), ('yesterday', 'امبارح'), ('week', 'آخر 7 أيام'), ('all', 'كل الأيام')])
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 6),
+                  child: ChoiceChip(
+                    label: Text(d.$2, style: const TextStyle(fontSize: 11)),
+                    selected: _dayFilter == d.$1,
+                    onSelected: (_) => setState(() => _dayFilter = d.$1),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(10, 0, 10, 4),
+          child: Row(
+            children: [
+              for (final t in const [
+                ('all', 'كل الأوقات'),
+                ('morning', 'الصبح 6–12'),
+                ('afternoon', 'الضهر 12–6'),
+                ('evening', 'بالليل 6–12'),
+                ('night', 'آخر الليل 12–6')
+              ])
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 6),
+                  child: ChoiceChip(
+                    label: Text(t.$2, style: const TextStyle(fontSize: 10)),
+                    selected: _timeFilter == t.$1,
+                    onSelected: (_) => setState(() => _timeFilter = t.$1),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

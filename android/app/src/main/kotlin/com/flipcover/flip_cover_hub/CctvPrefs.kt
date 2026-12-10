@@ -84,6 +84,8 @@ object CctvPrefs {
     private const val KEY_ALERT_COOLDOWN = "rc_alert_cooldown_s"
     private const val KEY_ALERT_POWER = "rc_alert_power"
     private const val KEY_ALERT_HEAT = "rc_alert_heat"
+    private const val KEY_FACE_MATCH = "rc_face_match_pct"
+    private const val KEY_KNOWN_ALERTS = "rc_known_alerts"
     private const val KEY_ALLOW_TALK = "rc_allow_talk"
     private const val KEY_TALK_VOLUME = "rc_talk_volume"
     private const val KEY_ALLOW_FLASH = "rc_allow_flash"
@@ -191,6 +193,8 @@ object CctvPrefs {
             "alertCooldownSec" to p.getInt(KEY_ALERT_COOLDOWN, 120),
             "alertPower" to p.getBoolean(KEY_ALERT_POWER, true),
             "alertHeat" to p.getBoolean(KEY_ALERT_HEAT, true),
+            "faceMatchPct" to p.getInt(KEY_FACE_MATCH, 62),
+            "knownAlerts" to p.getBoolean(KEY_KNOWN_ALERTS, true),
             "allowTalk" to p.getBoolean(KEY_ALLOW_TALK, true),
             "talkVolume" to p.getInt(KEY_TALK_VOLUME, 85),
             "allowFlash" to p.getBoolean(KEY_ALLOW_FLASH, true),
@@ -387,6 +391,9 @@ object CctvPrefs {
     fun alertCooldownMs(ctx: Context) = prefs(ctx).getInt(KEY_ALERT_COOLDOWN, 120).coerceIn(30, 3600) * 1000L
     fun alertPower(ctx: Context) = prefs(ctx).getBoolean(KEY_ALERT_POWER, true)
     fun alertHeat(ctx: Context) = prefs(ctx).getBoolean(KEY_ALERT_HEAT, true)
+    /** How alike a face must be to a named one (cosine, 0.50 loose … 0.80 strict). */
+    fun faceMatch(ctx: Context) = prefs(ctx).getInt(KEY_FACE_MATCH, 62).coerceIn(45, 85) / 100f
+    fun knownAlerts(ctx: Context) = prefs(ctx).getBoolean(KEY_KNOWN_ALERTS, true)
     fun allowTalk(ctx: Context) = prefs(ctx).getBoolean(KEY_ALLOW_TALK, true)
     fun talkVolume(ctx: Context) = prefs(ctx).getInt(KEY_TALK_VOLUME, 85).coerceIn(5, 100)
     fun setTalkVolume(ctx: Context, pct: Int) = prefs(ctx).edit().putInt(KEY_TALK_VOLUME, pct.coerceIn(5, 100)).apply()
@@ -479,6 +486,8 @@ object CctvPrefs {
         (map["alertCooldownSec"] as? Number)?.let { ed.putInt(KEY_ALERT_COOLDOWN, it.toInt()) }
         (map["alertPower"] as? Boolean)?.let { ed.putBoolean(KEY_ALERT_POWER, it) }
         (map["alertHeat"] as? Boolean)?.let { ed.putBoolean(KEY_ALERT_HEAT, it) }
+        (map["faceMatchPct"] as? Number)?.let { ed.putInt(KEY_FACE_MATCH, it.toInt()) }
+        (map["knownAlerts"] as? Boolean)?.let { ed.putBoolean(KEY_KNOWN_ALERTS, it) }
         (map["allowTalk"] as? Boolean)?.let { ed.putBoolean(KEY_ALLOW_TALK, it) }
         (map["talkVolume"] as? Number)?.let { ed.putInt(KEY_TALK_VOLUME, it.toInt()) }
         (map["allowFlash"] as? Boolean)?.let { ed.putBoolean(KEY_ALLOW_FLASH, it) }

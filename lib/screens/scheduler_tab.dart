@@ -702,7 +702,7 @@ class _SchedulerTabState extends State<SchedulerTab> {
                     ),
                     TextButton.icon(
                       icon: const Icon(Icons.photo_library_outlined, size: 15),
-                      label: const Text('ألبوم وفلترة الوشوش', style: TextStyle(fontSize: 11)),
+                      label: const Text('الوشوش والأسامي', style: TextStyle(fontSize: 11)),
                       onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const FacesScreen())),
                     ),
                   ],

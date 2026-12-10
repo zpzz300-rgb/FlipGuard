@@ -145,6 +145,10 @@ class FaceCollector(private val ctx: Context) {
 
     val hasFace: Boolean get() = best != null
 
+    /** File name of the last shot [finishVisit] saved (for FaceBook), or null. */
+    var lastSavedName: String? = null
+        private set
+
     /** Ends the visit: saves the best face (if any) and returns it as JPEG. */
     fun finishVisit(): ByteArray? {
         val bmp = best ?: return null
@@ -154,7 +158,7 @@ class FaceCollector(private val ctx: Context) {
             val out = ByteArrayOutputStream()
             bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
             val jpeg = out.toByteArray()
-            save(jpeg, bestAt)
+            lastSavedName = save(jpeg, bestAt)
             jpeg
         } catch (_: Throwable) {
             null
@@ -163,10 +167,11 @@ class FaceCollector(private val ctx: Context) {
         }
     }
 
-    private fun save(jpeg: ByteArray, at: Long) {
+    private fun save(jpeg: ByteArray, at: Long): String? {
         val date = Date(at)
+        val name = "FACE_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(date) + ".jpg"
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "FACE_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(date) + ".jpg")
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
             put(MediaStore.Images.Media.DATE_TAKEN, at)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -175,17 +180,22 @@ class FaceCollector(private val ctx: Context) {
             }
         }
         val resolver = ctx.contentResolver
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
-        try {
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+        return try {
             resolver.openOutputStream(uri)?.use { it.write(jpeg) }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
             }
+            // MediaStore may rename a clash ("FACE_x (1).jpg"): read back the real name.
+            resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            } ?: name
         } catch (_: Exception) {
             try {
                 resolver.delete(uri, null, null)
             } catch (_: Exception) {
             }
+            null
         }
     }
 

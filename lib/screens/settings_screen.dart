@@ -208,9 +208,15 @@ List<SNode> buildSettingsTree() => [
       ('daily', 'ألبوم مع تقرير آخر اليوم'),
       ('visit', 'مع كل زيارة'),
     ], visible: (m) => m.telegramReady && m.cctv['faceShots'] != false && m.cctv['faceToTelegram'] != false),
-    SNode.action('ألبوم الوشوش', Icons.face, (c, m) async {
+    SNode.action('الوشوش والأسامي', Icons.face, (c, m) async {
       await Navigator.of(c).push(MaterialPageRoute(builder: (_) => const FacesScreen()));
-    }, sub: 'كل اللي دخلوا، متقسمين بالأيام'),
+    }, sub: 'اكتب اسم تحت كل وش، وأنا أعرفه وأحذّرك لما يدخل'),
+    SNode.toggle('حذّرني لما حد معلّم عليه يدخل', 'knownAlerts', true, sub: 'للناس اللي فعّلت لهم «حذّرني» في قائمة الوشوش'),
+    SNode.choice('دقة التعرّف على الوشوش', 'faceMatchPct', 62, const [
+      (55, 'سهل (يعرف أكتر ويغلط أكتر)'),
+      (62, 'عادي'),
+      (70, 'دقيق (ما يغلطش بس ممكن يفوّت)'),
+    ]),
   ]),
   SNode.group('Gemini والتقرير اليومي', Icons.auto_awesome, sub: 'وصف الإنذار بالكلام، وتقرير كل يوم على تليجرام', [
     SNode.custom('مفتاح Gemini', (c, m) => const _GeminiKeyCard()),

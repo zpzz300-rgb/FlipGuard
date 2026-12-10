@@ -204,7 +204,7 @@ class _GalleryTabState extends State<GalleryTab> {
               ActionChip(
                 avatar: const Icon(Icons.face, size: 15),
                 label: const Text(
-                  'إدارة وفلترة الوشوش',
+                  'الوشوش والأسامي',
                   style: TextStyle(fontSize: 11),
                 ),
                 onPressed: () async {

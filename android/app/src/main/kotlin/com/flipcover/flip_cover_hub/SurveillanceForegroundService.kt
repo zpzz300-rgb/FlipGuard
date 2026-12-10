@@ -150,6 +150,7 @@ class SurveillanceForegroundService : LifecycleService() {
             return try {
                 fc.offer(bmp)
                 val jpeg = fc.finishVisit() ?: return 0
+                fc.lastSavedName?.let { n -> try { FaceBook.identifyNew(context, n, jpeg) } catch (_: Throwable) { null } }
                 DailyStats.add(context, DailyStats.FACES)
                 DailyStats.saveFaceThumb(context, jpeg)
                 DailyStats.event(context, "👤", "لقطة وش يدوية")
@@ -1469,20 +1470,30 @@ class SurveillanceForegroundService : LifecycleService() {
         try {
             aiExecutor.execute {
                 val jpeg = fc.finishVisit() ?: return@execute
+                // Someone the owner named? (Faces list: write a name under a shot.)
+                val who = fc.lastSavedName?.let { n -> try { FaceBook.identifyNew(this, n, jpeg) } catch (_: Throwable) { null } }
                 DailyStats.add(this, DailyStats.FACES)
                 DailyStats.saveFaceThumb(this, jpeg)
-                DailyStats.event(this, "👤", "اتحفظت لقطة وش")
+                DailyStats.event(this, "👤", if (who != null) "${who.person.name} دخل" else "اتحفظت لقطة وش")
+                val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+                val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
+                // "Warn me when he comes in": sent right away, even when faces wait for the evening report.
+                if (who != null && who.person.alert && CctvPrefs.knownAlerts(this) && CctvPrefs.alertsArmed(this) && CctvPrefs.telegramReady(this)) {
+                    TelegramBot.sendPhoto(
+                        CctvPrefs.tgToken(this), CctvPrefs.tgChatId(this), jpeg,
+                        "⚠️ تحذير: ${who.person.name} دخل $label دلوقتي — $time"
+                    )
+                    return@execute
+                }
                 if (!CctvPrefs.faceToTelegram(this) || !CctvPrefs.alertsArmed(this) || !CctvPrefs.telegramReady(this)) return@execute
                 // Daily mode: keep it for the evening report's album instead of a photo per visit.
                 if (CctvPrefs.faceTgMode(this) == "daily") {
                     keepReportFace(jpeg)
                     return@execute
                 }
-                val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
-                val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
                 TelegramBot.sendPhoto(
                     CctvPrefs.tgToken(this), CctvPrefs.tgChatId(this), jpeg,
-                    "👤 أوضح لقطة لوش اللي دخل $label — $time"
+                    if (who != null) "👤 ${who.person.name} دخل $label — $time" else "👤 أوضح لقطة لوش اللي دخل $label — $time"
                 )
             }
         } catch (_: Exception) {
