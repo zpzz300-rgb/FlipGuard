@@ -1553,7 +1553,9 @@ class SurveillanceForegroundService : LifecycleService() {
                 val m = boxMarker ?: FaceCollector(applicationContext).also { boxMarker = it }
                 jpeg = m.markJpeg(jpeg, boxesNow, aspect)
             }
-            if (jpeg == null || TelegramBot.sendPhotoId(token, chat, jpeg, cap) == 0L) TelegramBot.sendText(token, chat, cap)
+            TelegramBot.asAlarm {
+                if (jpeg == null || TelegramBot.sendPhotoId(token, chat, jpeg, cap) == 0L) TelegramBot.sendText(token, chat, cap)
+            }
         }
     }
 
@@ -1593,7 +1595,9 @@ class SurveillanceForegroundService : LifecycleService() {
         lastTamperAlertMs = now
         val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
         val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-        sendTelegramAlert("⚠️ عبث في $label: $what — $time")
+        val token = CctvPrefs.tgToken(this)
+        val chat = CctvPrefs.tgChatId(this)
+        networkExecutor.execute { TelegramBot.asAlarm { TelegramBot.sendText(token, chat, "⚠️ عبث في $label: $what — $time") } }
         DailyStats.event(this, "⚠️", what)
     }
 
@@ -1666,10 +1670,12 @@ class SurveillanceForegroundService : LifecycleService() {
                 val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
                 // "Warn me when he comes in": sent right away, even when faces wait for the evening report.
                 if (who != null && who.person.alert && CctvPrefs.knownAlerts(this) && CctvPrefs.alertsArmed(this) && CctvPrefs.telegramReady(this)) {
-                    TelegramBot.sendPhoto(
-                        CctvPrefs.tgToken(this), CctvPrefs.tgChatId(this), jpeg,
-                        "⚠️ تحذير: ${who.person.name} دخل $label دلوقتي — $time"
-                    )
+                    TelegramBot.asAlarm {
+                        TelegramBot.sendPhoto(
+                            CctvPrefs.tgToken(this), CctvPrefs.tgChatId(this), jpeg,
+                            "⚠️ تحذير: ${who.person.name} دخل $label دلوقتي — $time"
+                        )
+                    }
                     return@execute
                 }
                 if (!CctvPrefs.faceToTelegram(this) || !CctvPrefs.alertsArmed(this) || !CctvPrefs.telegramReady(this)) return@execute

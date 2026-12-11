@@ -98,6 +98,8 @@ object CctvPrefs {
     private const val KEY_TG_OFFSET = "rc_tg_offset"
     private const val KEY_TAMPER_ALERT = "rc_tamper_alert"
     private const val KEY_LOITER_SEC = "rc_loiter_sec"
+    private const val KEY_TG_TOPIC = "rc_tg_topic"
+    private const val KEY_TG_ALARM_TOPIC = "rc_tg_alarm_topic"
     private const val KEY_LINE_MODE = "rc_line_mode"
     private const val KEY_LINE_POS = "rc_line_pos"
     private const val KEY_LINE_FLIP = "rc_line_flip"
@@ -216,6 +218,8 @@ object CctvPrefs {
             "alertsArmed" to p.getBoolean(KEY_ARMED, true),
             "tamperAlert" to p.getBoolean(KEY_TAMPER_ALERT, true),
             "loiterSec" to p.getInt(KEY_LOITER_SEC, 0),
+            "tgTopic" to (p.getString(KEY_TG_TOPIC, "") ?: ""),
+            "tgAlarmTopic" to (p.getString(KEY_TG_ALARM_TOPIC, "") ?: ""),
             "lineMode" to p.getInt(KEY_LINE_MODE, 0),
             "linePos" to p.getInt(KEY_LINE_POS, 50),
             "lineFlip" to p.getBoolean(KEY_LINE_FLIP, false),
@@ -444,6 +448,10 @@ object CctvPrefs {
     fun talkName(ctx: Context) = prefs(ctx).getString("talk_name", "صاحب المحل") ?: "صاحب المحل"
     fun setTalkName(ctx: Context, n: String) = prefs(ctx).edit().putString("talk_name", n.take(40)).apply()
     fun alertsArmed(ctx: Context) = prefs(ctx).getBoolean(KEY_ARMED, true)
+    /** Telegram group with topics: this branch's topic id ("" = none / plain chat). */
+    fun tgTopic(ctx: Context) = (prefs(ctx).getString(KEY_TG_TOPIC, "") ?: "").filter { it.isDigit() }
+    /** Topic for serious alerts only ("" = same as [tgTopic]). */
+    fun tgAlarmTopic(ctx: Context) = (prefs(ctx).getString(KEY_TG_ALARM_TOPIC, "") ?: "").filter { it.isDigit() }
     /** Counting line: 0 off, 1 vertical (left/right), 2 horizontal (top/bottom). */
     fun lineMode(ctx: Context) = prefs(ctx).getInt(KEY_LINE_MODE, 0).coerceIn(0, 2)
     fun linePos(ctx: Context) = prefs(ctx).getInt(KEY_LINE_POS, 50).coerceIn(10, 90) / 100f
@@ -537,6 +545,8 @@ object CctvPrefs {
         (map["alertsArmed"] as? Boolean)?.let { ed.putBoolean(KEY_ARMED, it) }
         (map["tamperAlert"] as? Boolean)?.let { ed.putBoolean(KEY_TAMPER_ALERT, it) }
         (map["loiterSec"] as? Number)?.let { ed.putInt(KEY_LOITER_SEC, it.toInt().coerceIn(0, 600)) }
+        (map["tgTopic"] as? String)?.let { ed.putString(KEY_TG_TOPIC, it.trim().take(20)) }
+        (map["tgAlarmTopic"] as? String)?.let { ed.putString(KEY_TG_ALARM_TOPIC, it.trim().take(20)) }
         (map["lineMode"] as? Number)?.let { ed.putInt(KEY_LINE_MODE, it.toInt().coerceIn(0, 2)) }
         (map["linePos"] as? Number)?.let { ed.putInt(KEY_LINE_POS, it.toInt().coerceIn(10, 90)) }
         (map["lineFlip"] as? Boolean)?.let { ed.putBoolean(KEY_LINE_FLIP, it) }

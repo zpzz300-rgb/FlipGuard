@@ -270,6 +270,10 @@ List<SNode> buildSettingsTree() => [
   ]),
   SNode.group('التحكم من بعيد والإنذارات', Icons.send_to_mobile, sub: 'تليجرام: صورة، جرس، تتكلم في المكان', [
     SNode.custom('ربط تليجرام', (c, m) => _TelegramSetup(model: m)),
+    SNode.text('رقم موضوع الفرع ده في الجروب (Topic)', 'tgTopic',
+        sub: 'لو الجروب بالمواضيع: كل فرع يبعت في موضوعه. الرقم آخر الرابط بتاع رسالة في الموضوع. فاضي = الشات العادي'),
+    SNode.text('رقم موضوع الإنذارات الخطيرة', 'tgAlarmTopic',
+        sub: 'العبث بالكاميرا، التسكّع، الشخص اللي عايز تتحذر منه. فاضي = في موضوع الفرع'),
     SNode.toggle(
       'التحكم من تليجرام',
       'remoteEnabled',

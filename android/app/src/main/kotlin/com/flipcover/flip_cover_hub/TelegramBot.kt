@@ -103,7 +103,33 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             BTN_MORE, BTN_VIDEO, BTN_LISTEN
         )
 
-        private fun api(token: String, method: String) = URL("https://api.telegram.org/bot$token/$method")
+        /** Set by the camera service: lets the static senders read the topic settings. */
+        @Volatile var appCtx: Context? = null
+        private val forcedTopic = ThreadLocal<String?>()
+
+        /** The forum topic this send goes to ("" = none). */
+        fun topic(): String = forcedTopic.get() ?: appCtx?.let { CctvPrefs.tgTopic(it) } ?: ""
+
+        /** Runs [block] with its sends going to [topic] (a queued message keeps its topic this way). */
+        fun <T> withTopic(topic: String, block: () -> T): T {
+            val old = forcedTopic.get()
+            forcedTopic.set(topic)
+            try {
+                return block()
+            } finally {
+                if (old == null) forcedTopic.remove() else forcedTopic.set(old)
+            }
+        }
+
+        /** Runs [block] with its sends going to the serious-alerts topic (when one is set). */
+        fun <T> asAlarm(block: () -> T): T {
+            val t = appCtx?.let { CctvPrefs.tgAlarmTopic(it) }.orEmpty()
+            return if (t.isEmpty()) block() else withTopic(t, block)
+        }
+
+        private val THREADED = setOf("sendMessage", "sendPhoto", "sendMediaGroup", "sendVoice", "sendAudio", "sendVideo", "sendDocument", "sendChatAction")
+
+        private fun api(token: String, method: String) =URL("https://api.telegram.org/bot$token/$method")
 
         private fun read(conn: HttpURLConnection): String {
             val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
@@ -111,6 +137,19 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         }
 
         fun post(token: String, method: String, params: Map<String, String>, timeoutMs: Int = 15000): JSONObject? {
+            val t = topic()
+            if (t.isNotEmpty() && method in THREADED && "message_thread_id" !in params) {
+                val r = postRaw(token, method, params + ("message_thread_id" to t), timeoutMs)
+                // Wrong topic id (or not a forum group): send it to the plain chat instead of losing it.
+                if (r != null && !r.optBoolean("ok") && r.optString("description").contains("thread", true)) {
+                    return postRaw(token, method, params, timeoutMs)
+                }
+                return r
+            }
+            return postRaw(token, method, params, timeoutMs)
+        }
+
+        private fun postRaw(token: String, method: String, params: Map<String, String>, timeoutMs: Int): JSONObject? {
             return try {
                 val conn = api(token, method).openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"
@@ -168,6 +207,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                         out.writeBytes("\r\n")
                     }
                     field("chat_id", chatId)
+                    topic().takeIf { it.isNotEmpty() }?.let { field("message_thread_id", it) }
                     field("media", media.toString())
                     jpegs.take(10).forEachIndexed { i, j ->
                         out.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"p$i\"; filename=\"p$i.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n")
@@ -206,6 +246,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                         out.writeBytes("\r\n")
                     }
                     field("chat_id", chatId)
+                    topic().takeIf { it.isNotEmpty() }?.let { field("message_thread_id", it) }
                     field("caption", caption)
                     out.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"snap.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n")
                     out.write(jpeg)
@@ -243,6 +284,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                         out.writeBytes("\r\n")
                     }
                     part("chat_id", chatId)
+                    topic().takeIf { it.isNotEmpty() }?.let { part("message_thread_id", it) }
                     part("caption", caption)
                     if (markup != null) part("reply_markup", markup)
                     out.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"$field\"; filename=\"${file.name}\"\r\nContent-Type: $mime\r\n\r\n")
@@ -275,6 +317,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                     out.writeBytes("\r\n")
                 }
                 part("chat_id", chatId)
+                topic().takeIf { it.isNotEmpty() }?.let { part("message_thread_id", it) }
                 part("caption", caption)
                 part("supports_streaming", "true")
                 out.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"video\"; filename=\"clip.mp4\"\r\nContent-Type: video/mp4\r\n\r\n")
@@ -356,6 +399,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
     private val talkOn get() = System.currentTimeMillis() < talkUntil
 
     fun start() {
+        appCtx = ctx.applicationContext
         if (running) return
         if (token.isEmpty() || chatId.isEmpty() || !CctvPrefs.remoteEnabled(ctx)) return
         running = true

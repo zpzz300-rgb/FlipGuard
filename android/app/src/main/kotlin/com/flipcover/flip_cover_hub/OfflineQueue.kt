@@ -30,6 +30,7 @@ object OfflineQueue {
     @Synchronized
     fun init(ctx: Context) {
         app = ctx.applicationContext
+        TelegramBot.appCtx = ctx.applicationContext
         pending = size(ctx) > 0
         if (thread?.isAlive == true) return
         thread = Thread({ loop() }, "OfflineQueue").apply { isDaemon = true; start() }
@@ -57,7 +58,7 @@ object OfflineQueue {
             val now = System.currentTimeMillis()
             val base = String.format(Locale.US, "%013d_%04d", now, seq++ % 10000)
             if (jpeg != null) File(d, "$base.jpg").writeBytes(jpeg)
-            val j = JSONObject().put("token", token).put("chat", chatId).put("text", text).put("at", now).put("photo", jpeg != null)
+            val j = JSONObject().put("token", token).put("chat", chatId).put("text", text).put("at", now).put("photo", jpeg != null).put("topic", TelegramBot.topic())
             val tmp = File(d, "$base.json.tmp")
             tmp.writeText(j.toString())
             tmp.renameTo(File(d, "$base.json"))
@@ -121,10 +122,12 @@ object OfflineQueue {
             } else j.optString("text")
             val token = j.optString("token")
             val chat = j.optString("chat")
-            val ok = if (j.optBoolean("photo") && jpg.exists()) {
-                TelegramBot.sendPhotoId(token, chat, jpg.readBytes(), text.take(1024), queueOnFail = false) != 0L
-            } else {
-                TelegramBot.post(token, "sendMessage", mapOf("chat_id" to chat, "text" to text)) != null
+            val ok = TelegramBot.withTopic(j.optString("topic")) {
+                if (j.optBoolean("photo") && jpg.exists()) {
+                    TelegramBot.sendPhotoId(token, chat, jpg.readBytes(), text.take(1024), queueOnFail = false) != 0L
+                } else {
+                    TelegramBot.post(token, "sendMessage", mapOf("chat_id" to chat, "text" to text)) != null
+                }
             }
             if (!ok) return
             f.delete()
