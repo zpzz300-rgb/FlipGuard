@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../services/hub_bridge.dart';
 import '../theme.dart';
+import 'branch_control_screen.dart';
 
 /// «الفروع»: owner + branch phones over Supabase (text and numbers only, never photos/videos).
 ///
@@ -256,6 +257,9 @@ class _BranchesScreenState extends State<BranchesScreen> {
       decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(18)),
       child: InkWell(
         borderRadius: BorderRadius.circular(18),
+        onTap: () => Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => BranchControlScreen(id: '${b['id']}', place: '${b['place']}'),
+            )),
         onLongPress: () => _branchMenu(b),
         child: Padding(
           padding: const EdgeInsets.all(14),
@@ -461,7 +465,7 @@ class _BranchesScreenState extends State<BranchesScreen> {
           Text('اضغط «ضيف فرع» تحت، واعرض الـ QR لموبايل الفرع.', style: TextStyle(fontSize: 17, color: s.primary)),
         for (final b in branches) _branchCard(b),
         if (branches.isNotEmpty)
-          const Text('دوسة طويلة على الكارت = تشيل الفرع', style: TextStyle(fontSize: 13)),
+          const Text('دوس على الكارت = تتحكم في الفرع • دوسة طويلة = تشيله', style: TextStyle(fontSize: 13)),
         const SizedBox(height: 16),
         OutlinedButton.icon(
           onPressed: busy ? null : _setLockPassword,

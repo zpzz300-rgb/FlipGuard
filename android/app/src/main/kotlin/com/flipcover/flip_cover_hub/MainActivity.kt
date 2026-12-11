@@ -636,6 +636,37 @@ class MainActivity : FlutterActivity() {
                             runOnUiThread { result.success(r) }
                         }
                     }
+                    "cloudSendCommand" -> {
+                        val id = call.argument<String>("id") ?: ""
+                        val cmd = call.argument<String>("cmd") ?: ""
+                        val arg = call.argument<String>("arg") ?: ""
+                        bgExecutor.execute {
+                            val r = CloudLink.sendCommand(this, id, cmd, arg)
+                            runOnUiThread { result.success(r) }
+                        }
+                    }
+                    "cloudCommands" -> {
+                        val id = call.argument<String>("id") ?: ""
+                        bgExecutor.execute {
+                            val r = CloudLink.commands(this, id)
+                            runOnUiThread { result.success(r) }
+                        }
+                    }
+                    "cloudSchedule" -> {
+                        val id = call.argument<String>("id") ?: ""
+                        bgExecutor.execute {
+                            val r = CloudLink.schedule(this, id)
+                            runOnUiThread { result.success(r) }
+                        }
+                    }
+                    "cloudSetSchedule" -> {
+                        val id = call.argument<String>("id") ?: ""
+                        val plan = call.argument<String>("plan") ?: ""
+                        bgExecutor.execute {
+                            val r = CloudLink.setSchedule(this, id, plan)
+                            runOnUiThread { result.success(r) }
+                        }
+                    }
                     "cloudSetLockPassword" -> {
                         val pass = call.argument<String>("pass") ?: ""
                         bgExecutor.execute {

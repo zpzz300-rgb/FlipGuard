@@ -43,7 +43,15 @@ object CloudLink {
     private val io = Executors.newSingleThreadExecutor()
     @Volatile private var lastBeatMs = 0L
 
-    private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    internal fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    internal fun nodeId(ctx: Context) = prefs(ctx).getString("node_id", "") ?: ""
+    internal fun nodeSecret(ctx: Context) = prefs(ctx).getString("secret", "") ?: ""
+
+    /** The next heartbeat goes out on the next service tick (owner asked "update the status"). */
+    fun beatSoon() {
+        lastBeatMs = 0L
+    }
 
     class HttpResult(val code: Int, val body: String) {
         val ok get() = code in 200..299
@@ -57,7 +65,7 @@ object CloudLink {
     }
 
     /** One HTTP call; code -1 = no network. */
-    private fun http(method: String, path: String, body: String?, bearer: String? = null, prefer: String? = null): HttpResult {
+    internal fun http(method: String, path: String, body: String?, bearer: String? = null, prefer: String? = null): HttpResult {
         return try {
             val c = URL(URL_BASE + path).openConnection() as HttpURLConnection
             c.requestMethod = method
@@ -113,7 +121,8 @@ object CloudLink {
         val ed = prefs(ctx).edit()
         if (role != role(ctx)) {
             listOf("node_id", "secret", "place", "account", "locked", "lock_hash", "lock_salt",
-                "email", "access", "refresh", "exp_ms", "beat_ms", "beat_ok", "beat_msg").forEach { ed.remove(it) }
+                "email", "access", "refresh", "exp_ms", "beat_ms", "beat_ok", "beat_msg",
+                "plan", "plan_at", "plan_applied", "face_seq", "face_sync_ms").forEach { ed.remove(it) }
         }
         ed.putString("role", role).apply()
         return true
@@ -231,6 +240,48 @@ object CloudLink {
         return if (r.ok) mapOf("ok" to true) else fail(r)
     }
 
+    /** Owner → branch order (snap, clip, rec_on, rec_off, siren, siren_off, status, preset): {ok, id}. */
+    fun sendCommand(ctx: Context, node: String, cmd: String, arg: String): Map<String, Any?> {
+        val tok = ownerToken(ctx) ?: return needLogin()
+        val r = http("POST", "/rest/v1/rpc/send_command",
+            JSONObject().put("p_node", node).put("p_cmd", cmd).put("p_arg", arg).toString(), tok)
+        return if (r.ok) mapOf("ok" to true, "id" to (r.body.trim().toLongOrNull() ?: 0L)) else fail(r)
+    }
+
+    /** The branch's last 8 orders with their results: {ok, list:[{id, cmd, arg, status, result, at, doneAt}]}. */
+    fun commands(ctx: Context, node: String): Map<String, Any?> {
+        val tok = ownerToken(ctx) ?: return needLogin()
+        val r = http("GET", "/rest/v1/node_commands?select=id,cmd,arg,status,result,created_at,done_at&node_id=eq." +
+            URLEncoder.encode(node, "UTF-8") + "&order=id.desc&limit=8", null, tok)
+        if (!r.ok) return fail(r)
+        val arr = JSONArray(r.body)
+        val list = (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            mapOf(
+                "id" to o.optLong("id"), "cmd" to o.optString("cmd"), "arg" to o.optString("arg"),
+                "status" to o.optString("status"), "result" to (if (o.isNull("result")) "" else o.optString("result")),
+                "at" to o.optString("created_at"), "doneAt" to (if (o.isNull("done_at")) "" else o.optString("done_at")),
+            )
+        }
+        return mapOf("ok" to true, "list" to list)
+    }
+
+    /** The branch's open/close plan as JSON text ({"on":..,"items":[{"t":"09:00","p":"open"}]}), "" = none yet. */
+    fun schedule(ctx: Context, node: String): Map<String, Any?> {
+        val tok = ownerToken(ctx) ?: return needLogin()
+        val r = http("GET", "/rest/v1/node_schedules?select=plan&node_id=eq." + URLEncoder.encode(node, "UTF-8"), null, tok)
+        if (!r.ok) return fail(r)
+        val o = JSONArray(r.body).optJSONObject(0)
+        return mapOf("ok" to true, "plan" to (o?.optJSONObject("plan")?.toString() ?: ""))
+    }
+
+    fun setSchedule(ctx: Context, node: String, planJson: String): Map<String, Any?> {
+        val tok = ownerToken(ctx) ?: return needLogin()
+        val plan = try { JSONObject(planJson) } catch (_: Exception) { return mapOf("ok" to false, "msg" to "الجدول مش مظبوط") }
+        val r = http("POST", "/rest/v1/rpc/set_schedule", JSONObject().put("p_node", node).put("p_plan", plan).toString(), tok)
+        return if (r.ok) mapOf("ok" to true) else fail(r)
+    }
+
     fun setLockPassword(ctx: Context, pass: String): Map<String, Any?> {
         val tok = ownerToken(ctx) ?: return needLogin()
         val r = http("POST", "/rest/v1/rpc/set_lock_password", JSONObject().put("p_pass", pass).toString(), tok)
@@ -266,6 +317,7 @@ object CloudLink {
             .putString("secret", o.optString("secret"))
             .putString("place", place)
             .putString("account", o.optString("account"))
+            .remove("plan").remove("plan_at").remove("plan_applied").remove("face_seq").remove("face_sync_ms")
             .apply()
         // Use the place as the camera's name when it has none yet (Telegram messages, folders).
         if (CctvPrefs.camLabel(ctx).isBlank() && place.isNotBlank()) {

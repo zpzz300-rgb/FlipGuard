@@ -340,6 +340,16 @@ class SurveillanceForegroundService : LifecycleService() {
         CrashGuard.install()
         instance = this
         OfflineQueue.init(this)
+        // Owner's orders, open/close plan and shared faces (only does anything on a paired branch).
+        NodeLink.start(this, object : NodeLink.Actions {
+            override fun snap(): ByteArray? = remoteHandler.snap(false)
+            override fun clip(sec: Int): java.io.File? = remoteHandler.clip(sec)
+            override fun setPause(paused: Boolean) {
+                if (paused != isRemotePause) remoteHandler.setRemotePause(paused)
+            }
+            override fun recording(): Boolean = remoteHandler.recording()
+            override fun armedChanged() = remoteHandler.onArmedChanged(CctvPrefs.alertsArmed(this@SurveillanceForegroundService))
+        })
         // Samsung's camera refuses the flash while the Flip stands half open: watch the hinge
         // so the viewer can say why the light stays dark. On-change sensor: no battery cost.
         try {
@@ -2824,6 +2834,7 @@ class SurveillanceForegroundService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        NodeLink.stop()
         try {
             (getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager).unregisterListener(hingeListener)
         } catch (_: Exception) {
