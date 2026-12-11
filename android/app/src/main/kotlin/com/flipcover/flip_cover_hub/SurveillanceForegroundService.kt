@@ -89,6 +89,7 @@ class SurveillanceForegroundService : LifecycleService() {
         private const val NOTIF_ID = 7788
         const val ACTION_START = "com.flipcover.flip_cover_hub.START_SURV"
         const val ACTION_STOP = "com.flipcover.flip_cover_hub.STOP_SURV"
+        const val EXTRA_FROM_NOTIFICATION = "from_notification"
         const val ACTION_CAMERA_RECORD_PREPARE = "com.flipcover.flip_cover_hub.CAMERA_RECORD_PREPARE"
         const val ACTION_ENGINE_REC_STOP = "com.flipcover.flip_cover_hub.ENGINE_REC_STOP"
         const val ACTION_REFRESH_REMOTE = "com.flipcover.flip_cover_hub.REFRESH_REMOTE"
@@ -387,6 +388,10 @@ class SurveillanceForegroundService : LifecycleService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         val act = intent?.action
+        if (act == ACTION_STOP && intent?.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false) == true && CloudLink.isLocked(this)) {
+            // An old notification's stop button on a locked branch: ignored.
+            return START_STICKY
+        }
         if (act == ACTION_STOP) {
             isKeepAliveOnly = false
             isEngineRecording = false
@@ -2431,6 +2436,17 @@ class SurveillanceForegroundService : LifecycleService() {
         DailyStats.temp(this, currentTempC)
         maybeSendDailyReport()
         maybeSendHourlyCount()
+        // Owner + branches: this phone's card on the owner's screen (once a minute).
+        val recNow = activeRecording != null && !isRemotePause && !isCoolingPause
+        val act = when {
+            isCoolingPause -> "وقفة تبريد"
+            isRemotePause -> "متوقف من بعيد"
+            lastPersonMs > 0L && nowMs - lastPersonMs < 120_000L -> "فيه شخص"
+            lastMotionMs > 0L && nowMs - lastMotionMs < 120_000L -> "حركة"
+            recNow -> "بيسجل"
+            else -> "مستني حركة"
+        }
+        CloudLink.maybeHeartbeat(this, recNow, act, maxOf(lastPersonMs, lastMotionMs))
         val thermalStatus = systemThermalStatus()
 
         val cfg = CctvPrefs.getConfig(this)
@@ -2725,7 +2741,9 @@ class SurveillanceForegroundService : LifecycleService() {
         )
         val stopIntent = Intent(this, SurveillanceForegroundService::class.java).apply {
             action = ACTION_STOP
+            putExtra(EXTRA_FROM_NOTIFICATION, true)
         }
+        val locked = CloudLink.isLocked(this)
         val stopPi = PendingIntent.getService(
             this,
             1,
@@ -2733,7 +2751,7 @@ class SurveillanceForegroundService : LifecycleService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val quiet = channelForMode() == QUIET_CHANNEL_ID
-        return NotificationCompat.Builder(this, channelForMode())
+        val b = NotificationCompat.Builder(this, channelForMode())
             .setContentTitle(if (viewerWatching) "FlipGuard — 👁️ حد بيتفرج دلوقتي" else "FlipGuard — مراقبة")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
@@ -2742,8 +2760,9 @@ class SurveillanceForegroundService : LifecycleService() {
             .setSilent(true)
             .setContentIntent(openPi)
             .setOngoing(true)
-            .addAction(android.R.drawable.ic_media_pause, "إيقاف المراقبة", stopPi)
-            .build()
+        // A locked branch: no stop button (only the owner's password opens the app's controls).
+        if (!locked) b.addAction(android.R.drawable.ic_media_pause, "إيقاف المراقبة", stopPi)
+        return b.build()
     }
 
     private fun registerCallStateWatcher() {

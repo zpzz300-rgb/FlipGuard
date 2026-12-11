@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'theme.dart';
+import 'screens/branches_screen.dart';
 import 'screens/camera_tab.dart';
 import 'screens/controls_tab.dart';
 import 'screens/gallery_tab.dart';
@@ -38,6 +39,8 @@ class FlipCoverHubApp extends StatelessWidget {
           debugShowCheckedModeBanner: false,
           title: 'FlipGuard',
           theme: FgStyle.buildTheme(preset),
+          // A locked branch phone: a black clock screen over everything (owner's password opens it).
+          builder: (context, child) => BranchLockGate(child: child ?? const SizedBox.shrink()),
           home: const Directionality(textDirection: TextDirection.rtl, child: CoverHomeScreen()),
         );
       },

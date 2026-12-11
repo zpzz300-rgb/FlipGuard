@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../services/hub_bridge.dart';
 import '../theme.dart';
+import 'branches_screen.dart';
 
 /// "مشاهدة": watch the cameras linked to this phone, link a new one (QR or 6-digit code),
 /// or show this phone's own code when it is the camera.
@@ -267,6 +268,17 @@ class _WatchTabState extends State<WatchTab> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(14, 14, 14, 24),
           children: [
+            // Owner + branches (Supabase: status only, no photos/videos).
+            Card(
+              margin: const EdgeInsets.only(bottom: 12),
+              child: ListTile(
+                leading: const Text('🏢', style: TextStyle(fontSize: 30)),
+                title: const Text('الفروع', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
+                subtitle: const Text('موبايل المالك يشوف كل الفروع • موبايل الفرع يتربط بـ QR ويتقفل', style: TextStyle(fontSize: 14)),
+                trailing: const Icon(Icons.chevron_left),
+                onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const BranchesScreen())),
+              ),
+            ),
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(

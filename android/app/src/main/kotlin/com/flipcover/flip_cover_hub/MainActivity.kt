@@ -602,6 +602,81 @@ class MainActivity : FlutterActivity() {
                         SurveillanceForegroundService.refreshRemote(this)
                         result.success(CctvPrefs.liveUrl(this))
                     }
+                    // ── Owner + branches over Supabase (text/numbers only) ──
+                    "cloudState" -> result.success(CloudLink.state(this))
+                    "cloudSetRole" -> result.success(CloudLink.setRole(this, call.argument<String>("role") ?: ""))
+                    "cloudOwnerSignIn" -> {
+                        val email = call.argument<String>("email") ?: ""
+                        val pass = call.argument<String>("pass") ?: ""
+                        val create = call.argument<Boolean>("create") ?: false
+                        bgExecutor.execute {
+                            val r = CloudLink.ownerSignIn(this, email, pass, create)
+                            runOnUiThread { result.success(r) }
+                        }
+                    }
+                    "cloudOwnerSignOut" -> {
+                        CloudLink.ownerSignOut(this)
+                        result.success(true)
+                    }
+                    "cloudCreatePairing" -> {
+                        val place = call.argument<String>("place") ?: ""
+                        bgExecutor.execute {
+                            val r = CloudLink.createPairing(this, place)
+                            runOnUiThread { result.success(r) }
+                        }
+                    }
+                    "cloudBranches" -> bgExecutor.execute {
+                        val r = CloudLink.branches(this)
+                        runOnUiThread { result.success(r) }
+                    }
+                    "cloudRemoveBranch" -> {
+                        val id = call.argument<String>("id") ?: ""
+                        bgExecutor.execute {
+                            val r = CloudLink.removeBranch(this, id)
+                            runOnUiThread { result.success(r) }
+                        }
+                    }
+                    "cloudSetLockPassword" -> {
+                        val pass = call.argument<String>("pass") ?: ""
+                        bgExecutor.execute {
+                            val r = CloudLink.setLockPassword(this, pass)
+                            runOnUiThread { result.success(r) }
+                        }
+                    }
+                    "cloudPair" -> {
+                        val code = call.argument<String>("code") ?: ""
+                        bgExecutor.execute {
+                            val r = CloudLink.pairNode(this, code)
+                            runOnUiThread { result.success(r) }
+                        }
+                    }
+                    "cloudUnpair" -> result.success(CloudLink.unpair(this))
+                    "cloudCheckPassword" -> {
+                        val pass = call.argument<String>("pass") ?: ""
+                        bgExecutor.execute {
+                            val r = CloudLink.checkOwnerPassword(this, pass)
+                            runOnUiThread { result.success(r) }
+                        }
+                    }
+                    "cloudSetLocked" -> {
+                        val on = call.argument<Boolean>("on") ?: false
+                        val pass = call.argument<String>("pass") ?: ""
+                        bgExecutor.execute {
+                            val r = CloudLink.setLocked(this, on, pass)
+                            runOnUiThread { result.success(r) }
+                        }
+                    }
+                    "lockTask" -> {
+                        // Screen pinning while the branch is locked: leaving the app needs the
+                        // phone's unpin gesture (and its PIN when "ask for PIN" is on in Android).
+                        val on = call.argument<Boolean>("on") ?: false
+                        try {
+                            if (on) startLockTask() else stopLockTask()
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
                     // ── Watch another camera (v2.3): pairing code, QR, saved cameras ──
                     "pairHostStart" -> bgExecutor.execute {
                         val st = PairingManager.startHost(this)
@@ -912,6 +987,16 @@ class MainActivity : FlutterActivity() {
             val r = pendingScan ?: return
             pendingScan = null
             val text = if (resultCode == RESULT_OK) data?.getStringExtra("text") else null
+            // The owner's branch QR: this phone becomes a branch (camera node) of that account.
+            val branch = CloudLink.parseQr(text)
+            if (branch != null) {
+                android.widget.Toast.makeText(this, "بيربط الفرع «${branch.second}»... ثواني", android.widget.Toast.LENGTH_LONG).show()
+                bgExecutor.execute {
+                    val res = CloudLink.pairNode(this, branch.first)
+                    runOnUiThread { r.success(res + ("branch" to true)) }
+                }
+                return
+            }
             // The camera's pairing QR carries the 6-digit code: link with it like a typed code.
             val code = PairingManager.parsePairCode(text)
             if (code != null) {

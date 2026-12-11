@@ -413,6 +413,46 @@ class HubBridge {
 
   Map<String, dynamic> _map(Object? r) => Map<String, dynamic>.from((r as Map?) ?? {});
 
+  // ── Owner + branches over Supabase (text/numbers only) ──
+
+  /// {role: ''|'owner'|'node', paired, place, locked, email, signedIn, lastBeatMs, lastBeatOk, lastBeatMsg}
+  Future<Map<String, dynamic>> cloudState() async => _map(await _methods.invokeMethod('cloudState'));
+
+  Future<bool> cloudSetRole(String role) async =>
+      await _methods.invokeMethod<bool>('cloudSetRole', {'role': role}) ?? false;
+
+  Future<Map<String, dynamic>> cloudOwnerSignIn(String email, String pass, {bool create = false}) async =>
+      _map(await _methods.invokeMethod('cloudOwnerSignIn', {'email': email, 'pass': pass, 'create': create}));
+
+  Future<void> cloudOwnerSignOut() async => _methods.invokeMethod('cloudOwnerSignOut');
+
+  /// {ok, code, qr} for a new branch at [place].
+  Future<Map<String, dynamic>> cloudCreatePairing(String place) async =>
+      _map(await _methods.invokeMethod('cloudCreatePairing', {'place': place}));
+
+  /// {ok, list: [{id, place, model, created, status}]} or {ok:false, login?, msg}.
+  Future<Map<String, dynamic>> cloudBranches() async => _map(await _methods.invokeMethod('cloudBranches'));
+
+  Future<Map<String, dynamic>> cloudRemoveBranch(String id) async =>
+      _map(await _methods.invokeMethod('cloudRemoveBranch', {'id': id}));
+
+  Future<Map<String, dynamic>> cloudSetLockPassword(String pass) async =>
+      _map(await _methods.invokeMethod('cloudSetLockPassword', {'pass': pass}));
+
+  Future<Map<String, dynamic>> cloudPair(String code) async =>
+      _map(await _methods.invokeMethod('cloudPair', {'code': code}));
+
+  Future<bool> cloudUnpair() async => await _methods.invokeMethod<bool>('cloudUnpair') ?? false;
+
+  Future<Map<String, dynamic>> cloudCheckPassword(String pass) async =>
+      _map(await _methods.invokeMethod('cloudCheckPassword', {'pass': pass}));
+
+  Future<Map<String, dynamic>> cloudSetLocked(bool on, String pass) async =>
+      _map(await _methods.invokeMethod('cloudSetLocked', {'on': on, 'pass': pass}));
+
+  /// Screen pinning on/off (Android asks once to confirm pinning).
+  Future<bool> lockTask(bool on) async => await _methods.invokeMethod<bool>('lockTask', {'on': on}) ?? false;
+
   /// Camera phone: show a 6-digit code for 10 minutes: {code, leftSec, paired, url, name, running}.
   Future<Map<String, dynamic>> pairHostStart() async => _map(await _methods.invokeMethod('pairHostStart'));
 

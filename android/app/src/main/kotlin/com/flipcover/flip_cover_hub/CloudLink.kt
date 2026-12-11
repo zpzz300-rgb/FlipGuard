@@ -1,0 +1,368 @@
+package com.flipcover.flip_cover_hub
+
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.concurrent.Executors
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
+
+/**
+ * Owner + branches over Supabase (text and numbers ONLY: never a photo or a video).
+ *
+ *  - Owner phone: signs in (Supabase Auth), makes a QR per place, sees every branch's card.
+ *  - Branch phone (camera node): scans the QR once (gets its own id + secret), then sends a
+ *    heartbeat every minute (battery, charger, heat, recording, free space, last activity),
+ *    and can be locked: a black clock screen that opens only with the owner's password.
+ *
+ * Server side: supabase/phase1.sql (RLS + RPCs). The anon key is public by design: the tables
+ * are closed to it, a branch only calls the RPCs and proves itself with its secret.
+ */
+object CloudLink {
+    const val URL_BASE = "https://avsflapajqenqfihgtqw.supabase.co"
+    private const val ANON =
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImF2c2ZsYXBhanFlbnFmaWhndHF3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY5Njc4NzYsImV4cCI6MjExMjU0Mzg3Nn0.3aXBFDey_YbFiHFz6948AymWjib-KUg5ML6Bvji1s8Y"
+
+    /** QR text a branch scans: flipguard://branch?c=<code>&p=<place>. */
+    private const val QR_PREFIX = "flipguard://branch?"
+    private const val HEARTBEAT_MS = 60_000L
+    private const val PREFS = "flip_cloud"
+
+    private val io = Executors.newSingleThreadExecutor()
+    @Volatile private var lastBeatMs = 0L
+
+    private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    class HttpResult(val code: Int, val body: String) {
+        val ok get() = code in 200..299
+        /** Supabase's message ("كود الربط غلط أو منتهي", "Invalid login credentials" ...). */
+        fun message(): String = try {
+            val j = JSONObject(body)
+            j.optString("message").ifBlank { j.optString("msg") }.ifBlank { j.optString("error_description") }.ifBlank { body.take(120) }
+        } catch (_: Exception) {
+            body.take(120)
+        }
+    }
+
+    /** One HTTP call; code -1 = no network. */
+    private fun http(method: String, path: String, body: String?, bearer: String? = null, prefer: String? = null): HttpResult {
+        return try {
+            val c = URL(URL_BASE + path).openConnection() as HttpURLConnection
+            c.requestMethod = method
+            c.connectTimeout = 10_000
+            c.readTimeout = 15_000
+            c.setRequestProperty("apikey", ANON)
+            c.setRequestProperty("Authorization", "Bearer " + (bearer ?: ANON))
+            c.setRequestProperty("Content-Type", "application/json")
+            if (prefer != null) c.setRequestProperty("Prefer", prefer)
+            if (body != null) {
+                c.doOutput = true
+                c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+            val code = c.responseCode
+            val stream = if (code in 200..299) c.inputStream else c.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            c.disconnect()
+            HttpResult(code, text)
+        } catch (_: java.io.IOException) {
+            HttpResult(-1, "")
+        } catch (e: Exception) {
+            HttpResult(-2, e.message ?: "")
+        }
+    }
+
+    private fun fail(r: HttpResult): Map<String, Any?> =
+        mapOf("ok" to false, "msg" to if (r.code == -1) "مفيش إنترنت" else r.message())
+
+    // ───────────────────────── state ─────────────────────────
+
+    fun role(ctx: Context): String = prefs(ctx).getString("role", "") ?: ""
+    fun isNode(ctx: Context) = role(ctx) == "node" && (prefs(ctx).getString("node_id", "") ?: "").isNotEmpty()
+    fun isLocked(ctx: Context) = isNode(ctx) && prefs(ctx).getBoolean("locked", false)
+
+    fun state(ctx: Context): Map<String, Any?> {
+        val p = prefs(ctx)
+        return mapOf(
+            "role" to role(ctx),
+            "paired" to isNode(ctx),
+            "place" to (p.getString("place", "") ?: ""),
+            "locked" to isLocked(ctx),
+            "email" to (p.getString("email", "") ?: ""),
+            "signedIn" to (p.getString("refresh", "") ?: "").isNotEmpty(),
+            "lastBeatMs" to p.getLong("beat_ms", 0L),
+            "lastBeatOk" to p.getBoolean("beat_ok", false),
+            "lastBeatMsg" to (p.getString("beat_msg", "") ?: ""),
+        )
+    }
+
+    /** Chooses what this phone is: "owner", "node" or "" (nothing). Leaving a role forgets it. */
+    fun setRole(ctx: Context, role: String): Boolean {
+        if (isLocked(ctx)) return false
+        val ed = prefs(ctx).edit()
+        if (role != role(ctx)) {
+            listOf("node_id", "secret", "place", "account", "locked", "lock_hash", "lock_salt",
+                "email", "access", "refresh", "exp_ms", "beat_ms", "beat_ok", "beat_msg").forEach { ed.remove(it) }
+        }
+        ed.putString("role", role).apply()
+        return true
+    }
+
+    // ───────────────────────── owner ─────────────────────────
+
+    private fun saveSession(ctx: Context, j: JSONObject, email: String? = null) {
+        val ed = prefs(ctx).edit()
+        ed.putString("access", j.optString("access_token"))
+        ed.putString("refresh", j.optString("refresh_token"))
+        ed.putLong("exp_ms", System.currentTimeMillis() + j.optLong("expires_in", 3600L) * 1000L)
+        if (email != null) ed.putString("email", email)
+        ed.putString("role", "owner")
+        ed.apply()
+    }
+
+    /** New owner account (email confirmation is off on this project) or sign-in to an existing one. */
+    fun ownerSignIn(ctx: Context, email: String, pass: String, create: Boolean): Map<String, Any?> {
+        val body = JSONObject().put("email", email.trim()).put("password", pass).toString()
+        val r = if (create) http("POST", "/auth/v1/signup", body) else http("POST", "/auth/v1/token?grant_type=password", body)
+        if (!r.ok) {
+            val m = r.message()
+            val ar = when {
+                r.code == -1 -> "مفيش إنترنت"
+                m.contains("Invalid login", true) -> "الإيميل أو الباسورد غلط"
+                m.contains("already registered", true) -> "الإيميل ده عليه حساب: اختار «ادخل»"
+                m.contains("Password should", true) -> "الباسورد لازم 6 حروف أو أكتر"
+                m.contains("Signups not allowed", true) -> "التسجيل مقفول: ادخل بالحساب اللي عندك"
+                else -> m
+            }
+            return mapOf("ok" to false, "msg" to ar)
+        }
+        val j = JSONObject(r.body)
+        if (j.optString("access_token").isEmpty()) return mapOf("ok" to false, "msg" to "الحساب اتعمل بس محتاج تأكيد الإيميل")
+        saveSession(ctx, j, email.trim())
+        return mapOf("ok" to true)
+    }
+
+    fun ownerSignOut(ctx: Context) {
+        val tok = prefs(ctx).getString("access", null)
+        if (tok != null) io.execute { http("POST", "/auth/v1/logout", "{}", tok) }
+        prefs(ctx).edit().remove("access").remove("refresh").remove("exp_ms").apply()
+    }
+
+    /** A valid owner token (refreshed when about to expire), or null = sign in again. */
+    @Synchronized
+    private fun ownerToken(ctx: Context): String? {
+        val p = prefs(ctx)
+        val access = p.getString("access", "") ?: ""
+        val refresh = p.getString("refresh", "") ?: ""
+        if (refresh.isEmpty()) return null
+        if (access.isNotEmpty() && System.currentTimeMillis() < p.getLong("exp_ms", 0L) - 60_000L) return access
+        val r = http("POST", "/auth/v1/token?grant_type=refresh_token", JSONObject().put("refresh_token", refresh).toString())
+        if (!r.ok) {
+            // Offline: try the old token; refused: the session is over.
+            if (r.code == -1) return access.ifEmpty { null }
+            p.edit().remove("access").remove("refresh").apply()
+            return null
+        }
+        saveSession(ctx, JSONObject(r.body))
+        return prefs(ctx).getString("access", null)
+    }
+
+    private fun needLogin(): Map<String, Any?> = mapOf("ok" to false, "login" to true, "msg" to "سجّل دخول تاني")
+
+    /** QR for a new branch at [place]: {ok, code, qr}. */
+    fun createPairing(ctx: Context, place: String): Map<String, Any?> {
+        val tok = ownerToken(ctx) ?: return needLogin()
+        val r = http("POST", "/rest/v1/rpc/create_pairing", JSONObject().put("p_place", place.trim().take(40)).toString(), tok)
+        if (!r.ok) return fail(r)
+        val code = r.body.trim().trim('"')
+        val qr = QR_PREFIX + "c=" + URLEncoder.encode(code, "UTF-8") + "&p=" + URLEncoder.encode(place.trim(), "UTF-8")
+        return mapOf("ok" to true, "code" to code, "qr" to qr)
+    }
+
+    /** All branches with their latest status: {ok, list:[{id, place, model, created, status:{...}|null}], now}. */
+    fun branches(ctx: Context): Map<String, Any?> {
+        val tok = ownerToken(ctx) ?: return needLogin()
+        val r = http("GET", "/rest/v1/nodes?select=id,place_name,device_model,created_at,node_status(*)&order=created_at.asc", null, tok)
+        if (!r.ok) return fail(r)
+        val arr = JSONArray(r.body)
+        val list = ArrayList<Map<String, Any?>>()
+        for (i in 0 until arr.length()) {
+            val n = arr.getJSONObject(i)
+            // One-to-one embed: an object (or null); older PostgREST gives a one-item array.
+            val st = n.optJSONObject("node_status") ?: n.optJSONArray("node_status")?.optJSONObject(0)
+            list += mapOf(
+                "id" to n.optString("id"),
+                "place" to n.optString("place_name"),
+                "model" to n.optString("device_model"),
+                "created" to n.optString("created_at"),
+                "status" to st?.let {
+                    mapOf(
+                        "battery" to (if (it.isNull("battery")) null else it.optInt("battery")),
+                        "charging" to (if (it.isNull("charging")) null else it.optBoolean("charging")),
+                        "temp" to (if (it.isNull("temp_c")) null else it.optDouble("temp_c")),
+                        "recording" to (if (it.isNull("recording")) null else it.optBoolean("recording")),
+                        "freeMb" to (if (it.isNull("free_mb")) null else it.optInt("free_mb")),
+                        "activity" to it.optString("last_activity"),
+                        "activityAt" to it.optString("last_activity_at"),
+                        "version" to it.optString("app_version"),
+                        "updated" to it.optString("updated_at"),
+                    )
+                }
+            )
+        }
+        // The server's clock, so the "silent for N minutes" check doesn't depend on this phone's clock.
+        return mapOf("ok" to true, "list" to list)
+    }
+
+    fun removeBranch(ctx: Context, id: String): Map<String, Any?> {
+        val tok = ownerToken(ctx) ?: return needLogin()
+        val r = http("DELETE", "/rest/v1/nodes?id=eq." + URLEncoder.encode(id, "UTF-8"), null, tok)
+        return if (r.ok) mapOf("ok" to true) else fail(r)
+    }
+
+    fun setLockPassword(ctx: Context, pass: String): Map<String, Any?> {
+        val tok = ownerToken(ctx) ?: return needLogin()
+        val r = http("POST", "/rest/v1/rpc/set_lock_password", JSONObject().put("p_pass", pass).toString(), tok)
+        return if (r.ok) mapOf("ok" to true) else fail(r)
+    }
+
+    // ───────────────────────── branch (camera node) ─────────────────────────
+
+    /** "flipguard://branch?c=CODE&p=PLACE" → (code, place), else null. */
+    fun parseQr(text: String?): Pair<String, String>? {
+        val t = text?.trim() ?: return null
+        if (!t.startsWith(QR_PREFIX)) return null
+        val q = t.removePrefix(QR_PREFIX).split('&').mapNotNull {
+            val i = it.indexOf('=')
+            if (i <= 0) null else it.substring(0, i) to URLDecoder.decode(it.substring(i + 1), "UTF-8")
+        }.toMap()
+        val code = q["c"]?.trim().orEmpty()
+        return if (code.isEmpty()) null else code to q["p"].orEmpty()
+    }
+
+    /** Links this phone as a branch with a code from the owner's QR: {ok, place} or {ok:false, msg}. */
+    fun pairNode(ctx: Context, code: String): Map<String, Any?> {
+        if (isLocked(ctx)) return mapOf("ok" to false, "msg" to "الجهاز مقفول")
+        val r = http("POST", "/rest/v1/rpc/pair_node",
+            JSONObject().put("p_code", code.trim()).put("p_model", Build.MODEL ?: "").toString())
+        if (!r.ok) return fail(r)
+        val arr = try { JSONArray(r.body) } catch (_: Exception) { JSONArray() }
+        val o = arr.optJSONObject(0) ?: return mapOf("ok" to false, "msg" to "رد غريب من السيرفر")
+        val place = o.optString("place")
+        prefs(ctx).edit()
+            .putString("role", "node")
+            .putString("node_id", o.optString("node_id"))
+            .putString("secret", o.optString("secret"))
+            .putString("place", place)
+            .putString("account", o.optString("account"))
+            .apply()
+        // Use the place as the camera's name when it has none yet (Telegram messages, folders).
+        if (CctvPrefs.camLabel(ctx).isBlank() && place.isNotBlank()) {
+            try { CctvPrefs.saveConfig(ctx, mapOf("camLabel" to place)) } catch (_: Exception) {}
+        }
+        lastBeatMs = 0L
+        return mapOf("ok" to true, "place" to place)
+    }
+
+    /** Leaves the owner's account (only while unlocked). */
+    fun unpair(ctx: Context): Boolean = setRole(ctx, "")
+
+    /**
+     * Called by the camera service every ~15 s: sends a heartbeat at most once a minute,
+     * on its own thread. [recording]/[activity] describe what the service is doing.
+     */
+    fun maybeHeartbeat(ctx: Context, recording: Boolean, activity: String, activityAtMs: Long) {
+        if (!isNode(ctx)) return
+        val now = System.currentTimeMillis()
+        if (now - lastBeatMs < HEARTBEAT_MS - 2_000L) return
+        lastBeatMs = now
+        val app = ctx.applicationContext
+        io.execute { heartbeat(app, recording, activity, activityAtMs) }
+    }
+
+    private fun heartbeat(ctx: Context, recording: Boolean, activity: String, activityAtMs: Long) {
+        val p = prefs(ctx)
+        val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val batt = try { bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) } catch (_: Exception) { -1 }
+        val tenths = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            ?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+        val freeMb = try { (StatFs(Environment.getDataDirectory().path).availableBytes / 1_048_576L).toInt() } catch (_: Exception) { -1 }
+        val ver = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "" } catch (_: Exception) { "" }
+        val body = JSONObject()
+            .put("p_node", p.getString("node_id", ""))
+            .put("p_secret", p.getString("secret", ""))
+            .put("p_battery", batt)
+            .put("p_charging", PowerState.plugged(ctx))
+            .put("p_temp", tenths / 10.0)
+            .put("p_recording", recording)
+            .put("p_free_mb", freeMb)
+            .put("p_activity", activity.take(200))
+            .put("p_activity_at", if (activityAtMs > 0L) iso(activityAtMs) else JSONObject.NULL)
+            .put("p_ver", ver)
+            .toString()
+        val r = http("POST", "/rest/v1/rpc/node_heartbeat", body)
+        p.edit()
+            .putLong("beat_ms", System.currentTimeMillis())
+            .putBoolean("beat_ok", r.ok)
+            .putString("beat_msg", if (r.ok) "" else if (r.code == -1) "مفيش إنترنت" else r.message())
+            .apply()
+    }
+
+    private fun iso(ms: Long): String {
+        val f = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", java.util.Locale.US)
+        return f.format(java.util.Date(ms))
+    }
+
+    // ───────────────────────── branch lock ─────────────────────────
+
+    private fun pbkdf2(pass: String, salt: ByteArray): String {
+        val spec = PBEKeySpec(pass.toCharArray(), salt, 20_000, 256)
+        val key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        return key.joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Checks the owner's password: online with the server (and then remembered here, hashed,
+     * so the shop's internet being down doesn't keep the phone locked); offline with that copy.
+     * Returns {ok} or {ok:false, msg}.
+     */
+    fun checkOwnerPassword(ctx: Context, pass: String): Map<String, Any?> {
+        val p = prefs(ctx)
+        val body = JSONObject().put("p_node", p.getString("node_id", "")).put("p_secret", p.getString("secret", "")).put("p_pass", pass).toString()
+        val r = http("POST", "/rest/v1/rpc/verify_lock", body)
+        if (r.ok) {
+            val good = r.body.trim() == "true"
+            if (!good) return mapOf("ok" to false, "msg" to "الباسورد غلط (أو المالك لسه ما حطش باسورد القفل)")
+            val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            p.edit().putString("lock_salt", salt.joinToString("") { "%02x".format(it) }).putString("lock_hash", pbkdf2(pass, salt)).apply()
+            return mapOf("ok" to true)
+        }
+        if (r.code != -1) return fail(r)
+        val saltHex = p.getString("lock_salt", "") ?: ""
+        val hash = p.getString("lock_hash", "") ?: ""
+        if (saltHex.isEmpty() || hash.isEmpty()) return mapOf("ok" to false, "msg" to "مفيش إنترنت، ولسه الباسورد ما اتجربش هنا قبل كده")
+        val salt = ByteArray(saltHex.length / 2) { saltHex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+        return if (MessageDigest.isEqual(pbkdf2(pass, salt).toByteArray(), hash.toByteArray())) mapOf("ok" to true)
+        else mapOf("ok" to false, "msg" to "الباسورد غلط")
+    }
+
+    /** Turns the lock on (needs the owner's password once, so it can always be opened) or off. */
+    fun setLocked(ctx: Context, on: Boolean, pass: String): Map<String, Any?> {
+        if (!isNode(ctx)) return mapOf("ok" to false, "msg" to "الموبايل ده مش مربوط كفرع")
+        val c = checkOwnerPassword(ctx, pass)
+        if (c["ok"] != true) return c
+        prefs(ctx).edit().putBoolean("locked", on).apply()
+        return mapOf("ok" to true)
+    }
+}
