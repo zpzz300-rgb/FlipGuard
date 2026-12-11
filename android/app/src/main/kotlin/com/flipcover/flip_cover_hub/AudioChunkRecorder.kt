@@ -36,10 +36,8 @@ class AudioChunkRecorder(private val ctx: Context) {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, "audio/mp4")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "Music/FlipSurveillance/$folder")
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
+            UploadFolders.putPath(this, "Music/FlipSurveillance/$folder", name)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         return try {
             val u = ctx.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return false

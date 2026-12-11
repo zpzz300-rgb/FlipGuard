@@ -2234,9 +2234,7 @@ class SurveillanceForegroundService : LifecycleService() {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/FlipSurveillance/$dateFolder")
-            }
+            UploadFolders.putPath(this, "Movies/FlipSurveillance/$dateFolder", "$name.mp4")
         }
         val output = MediaStoreOutputOptions.Builder(
             contentResolver,

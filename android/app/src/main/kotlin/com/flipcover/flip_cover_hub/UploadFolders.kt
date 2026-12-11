@@ -33,6 +33,25 @@ object UploadFolders {
         return if (p.isEmpty()) "$IMPORTANT/$day" else "$IMPORTANT/$p/$day"
     }
 
+    /**
+     * Puts [rel]/[fileName] in [values] the way this Android understands: RELATIVE_PATH on 10+,
+     * a full DATA path on 9 and older (without it Android 8 saved clips as /sdcard/video/<n>.3gp).
+     */
+    fun putPath(values: ContentValues, rel: String, fileName: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, rel)
+        } else {
+            try {
+                @Suppress("DEPRECATION")
+                val dir = java.io.File(android.os.Environment.getExternalStorageDirectory(), rel)
+                dir.mkdirs()
+                @Suppress("DEPRECATION")
+                values.put(MediaStore.MediaColumns.DATA, java.io.File(dir, fileName).absolutePath)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     /** Moves a finished recording into the important folder (Android 10+). */
     fun markImportant(ctx: Context, uri: Uri, at: Long): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false

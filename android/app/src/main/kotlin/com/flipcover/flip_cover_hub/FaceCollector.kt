@@ -341,10 +341,8 @@ class FaceCollector(private val ctx: Context) {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
             put(MediaStore.Images.Media.DATE_TAKEN, at)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "$RELATIVE_DIR/" + SimpleDateFormat("yyyy-MM-dd", Locale.US).format(date))
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
+            UploadFolders.putPath(this, "$RELATIVE_DIR/" + SimpleDateFormat("yyyy-MM-dd", Locale.US).format(date), name)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val resolver = ctx.contentResolver
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null

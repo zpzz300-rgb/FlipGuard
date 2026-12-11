@@ -376,12 +376,10 @@ object DailyPack {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                // The day's summary is "important": its own folder for quick upload.
-                val p = UploadFolders.place(ctx)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, UploadFolders.IMPORTANT + (if (p.isEmpty()) "" else "/$p") + "/$folder")
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
+            // The day's summary is "important": its own folder for quick upload.
+            val p = UploadFolders.place(ctx)
+            UploadFolders.putPath(this, UploadFolders.IMPORTANT + (if (p.isEmpty()) "" else "/$p") + "/$folder", name)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         return try {
             val uri = r.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
