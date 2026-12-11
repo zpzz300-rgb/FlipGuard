@@ -209,7 +209,7 @@ class FaceCollector(private val ctx: Context) {
      * Alert photo with boxes: a green box around each person and a yellow square on each face
      * found in their head area. [people] as in [offer]. Returns the original on any problem.
      */
-    fun markJpeg(jpeg: ByteArray, people: List<RectF>, frameAspect: Float): ByteArray {
+    fun markJpeg(jpeg: ByteArray, people: List<RectF>, frameAspect: Float, label: String = ""): ByteArray {
         if (people.isEmpty()) return jpeg
         val src = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return jpeg
         return try {
@@ -238,8 +238,35 @@ class FaceCollector(private val ctx: Context) {
             val sw = maxOf(3f, w / 300f)
             val green = android.graphics.Paint().apply { style = android.graphics.Paint.Style.STROKE; strokeWidth = sw; color = 0xFF22C55E.toInt(); isAntiAlias = true }
             val yellow = android.graphics.Paint().apply { style = android.graphics.Paint.Style.STROKE; strokeWidth = sw * 1.4f; color = 0xFFFACC15.toInt(); isAntiAlias = true }
+            val clock = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+            val barPaint = android.graphics.Paint().apply { color = 0xCC15803D.toInt(); style = android.graphics.Paint.Style.FILL }
+            val txt = android.graphics.Paint().apply {
+                color = 0xFFFFFFFF.toInt(); isAntiAlias = true; isFakeBoldText = true
+                textSize = maxOf(18f, w / 40f)
+            }
             for (p in people.take(6)) {
-                mapArea(p.left, p.top, p.right, p.bottom, w, h, frameAspect)?.let { c.drawRect(RectF(it), green) }
+                val r = mapArea(p.left, p.top, p.right, p.bottom, w, h, frameAspect) ?: continue
+                // Longer box: +10% above the head, +15% below, so it covers the whole body.
+                val bh = r.height().toFloat()
+                val box = RectF(
+                    r.left.toFloat(), (r.top - bh * 0.10f).coerceAtLeast(0f),
+                    r.right.toFloat(), (r.bottom + bh * 0.15f).coerceAtMost(h.toFloat())
+                )
+                // Corner brackets instead of a full rectangle.
+                val cl = minOf(box.width(), box.height()) * 0.18f
+                val br = android.graphics.Paint(green).apply { strokeWidth = sw * 1.6f; strokeCap = android.graphics.Paint.Cap.ROUND }
+                for ((cx, dx) in listOf(box.left to 1f, box.right to -1f)) {
+                    for ((cy, dy) in listOf(box.top to 1f, box.bottom to -1f)) {
+                        c.drawLine(cx, cy, cx + dx * cl, cy, br)
+                        c.drawLine(cx, cy, cx, cy + dy * cl, br)
+                    }
+                }
+                // Top bar: who + time.
+                val text = (label.ifBlank { "غريب" }) + "  " + clock
+                val bar = RectF(box.left, box.top - txt.textSize * 1.5f, minOf(box.right, box.left + txt.measureText(text) + txt.textSize), box.top)
+                if (bar.top < 0f) { bar.offset(0f, -bar.top) }
+                c.drawRect(bar, barPaint)
+                c.drawText(text, bar.left + txt.textSize / 2f, bar.bottom - txt.textSize * 0.4f, txt)
             }
             for (f in faces) {
                 val pad = f.width() * 0.15f
