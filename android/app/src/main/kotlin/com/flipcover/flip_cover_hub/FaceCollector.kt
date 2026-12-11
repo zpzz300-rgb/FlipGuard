@@ -216,7 +216,8 @@ class FaceCollector(private val ctx: Context) {
             val w = src.width
             val h = src.height
             val faces = ArrayList<RectF>()
-            for (p in people.take(6)) {
+            val names = HashMap<Int, String>()
+            for ((pi, p) in people.take(6).withIndex()) {
                 val r = headArea(p, w, h, frameAspect) ?: continue
                 val sub = Bitmap.createBitmap(src, r.left, r.top, r.width(), r.height())
                 val up = (HEAD_SIDE.toFloat() / maxOf(sub.width, sub.height)).coerceIn(1f, 3f)
@@ -227,6 +228,7 @@ class FaceCollector(private val ctx: Context) {
                         val b = f.boundingBox
                         faces += RectF(r.left + b.left / up, r.top + b.top / up, r.left + b.right / up, r.top + b.bottom / up)
                     }
+                    if (found.isNotEmpty()) FaceBook.labelFor(ctx, img)?.let { names[pi] = it }
                 } catch (_: Exception) {
                 } finally {
                     if (img !== sub) img.recycle()
@@ -244,7 +246,7 @@ class FaceCollector(private val ctx: Context) {
                 color = 0xFFFFFFFF.toInt(); isAntiAlias = true; isFakeBoldText = true
                 textSize = maxOf(18f, w / 40f)
             }
-            for (p in people.take(6)) {
+            for ((pi, p) in people.take(6).withIndex()) {
                 val r = mapArea(p.left, p.top, p.right, p.bottom, w, h, frameAspect) ?: continue
                 // Longer box: +10% above the head, +15% below, so it covers the whole body.
                 val bh = r.height().toFloat()
@@ -262,7 +264,7 @@ class FaceCollector(private val ctx: Context) {
                     }
                 }
                 // Top bar: who + time.
-                val text = (label.ifBlank { "غريب" }) + "  " + clock
+                val text = (names[pi] ?: label.ifBlank { "غريب" }) + "  " + clock
                 val bar = RectF(box.left, box.top - txt.textSize * 1.5f, minOf(box.right, box.left + txt.measureText(text) + txt.textSize), box.top)
                 if (bar.top < 0f) { bar.offset(0f, -bar.top) }
                 c.drawRect(bar, barPaint)

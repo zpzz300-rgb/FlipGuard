@@ -259,6 +259,22 @@ object FaceBook {
         return result
     }
 
+    /**
+     * Name to write on an alert-photo box: the short name (or name) of the known person whose
+     * face is in [img], or null when nobody matches / no clear face. Never saves anything.
+     */
+    @Synchronized
+    fun labelFor(ctx: Context, img: Bitmap): String? {
+        load(ctx)
+        return try {
+            val e = embedBitmap(ctx, img) ?: return null
+            val m = best(e)?.takeIf { it.score >= CctvPrefs.faceMatch(ctx) } ?: return null
+            m.person.short.ifBlank { m.person.name }.takeIf { it.isNotBlank() }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun guess(ctx: Context, fileName: String, jpeg: ByteArray): Match? {
         val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return null
         val e = try {

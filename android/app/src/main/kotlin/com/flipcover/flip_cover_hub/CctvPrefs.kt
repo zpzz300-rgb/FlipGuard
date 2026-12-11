@@ -96,6 +96,8 @@ object CctvPrefs {
     private const val KEY_ALLOW_FLASH = "rc_allow_flash"
     private const val KEY_ARMED = "rc_armed"
     private const val KEY_TG_OFFSET = "rc_tg_offset"
+    private const val KEY_TAMPER_ALERT = "rc_tamper_alert"
+    private const val KEY_LOITER_SEC = "rc_loiter_sec"
     private const val KEY_CROWD_ALERT = "rc_crowd_alert"
     private const val KEY_CROWD_THRESHOLD = "rc_crowd_threshold"
     private const val KEY_CROWD_COOLDOWN = "rc_crowd_cooldown_s"
@@ -209,6 +211,8 @@ object CctvPrefs {
             "talkVolume" to p.getInt(KEY_TALK_VOLUME, 85),
             "allowFlash" to p.getBoolean(KEY_ALLOW_FLASH, true),
             "alertsArmed" to p.getBoolean(KEY_ARMED, true),
+            "tamperAlert" to p.getBoolean(KEY_TAMPER_ALERT, true),
+            "loiterSec" to p.getInt(KEY_LOITER_SEC, 0),
             "crowdAlert" to p.getBoolean(KEY_CROWD_ALERT, false),
             "crowdThreshold" to p.getInt(KEY_CROWD_THRESHOLD, 6),
             "countReport" to p.getBoolean(KEY_COUNT_REPORT, false),
@@ -434,7 +438,10 @@ object CctvPrefs {
     fun talkName(ctx: Context) = prefs(ctx).getString("talk_name", "صاحب المحل") ?: "صاحب المحل"
     fun setTalkName(ctx: Context, n: String) = prefs(ctx).edit().putString("talk_name", n.take(40)).apply()
     fun alertsArmed(ctx: Context) = prefs(ctx).getBoolean(KEY_ARMED, true)
-    fun crowdAlert(ctx: Context) = prefs(ctx).getBoolean(KEY_CROWD_ALERT, false)
+    fun tamperAlert(ctx: Context) = prefs(ctx).getBoolean(KEY_TAMPER_ALERT, true)
+    /** Seconds a stranger may stand still before the loitering alert; 0 = off. */
+    fun loiterSec(ctx: Context) = prefs(ctx).getInt(KEY_LOITER_SEC, 0).coerceIn(0, 600)
+    fun crowdAlert(ctx: Context) =prefs(ctx).getBoolean(KEY_CROWD_ALERT, false)
     fun crowdThreshold(ctx: Context) = prefs(ctx).getInt(KEY_CROWD_THRESHOLD, 6).coerceIn(2, 50)
     fun crowdCooldownMs(ctx: Context) = prefs(ctx).getInt(KEY_CROWD_COOLDOWN, 600).coerceIn(60, 3600) * 1000L
     fun countReport(ctx: Context) = prefs(ctx).getBoolean(KEY_COUNT_REPORT, false)
@@ -517,6 +524,8 @@ object CctvPrefs {
         (map["talkVolume"] as? Number)?.let { ed.putInt(KEY_TALK_VOLUME, it.toInt()) }
         (map["allowFlash"] as? Boolean)?.let { ed.putBoolean(KEY_ALLOW_FLASH, it) }
         (map["alertsArmed"] as? Boolean)?.let { ed.putBoolean(KEY_ARMED, it) }
+        (map["tamperAlert"] as? Boolean)?.let { ed.putBoolean(KEY_TAMPER_ALERT, it) }
+        (map["loiterSec"] as? Number)?.let { ed.putInt(KEY_LOITER_SEC, it.toInt().coerceIn(0, 600)) }
         (map["crowdAlert"] as? Boolean)?.let { ed.putBoolean(KEY_CROWD_ALERT, it) }
         (map["crowdThreshold"] as? Number)?.let { ed.putInt(KEY_CROWD_THRESHOLD, it.toInt().coerceIn(2, 50)) }
         (map["countReport"] as? Boolean)?.let { ed.putBoolean(KEY_COUNT_REPORT, it) }

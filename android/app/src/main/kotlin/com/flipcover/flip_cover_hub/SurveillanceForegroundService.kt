@@ -1455,7 +1455,92 @@ class SurveillanceForegroundService : LifecycleService() {
         lastPeopleAspect = if (rot == 90 || rot == 270) img.height.toFloat() / img.width else img.width.toFloat() / img.height
         lastPeople = inZone
         lastPeopleMs = now
+        loiterStep(inZone, now)
         if (wantFaces) faceStep(img, now, inZone)
+    }
+
+    // ── Loitering: someone standing in (almost) the same spot for the chosen time ──
+    private var loiterAnchorX = -1f
+    private var loiterAnchorY = -1f
+    private var loiterSinceMs = 0L
+    private var loiterLastSeenMs = 0L
+    private var lastLoiterAlertMs = 0L
+
+    private fun loiterStep(boxes: List<android.graphics.RectF>, now: Long) {
+        val sec = CctvPrefs.loiterSec(this)
+        if (sec <= 0 || boxes.isEmpty()) return
+        // Gone for a while (or first look): start over.
+        if (now - loiterLastSeenMs > 8_000L) loiterAnchorX = -1f
+        loiterLastSeenMs = now
+        val near = boxes.firstOrNull {
+            loiterAnchorX >= 0f && abs(it.centerX() - loiterAnchorX) < 0.07f && abs(it.centerY() - loiterAnchorY) < 0.07f
+        }
+        if (near == null) {
+            loiterAnchorX = boxes[0].centerX()
+            loiterAnchorY = boxes[0].centerY()
+            loiterSinceMs = now
+            return
+        }
+        if (now - loiterSinceMs < sec * 1000L) return
+        if (now - lastLoiterAlertMs < 5 * 60_000L) return
+        if (!CctvPrefs.alertsArmed(this) || !CctvPrefs.telegramReady(this)) return
+        lastLoiterAlertMs = now
+        val token = CctvPrefs.tgToken(this)
+        val chat = CctvPrefs.tgChatId(this)
+        val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
+        val boxesNow = boxes.map { android.graphics.RectF(it) }
+        val aspect = lastPeopleAspect
+        DailyStats.event(this, "🧍", "واحد واقف في مكانه ${sec} ثانية")
+        networkExecutor.execute {
+            val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            val cap = "🧍 تسكّع في $label: شخص واقف في مكانه من أكتر من $sec ثانية — $time"
+            var jpeg = takeSnapshot(flash = false, stamp = true)
+            if (jpeg != null && CctvPrefs.alertBoxes(this)) {
+                val m = boxMarker ?: FaceCollector(applicationContext).also { boxMarker = it }
+                jpeg = m.markJpeg(jpeg, boxesNow, aspect)
+            }
+            if (jpeg == null || TelegramBot.sendPhotoId(token, chat, jpeg, cap) == 0L) TelegramBot.sendText(token, chat, cap)
+        }
+    }
+
+    // ── Tampering: lens covered / picture went black / phone moved ──
+    private var tamperDarkSinceMs = 0L
+    private var tamperMoveHits = 0
+    private var lastBrightMs = 0L
+    private var lastTamperAlertMs = 0L
+
+    private fun tamperCheck(grid: IntArray, prev: IntArray, now: Long) {
+        if (!CctvPrefs.tamperAlert(this)) return
+        val mean = grid.average()
+        val prevMean = prev.average()
+        val spread = (grid.max() - grid.min())
+        if (mean >= 30.0) lastBrightMs = now
+        // Black / covered: dark and flat, after it was bright a moment ago.
+        if (mean < 14.0 && spread < 14 && now - lastBrightMs < 90_000L) {
+            if (tamperDarkSinceMs == 0L) tamperDarkSinceMs = now
+            if (now - tamperDarkSinceMs >= 4_000L) tamperAlert("📵 العدسة اتغطت أو الصورة اسودّت (أو النور اتقفل)", now)
+        } else {
+            tamperDarkSinceMs = 0L
+        }
+        // Moved: most cells changed but the overall brightness stayed about the same
+        // (a light switch changes the brightness; a shifted view only shuffles it).
+        var changed = 0
+        for (i in grid.indices) if (abs(grid[i] - prev[i]) > 22) changed++
+        if (changed >= grid.size * 0.6 && abs(mean - prevMean) < 10.0 && mean >= 30.0) tamperMoveHits++ else tamperMoveHits = 0
+        if (tamperMoveHits >= 2) {
+            tamperMoveHits = 0
+            tamperAlert("📱 الموبايل اتحرك أو الكاميرا اتزحزحت فجأة", now)
+        }
+    }
+
+    private fun tamperAlert(what: String, now: Long) {
+        if (now - lastTamperAlertMs < 3 * 60_000L) return
+        if (!CctvPrefs.telegramReady(this)) return
+        lastTamperAlertMs = now
+        val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
+        val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        sendTelegramAlert("⚠️ عبث في $label: $what — $time")
+        DailyStats.event(this, "⚠️", what)
     }
 
     // The last person boxes (for the boxes drawn on the alert photo).
@@ -2470,6 +2555,7 @@ class SurveillanceForegroundService : LifecycleService() {
             val prev = prevMotionGrid
             prevMotionGrid = grid
             if (prev == null) return
+            tamperCheck(grid, prev, now)
 
             val mask = currentZones()
             val rot = image.imageInfo.rotationDegrees
