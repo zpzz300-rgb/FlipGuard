@@ -157,7 +157,8 @@ class ScanActivity : Activity(), LifecycleOwner {
 
     private fun onFound(text: String) {
         if (done) return
-        if (PairingManager.parseLink(text) == null && PairingManager.parsePairCode(text) == null) {
+        if (PairingManager.parseLink(text) == null && PairingManager.parsePairCode(text) == null &&
+            CloudLink.parseQr(text) == null) {
             runOnUiThread { hint.text = "ده مش كود FlipGuard. افتح \"اربط موبايل تاني\" على موبايل الكاميرا." }
             return
         }
