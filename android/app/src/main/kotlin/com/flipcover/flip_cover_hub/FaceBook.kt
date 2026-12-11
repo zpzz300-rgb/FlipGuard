@@ -289,6 +289,19 @@ object FaceBook {
         }
     }
 
+    /** The face in [img] is a named person without «حذّرني لما يدخل» (not a "زائر N"). */
+    @Synchronized
+    fun isKnownSafe(ctx: Context, img: Bitmap): Boolean {
+        load(ctx)
+        return try {
+            val e = embedBitmap(ctx, img) ?: return false
+            val m = best(e)?.takeIf { it.score >= CctvPrefs.faceMatch(ctx) } ?: return false
+            !m.person.alert && !m.person.visitor
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun guess(ctx: Context, fileName: String, jpeg: ByteArray): Match? {
         val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return null
         val e = try {
@@ -556,9 +569,13 @@ object FaceBook {
             val name = o.optString("name").trim()
             if (name.isEmpty()) continue
             if (p == null) {
-                // Same name already known here (named on both phones before syncing): they are one person.
-                p = people.values.firstOrNull { !it.visitor && it.gid.isEmpty() && it.name == name }
-                    ?: Person("p${nextId++}", name, false, ArrayList()).also { people[it.id] = it }
+                // Same name already known here (named on two branches before they synced): one person.
+                val twin = people.values.firstOrNull { !it.visitor && it.name == name }
+                if (twin != null && twin.gid.isNotEmpty() && twin.gid != g) {
+                    mergeTwin(twin, g, o.optJSONArray("embs"), o.optString("short"), o.optBoolean("alert"))
+                    continue
+                }
+                p = twin ?: Person("p${nextId++}", name, false, ArrayList()).also { people[it.id] = it }
                 p.gid = g
             }
             if (p.name != name) for ((k, t) in tags) if (t.id == p.id) moved += k
@@ -576,6 +593,26 @@ object FaceBook {
         }
         savePeople(ctx)
         if (moved.isNotEmpty()) rearchive(ctx, moved)
+    }
+
+    /**
+     * [p] here and remote person [remoteGid] carry the same name: they become one. Every branch
+     * keeps the smaller gid (so all of them agree without talking), takes both sets of
+     * fingerprints, and announces the other gid as deleted.
+     */
+    private fun mergeTwin(p: Person, remoteGid: String, remoteEmbs: JSONArray?, short: String, alert: Boolean) {
+        val keep = minOf(p.gid, remoteGid)
+        val drop = if (keep == p.gid) remoteGid else p.gid
+        val incoming = ArrayList<FloatArray>()
+        if (remoteEmbs != null) for (j in 0 until remoteEmbs.length()) remoteEmbs.optJSONArray(j)?.let { incoming += toFloats(it) }
+        for (e in incoming) if (p.embs.none { cos(it, e) > 0.999f }) p.embs += e
+        while (p.embs.size > MAX_SAMPLES) p.embs.removeAt(0)
+        if (p.short.isBlank()) p.short = short
+        p.alert = p.alert || alert // one branch said "warn me": keep warning
+        p.gid = keep
+        dead[drop] = System.currentTimeMillis()
+        dead.remove(keep)
+        touch(p)
     }
 
     /** A shot file was deleted. */
