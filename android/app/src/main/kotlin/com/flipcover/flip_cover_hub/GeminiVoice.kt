@@ -88,7 +88,7 @@ object GeminiVoice {
             lastError = "مفيش مفتاح Gemini"
             return null
         }
-        if (!GeminiClient.take(ctx)) {
+        if (!GeminiClient.takeOwner(ctx)) {
             lastError = "خلص حد Gemini الشهري"
             return null
         }

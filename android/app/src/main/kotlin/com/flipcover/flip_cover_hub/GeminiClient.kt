@@ -53,6 +53,23 @@ object GeminiClient {
         return true
     }
 
+    /**
+     * What the owner asks for himself (questions, spoken words, "describe this photo") has its own
+     * monthly allowance, so automatic alert descriptions can't use it up. Google's own free
+     * limit still applies on top (then the answer says the credit ran out).
+     */
+    private const val OWNER_CAP = 3000
+
+    @Synchronized
+    fun takeOwner(ctx: Context): Boolean {
+        val p = ctx.getSharedPreferences(AI_PREFS, Context.MODE_PRIVATE)
+        val m = month()
+        val n = if (p.getString("owner_month", "") == m) p.getInt("owner_count", 0) else 0
+        if (n >= OWNER_CAP) return false
+        p.edit().putString("owner_month", m).putInt("owner_count", n + 1).apply()
+        return true
+    }
+
     /** One- or two-sentence Arabic description of [jpeg], or null (no key, cap, network, error). */
     fun describe(ctx: Context, jpeg: ByteArray): String? {
         val k = key(ctx)
@@ -73,7 +90,7 @@ object GeminiClient {
     ): Pair<String?, String?> {
         val k = key(ctx)
         if (k.isEmpty()) return null to "مفيش مفتاح Gemini محفوظ على الموبايل ده"
-        if (!take(ctx)) return null to "وصلت للحد الشهري لاستخدام Gemini"
+        if (!takeOwner(ctx)) return null to "وصلت للحد الشهري لأسئلتك ($OWNER_CAP في الشهر)"
         val small = jpeg?.let { shrink(it) }
         val safeAudio = audio?.takeIf { it.size <= 8 * 1024 * 1024 }
         if (audio != null && safeAudio == null) return null to "الملف الصوتي أكبر من 8 ميجا"
@@ -87,7 +104,7 @@ object GeminiClient {
     fun askImages(ctx: Context, images: List<ByteArray>, prompt: String): Pair<String?, String?> {
         val k = key(ctx)
         if (k.isEmpty()) return null to "مفيش مفتاح Gemini محفوظ على الموبايل ده"
-        if (!take(ctx)) return null to "وصلت للحد الشهري لاستخدام Gemini"
+        if (!takeOwner(ctx)) return null to "وصلت للحد الشهري لأسئلتك ($OWNER_CAP في الشهر)"
         val small = images.mapNotNull { shrink(it) }
         return call(k, small.firstOrNull(), null, null, prompt, small.drop(1), 500)
     }
