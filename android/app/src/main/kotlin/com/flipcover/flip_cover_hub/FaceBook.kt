@@ -36,7 +36,15 @@ object FaceBook {
     private const val MAX_SAMPLES = 24
     const val DEFAULT_MATCH = 0.62f
 
-    data class Person(val id: String, var name: String, var alert: Boolean, val embs: MutableList<FloatArray>, var short: String = "", var visitor: Boolean = false)
+    /**
+     * [gid]/[rev]/[pushed]: sharing with the owner's other branches (Supabase, fingerprints only).
+     * gid = the same person on every branch; rev = time of the last change here or there; pushed = rev already sent.
+     */
+    data class Person(
+        val id: String, var name: String, var alert: Boolean, val embs: MutableList<FloatArray>,
+        var short: String = "", var visitor: Boolean = false,
+        var gid: String = "", var rev: Long = 0L, var pushed: Long = 0L,
+    )
     data class Tag(val id: String, val auto: Boolean, val score: Float)
     data class Match(val person: Person, val score: Float)
 
@@ -47,6 +55,7 @@ object FaceBook {
     private var nextId = 1
     private var nextVisitor = 1
     private val rejected = HashSet<String>()      // shots the owner said "not him" about: never auto-named again
+    private val dead = HashMap<String, Long>()    // gid → time: people deleted here, to delete on the other branches too
     private var interpreter: Interpreter? = null
     private var modelFailed = false
 
@@ -79,8 +88,12 @@ object FaceBook {
                     val embs = ArrayList<FloatArray>()
                     val ea = p.optJSONArray("embs") ?: JSONArray()
                     for (j in 0 until ea.length()) embs += toFloats(ea.getJSONArray(j))
-                    people[p.getString("id")] = Person(p.getString("id"), p.getString("name"), p.optBoolean("alert", false), embs, p.optString("short", ""), p.optBoolean("visitor", false))
+                    people[p.getString("id")] = Person(
+                        p.getString("id"), p.getString("name"), p.optBoolean("alert", false), embs, p.optString("short", ""),
+                        p.optBoolean("visitor", false), p.optString("gid", ""), p.optLong("rev", 0L), p.optLong("pushed", 0L)
+                    )
                 }
+                o.optJSONObject("dead")?.let { d -> for (k in d.keys()) dead[k] = d.getLong(k) }
                 val t = o.optJSONObject("tags") ?: JSONObject()
                 for (k in t.keys()) {
                     val v = t.getJSONObject(k)
@@ -104,12 +117,13 @@ object FaceBook {
         for (p in people.values) {
             arr.put(JSONObject().apply {
                 put("id", p.id); put("name", p.name); put("alert", p.alert); put("short", p.short); put("visitor", p.visitor)
+                if (p.gid.isNotEmpty()) { put("gid", p.gid); put("rev", p.rev); put("pushed", p.pushed) }
                 put("embs", JSONArray().apply { p.embs.forEach { put(toJson(it)) } })
             })
         }
         val t = JSONObject()
         for ((k, v) in tags) t.put(k, JSONObject().apply { put("id", v.id); put("auto", v.auto); put("s", v.score.toDouble()) })
-        writeAtomic(File(dir(ctx), "people.json"), JSONObject().apply { put("next", nextId); put("nextV", nextVisitor); put("people", arr); put("tags", t); put("rej", JSONArray(rejected.toList())) }.toString())
+        writeAtomic(File(dir(ctx), "people.json"), JSONObject().apply { put("next", nextId); put("nextV", nextVisitor); put("people", arr); put("tags", t); put("rej", JSONArray(rejected.toList())); put("dead", JSONObject(dead as Map<*, *>)) }.toString())
     }
 
     private fun saveCache(ctx: Context) {
@@ -409,6 +423,7 @@ object FaceBook {
                 moved += fn
             }
         }
+        touch(p)
         saveCache(ctx)
         savePeople(ctx)
         rearchive(ctx, moved)
@@ -422,7 +437,9 @@ object FaceBook {
         val t = tags.remove(fileName) ?: return
         rejected += fileName
         // If it was taught by hand, forget that sample too.
-        if (!t.auto) embCache[fileName]?.let { e -> people[t.id]?.embs?.removeAll { cos(it, e) > 0.999f } }
+        if (!t.auto) embCache[fileName]?.let { e ->
+            people[t.id]?.let { p -> if (p.embs.removeAll { cos(it, e) > 0.999f }) touch(p) }
+        }
         savePeople(ctx)
         rearchive(ctx, listOf(fileName))
     }
@@ -441,7 +458,9 @@ object FaceBook {
                 val moved = ArrayList<String>()
                 for ((k, t) in tags.entries.toList()) if (t.id == id) { tags[k] = t.copy(id = other.id); moved += k }
                 people.remove(id)
+                if (p.gid.isNotEmpty() && p.gid != other.gid) dead[p.gid] = System.currentTimeMillis()
                 if (alert != null) other.alert = alert
+                touch(other)
                 savePeople(ctx)
                 rearchive(ctx, moved)
                 return true
@@ -454,6 +473,7 @@ object FaceBook {
             }
         }
         if (alert != null) p.alert = alert
+        touch(p)
         savePeople(ctx)
         return true
     }
@@ -461,12 +481,101 @@ object FaceBook {
     @Synchronized
     fun deletePerson(ctx: Context, id: String): Boolean {
         load(ctx)
-        people.remove(id) ?: return false
+        val p = people.remove(id) ?: return false
+        if (p.gid.isNotEmpty()) dead[p.gid] = System.currentTimeMillis()
         val gone = tags.filterValues { it.id == id }.keys.toList()
         tags.entries.removeAll { it.value.id == id }
         savePeople(ctx)
         rearchive(ctx, gone)
         return true
+    }
+
+    // ---------- sharing with the other branches (fingerprints only, never a photo) ----------
+
+    /** Marks a named person as changed here, so the next sync sends them to the other branches. */
+    private fun touch(p: Person) {
+        if (p.visitor || p.name.isBlank()) return
+        if (p.gid.isEmpty()) p.gid = java.util.UUID.randomUUID().toString()
+        p.rev = maxOf(System.currentTimeMillis(), p.rev + 1)
+    }
+
+    /** People (and deletions) changed here and not sent yet. */
+    @Synchronized
+    fun syncOut(ctx: Context): List<JSONObject> {
+        load(ctx)
+        var changed = false
+        val out = ArrayList<JSONObject>()
+        for (p in people.values) {
+            if (p.visitor || p.name.isBlank()) continue
+            if (p.gid.isEmpty()) { touch(p); changed = true }
+            if (p.rev <= p.pushed) continue
+            out += JSONObject().apply {
+                put("gid", p.gid); put("name", p.name); put("short", p.short); put("alert", p.alert); put("rev", p.rev)
+                put("embs", JSONArray().apply { p.embs.takeLast(MAX_SAMPLES).forEach { put(toJson(it)) } })
+            }
+        }
+        for ((g, at) in dead) out += JSONObject().put("gid", g).put("deleted", true).put("rev", at)
+        if (changed) savePeople(ctx)
+        return out
+    }
+
+    @Synchronized
+    fun markPushed(ctx: Context, sent: List<JSONObject>) {
+        load(ctx)
+        for (o in sent) {
+            val g = o.optString("gid")
+            if (o.optBoolean("deleted")) {
+                if (dead[g] == o.optLong("rev")) dead.remove(g)
+            } else {
+                people.values.firstOrNull { it.gid == g }?.let { it.pushed = maxOf(it.pushed, o.optLong("rev")) }
+            }
+        }
+        savePeople(ctx)
+    }
+
+    /** Changes from the other branches: the newest change wins. */
+    @Synchronized
+    fun syncIn(ctx: Context, rows: JSONArray, myNode: String) {
+        load(ctx)
+        val moved = HashSet<String>()
+        for (i in 0 until rows.length()) {
+            val o = rows.optJSONObject(i) ?: continue
+            val g = o.optString("gid")
+            if (g.isEmpty()) continue
+            val rev = o.optLong("rev")
+            var p = people.values.firstOrNull { it.gid == g }
+            if (o.optBoolean("deleted")) {
+                if (p != null && p.rev <= rev) {
+                    people.remove(p.id)
+                    for ((k, t) in tags.entries.toList()) if (t.id == p.id) { tags.remove(k); moved += k }
+                }
+                continue
+            }
+            if (p != null && p.rev >= rev) continue
+            if (p == null && o.optString("from") == myNode) continue // our own push, deleted here since
+            val name = o.optString("name").trim()
+            if (name.isEmpty()) continue
+            if (p == null) {
+                // Same name already known here (named on both phones before syncing): they are one person.
+                p = people.values.firstOrNull { !it.visitor && it.gid.isEmpty() && it.name == name }
+                    ?: Person("p${nextId++}", name, false, ArrayList()).also { people[it.id] = it }
+                p.gid = g
+            }
+            if (p.name != name) for ((k, t) in tags) if (t.id == p.id) moved += k
+            p.name = name
+            p.short = o.optString("short")
+            p.alert = o.optBoolean("alert")
+            p.visitor = false
+            val ea = o.optJSONArray("embs")
+            if (ea != null && ea.length() > 0) {
+                p.embs.clear()
+                for (j in 0 until ea.length()) ea.optJSONArray(j)?.let { p.embs += toFloats(it) }
+            }
+            p.rev = rev
+            p.pushed = rev
+        }
+        savePeople(ctx)
+        if (moved.isNotEmpty()) rearchive(ctx, moved)
     }
 
     /** A shot file was deleted. */
