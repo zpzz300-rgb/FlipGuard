@@ -209,6 +209,30 @@ class FaceCollector(private val ctx: Context) {
      * Alert photo with boxes: a green box around each person and a yellow square on each face
      * found in their head area. [people] as in [offer]. Returns the original on any problem.
      */
+    /**
+     * Is the person in [box] someone the owner named and did NOT mark «حذّرني لما يدخل»
+     * (a worker, family)? Used to skip the loitering alert. False when no clear face.
+     */
+    fun knownSafe(jpeg: ByteArray, box: RectF, frameAspect: Float): Boolean {
+        val src = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return false
+        try {
+            val r = headArea(box, src.width, src.height, frameAspect) ?: return false
+            val sub = Bitmap.createBitmap(src, r.left, r.top, r.width(), r.height())
+            val up = (HEAD_SIDE.toFloat() / maxOf(sub.width, sub.height)).coerceIn(1f, 3f)
+            val img = if (up > 1.05f) Bitmap.createScaledBitmap(sub, (sub.width * up).toInt(), (sub.height * up).toInt(), true) else sub
+            return try {
+                FaceBook.isKnownSafe(ctx, img)
+            } finally {
+                if (img !== sub) img.recycle()
+                if (sub !== src) sub.recycle()
+            }
+        } catch (_: Throwable) {
+            return false
+        } finally {
+            src.recycle()
+        }
+    }
+
     fun markJpeg(jpeg: ByteArray, people: List<RectF>, frameAspect: Float, label: String = ""): ByteArray {
         if (people.isEmpty()) return jpeg
         val src = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return jpeg

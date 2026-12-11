@@ -1558,12 +1558,16 @@ class SurveillanceForegroundService : LifecycleService() {
         val chat = CctvPrefs.tgChatId(this)
         val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
         val boxesNow = boxes.map { android.graphics.RectF(it) }
+        val stayer = android.graphics.RectF(near)
         val aspect = lastPeopleAspect
-        DailyStats.event(this, "🧍", "واحد واقف في مكانه ${sec} ثانية")
         networkExecutor.execute {
             val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
             val cap = "🧍 تسكّع في $label: شخص واقف في مكانه من أكتر من $sec ثانية — $time"
             var jpeg = takeSnapshot(flash = false, stamp = true)
+            // A worker or family member the owner named (and didn't mark "warn me") may stand still all day.
+            val m0 = boxMarker ?: FaceCollector(applicationContext).also { boxMarker = it }
+            if (jpeg != null && m0.knownSafe(jpeg, stayer, aspect)) return@execute
+            DailyStats.event(this, "🧍", "واحد واقف في مكانه ${sec} ثانية")
             if (jpeg != null && CctvPrefs.alertBoxes(this)) {
                 val m = boxMarker ?: FaceCollector(applicationContext).also { boxMarker = it }
                 jpeg = m.markJpeg(jpeg, boxesNow, aspect)
