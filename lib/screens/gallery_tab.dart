@@ -61,9 +61,15 @@ class _GalleryTabState extends State<GalleryTab> {
   static String _two(int v) => v.toString().padLeft(2, '0');
 
   /// "12-04 15:30→16:00" for videos, "12-04 15:30" for photos.
-  String _whenLabel(int dateMs, int durMs) {
+  String _whenLabel(int dateMs, int durMs, [String name = '']) {
     if (dateMs <= 0) return '';
-    final s = DateTime.fromMillisecondsSinceEpoch(dateMs);
+    var s = DateTime.fromMillisecondsSinceEpoch(dateMs);
+    // Start time from the file name (older Android stores the time the file was finished).
+    final g = RegExp(r'^FLIP_SURV_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})').firstMatch(name);
+    if (g != null) {
+      int p(int i) => int.parse(g.group(i)!);
+      s = DateTime(p(1), p(2), p(3), p(4), p(5), p(6));
+    }
     var label =
         '${_two(s.month)}-${_two(s.day)} ${_two(s.hour)}:${_two(s.minute)}';
     if (durMs > 0) {
@@ -334,7 +340,7 @@ class _GalleryTabState extends State<GalleryTab> {
                           color: Colors.black.withValues(alpha: 0.68),
                           // When it was recorded (and for videos, start → end time).
                           child: Text(
-                            _whenLabel(dateMs, isVideo ? durMs : 0),
+                            _whenLabel(dateMs, isVideo ? durMs : 0, (item['name'] as String?) ?? ''),
                             style: const TextStyle(
                               fontSize: 8,
                               color: Colors.white,

@@ -66,22 +66,34 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
   }
 
   static String _two(int v) => v.toString().padLeft(2, '0');
-  static String _key(DateTime d) => '${d.year}-${_two(d.month)}-${_two(d.day)}';
 
   Future<void> _load() async {
     final list = await _bridge.getRecentMedia(kind: 'video', limit: 1500);
+    final re = RegExp(r'^FLIP_SURV_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})');
+    // (day key, start ms-of-day, duration or 0, uri)
+    final raw = <(String, int, int, String)>[];
     for (final m in list) {
       if (m['isVideo'] != true) continue;
-      final name = (m['name'] as String?) ?? '';
-      if (!name.startsWith('FLIP_SURV_')) continue; // surveillance clips only
-      final dur = (m['durationMs'] as num?)?.toInt() ?? 0;
-      final ms = (m['dateMs'] as num?)?.toInt() ?? 0;
-      if (dur <= 0 || ms <= 0) continue;
-      final s = DateTime.fromMillisecondsSinceEpoch(ms);
-      final mid = DateTime(s.year, s.month, s.day).millisecondsSinceEpoch;
-      (_byDay[_key(s)] ??= []).add(_Clip((m['uri'] as String?) ?? '', ms - mid, dur));
+      // The start time comes from the file name: on older Android the gallery's "date" is when
+      // the file was finished, which put every clip one chunk (30 min) too late.
+      final g = re.firstMatch((m['name'] as String?) ?? '');
+      if (g == null) continue; // surveillance clips only
+      int p(int i) => int.parse(g.group(i)!);
+      final startMs = ((p(4) * 60 + p(5)) * 60 + p(6)) * 1000;
+      final key = '${g.group(1)}-${g.group(2)}-${g.group(3)}';
+      raw.add((key, startMs, (m['durationMs'] as num?)?.toInt() ?? 0, (m['uri'] as String?) ?? ''));
     }
-    for (final l in _byDay.values) {
+    raw.sort((a, b) => a.$1 == b.$1 ? a.$2.compareTo(b.$2) : a.$1.compareTo(b.$1));
+    for (var i = 0; i < raw.length; i++) {
+      final r = raw[i];
+      var dur = r.$3;
+      if (dur <= 0) {
+        // No length stored for this file: it lasts until the next clip begins (max 1 h), or one chunk.
+        final nextSame = i + 1 < raw.length && raw[i + 1].$1 == r.$1;
+        dur = nextSame ? (raw[i + 1].$2 - r.$2).clamp(1000, 3600000) : 30 * 60000;
+      }
+      (_byDay[r.$1] ??= []).add(_Clip(r.$4, r.$2, dur));
+    }    for (final l in _byDay.values) {
       l.sort((a, b) => a.startMs.compareTo(b.startMs));
     }
     _days = _byDay.keys.toList()..sort((a, b) => b.compareTo(a));
