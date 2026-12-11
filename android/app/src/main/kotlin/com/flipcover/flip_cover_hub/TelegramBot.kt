@@ -132,7 +132,9 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         fun sendText(token: String, chatId: String, text: String, keyboard: Boolean = false) {
             val p = mutableMapOf("chat_id" to chatId, "text" to text)
             if (keyboard) p["reply_markup"] = keyboardJson()
-            post(token, "sendMessage", p)
+            if (OfflineQueue.queueIfWaiting(token, chatId, text)) return
+            // No answer at all = no network: keep it and send it when the internet is back.
+            if (post(token, "sendMessage", p) == null) OfflineQueue.addText(token, chatId, text)
         }
 
         fun sendPhoto(token: String, chatId: String, jpeg: ByteArray, caption: String): Boolean =
@@ -182,8 +184,13 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             }
         }
 
-        /** Sends a photo; returns its message id (0 when it failed). */
-        fun sendPhotoId(token: String, chatId: String, jpeg: ByteArray, caption: String): Long {
+        /**
+         * Sends a photo; returns its message id (0 when it failed). With no network it is kept
+         * in [OfflineQueue] (unless [queueOnFail] is false) and 1 is returned, so callers don't
+         * also send a text fallback.
+         */
+        fun sendPhotoId(token: String, chatId: String, jpeg: ByteArray, caption: String, queueOnFail: Boolean = true): Long {
+            if (queueOnFail && OfflineQueue.queueIfWaiting(token, chatId, caption, jpeg)) return 1L
             return try {
                 val boundary = "----FlipGuard${System.nanoTime()}"
                 val conn = api(token, "sendPhoto").openConnection() as HttpURLConnection
@@ -208,6 +215,11 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                 val id = if (ok) try { JSONObject(read(conn)).optJSONObject("result")?.optLong("message_id", 1L) ?: 1L } catch (_: Exception) { 1L } else 0L
                 conn.disconnect()
                 id
+            } catch (_: java.io.IOException) {
+                if (queueOnFail) {
+                    OfflineQueue.addPhoto(token, chatId, jpeg, caption)
+                    1L
+                } else 0L
             } catch (_: Exception) {
                 0L
             }
