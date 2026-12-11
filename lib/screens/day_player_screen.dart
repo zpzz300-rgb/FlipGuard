@@ -1,0 +1,432 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../services/hub_bridge.dart';
+
+/// "اليوم كله فيديو واحد": every recording of a day laid on one 00:00–24:00 timeline.
+/// Drag anywhere on the bar, play straight through (the next clip starts by itself),
+/// fast-forward up to 64×, jump clip to clip, or ±10 s / 1 min / 10 min.
+class DayPlayerScreen extends StatefulWidget {
+  const DayPlayerScreen({super.key});
+
+  @override
+  State<DayPlayerScreen> createState() => _DayPlayerScreenState();
+}
+
+class _Clip {
+  final String uri;
+  final int startMs; // ms since midnight of the day
+  final int durMs;
+  _Clip(this.uri, this.startMs, this.durMs);
+  int get endMs => startMs + durMs;
+}
+
+class _DayPlayerScreenState extends State<DayPlayerScreen> {
+  static const _ch = MethodChannel('flip_cover_hub/vplayer');
+  static const _dayMs = 86400000;
+  static const _speeds = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0];
+
+  final _bridge = HubBridge.instance;
+  final Map<String, List<_Clip>> _byDay = {};
+  List<String> _days = []; // newest first, "yyyy-mm-dd"
+  int _dayIx = 0;
+  bool _loading = true;
+
+  int? _vid; // texture id of the clip now playing
+  int _cur = -1; // index in the current day's clips
+  int _posMs = 0; // inside the current clip
+  bool _playing = true;
+  bool _opening = false;
+  double _speed = 1.0;
+  int _vw = 0, _vh = 0;
+  String? _toast;
+  Timer? _poll, _toastTimer, _jump;
+  bool _dragging = false;
+  int _dragMs = 0;
+
+  List<_Clip> get _clips => _days.isEmpty ? const [] : (_byDay[_days[_dayIx]] ?? const []);
+
+  @override
+  void initState() {
+    super.initState();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    _toastTimer?.cancel();
+    _jump?.cancel();
+    final id = _vid;
+    if (id != null) _ch.invokeMethod('dispose', {'id': id});
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    super.dispose();
+  }
+
+  static String _two(int v) => v.toString().padLeft(2, '0');
+  static String _key(DateTime d) => '${d.year}-${_two(d.month)}-${_two(d.day)}';
+
+  Future<void> _load() async {
+    final list = await _bridge.getRecentMedia(kind: 'video', limit: 1500);
+    for (final m in list) {
+      if (m['isVideo'] != true) continue;
+      final name = (m['name'] as String?) ?? '';
+      if (!name.startsWith('FLIP_SURV_')) continue; // surveillance clips only
+      final dur = (m['durationMs'] as num?)?.toInt() ?? 0;
+      final ms = (m['dateMs'] as num?)?.toInt() ?? 0;
+      if (dur <= 0 || ms <= 0) continue;
+      final s = DateTime.fromMillisecondsSinceEpoch(ms);
+      final mid = DateTime(s.year, s.month, s.day).millisecondsSinceEpoch;
+      (_byDay[_key(s)] ??= []).add(_Clip((m['uri'] as String?) ?? '', ms - mid, dur));
+    }
+    for (final l in _byDay.values) {
+      l.sort((a, b) => a.startMs.compareTo(b.startMs));
+    }
+    _days = _byDay.keys.toList()..sort((a, b) => b.compareTo(a));
+    if (!mounted) return;
+    setState(() => _loading = false);
+    if (_clips.isNotEmpty) await _openClip(0, 0);
+  }
+
+  void _say(String t) {
+    _toastTimer?.cancel();
+    setState(() => _toast = t);
+    _toastTimer = Timer(const Duration(milliseconds: 1600), () {
+      if (mounted) setState(() => _toast = null);
+    });
+  }
+
+  Future<dynamic> _call(String m, [Map<String, dynamic>? a]) async {
+    final id = _vid;
+    if (id == null) return null;
+    try {
+      return await _ch.invokeMethod(m, {'id': id, ...?a});
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Opens clip [i] of the day and starts it at [atMs]; the old player is released after the new one is up.
+  Future<void> _openClip(int i, int atMs) async {
+    if (_opening || i < 0 || i >= _clips.length || defaultTargetPlatform != TargetPlatform.android) return;
+    _opening = true;
+    final old = _vid;
+    try {
+      final r = await _ch.invokeMethod<Map>('create', {'uri': _clips[i].uri});
+      final id = (r?['id'] as num?)?.toInt();
+      if (id == null || !mounted) {
+        if (id != null) _ch.invokeMethod('dispose', {'id': id});
+        return;
+      }
+      _vid = id;
+      _cur = i;
+      _posMs = atMs;
+      await _applySpeed();
+      if (atMs > 0) await _call('seekTo', {'ms': atMs, 'exact': _speed < 8});
+      if (_playing) await _call('play');
+      if (old != null) _ch.invokeMethod('dispose', {'id': old});
+      _poll ??= Timer.periodic(const Duration(milliseconds: 250), (_) => _tick());
+      if (mounted) setState(() {});
+    } catch (e) {
+      _say('تعذّر تشغيل الفيديو');
+    } finally {
+      _opening = false;
+    }
+  }
+
+  Future<void> _tick() async {
+    if (_vid == null || _opening) return;
+    final st = await _call('getState');
+    if (st is! Map || !mounted) return;
+    final pos = (st['positionMs'] as num?)?.toInt() ?? 0;
+    final ended = st['ended'] == true;
+    setState(() {
+      if (!_dragging) _posMs = pos;
+      _vw = (st['width'] as num?)?.toInt() ?? 0;
+      _vh = (st['height'] as num?)?.toInt() ?? 0;
+    });
+    if (ended && _playing) await _next(auto: true);
+  }
+
+  Future<void> _next({bool auto = false}) async {
+    if (_cur + 1 < _clips.length) {
+      final gap = _clips[_cur + 1].startMs - _clips[_cur].endMs;
+      if (auto && gap > 60000) _say('قفزنا فجوة ${(gap / 60000).round()} دقيقة');
+      await _openClip(_cur + 1, 0);
+    } else if (auto) {
+      setState(() => _playing = false);
+      _say('خلص اليوم');
+    }
+  }
+
+  Future<void> _prev() async {
+    if (_posMs > 3000) {
+      await _call('seekTo', {'ms': 0, 'exact': true});
+    } else if (_cur > 0) {
+      await _openClip(_cur - 1, 0);
+    }
+  }
+
+  /// Jump to a time of day: inside a clip, or to the start of the next one after a gap.
+  Future<void> _seekDay(int tMs) async {
+    final cs = _clips;
+    if (cs.isEmpty) return;
+    tMs = tMs.clamp(0, _dayMs - 1);
+    var ix = cs.indexWhere((c) => tMs >= c.startMs && tMs < c.endMs);
+    var at = 0;
+    if (ix >= 0) {
+      at = tMs - cs[ix].startMs;
+    } else {
+      ix = cs.indexWhere((c) => c.startMs > tMs);
+      if (ix < 0) ix = cs.length - 1;
+      _say('مفيش تسجيل في الوقت ده، رحت لأقرب فيديو');
+    }
+    if (ix == _cur) {
+      await _call('seekTo', {'ms': at, 'exact': _speed < 8});
+    } else {
+      await _openClip(ix, at);
+    }
+  }
+
+  int get _nowDayMs => _cur < 0 || _cur >= _clips.length ? 0 : _clips[_cur].startMs + _posMs;
+
+  Future<void> _skip(int deltaMs) => _seekDay(_nowDayMs + deltaMs);
+
+  Future<void> _applySpeed() async {
+    _jump?.cancel();
+    // The player itself goes up to 8×; beyond that it samples the footage by hopping ahead
+    // (like a DVR), so the phone doesn't decode every frame and stays cool.
+    final real = _speed > 8 ? 8.0 : _speed;
+    await _call('setSpeed', {'speed': real});
+    if (_speed > 8) {
+      final hop = ((_speed - 8) * 250).round(); // extra media-ms to skip every 250 ms
+      _jump = Timer.periodic(const Duration(milliseconds: 250), (_) {
+        if (_playing && !_opening) _call('seekTo', {'ms': _posMs + hop, 'exact': false});
+      });
+    }
+  }
+
+  Future<void> _setSpeed(double s) async {
+    setState(() => _speed = s);
+    await _applySpeed();
+    _say('${s.toStringAsFixed(0)}×');
+  }
+
+  Future<void> _togglePlay() async {
+    setState(() => _playing = !_playing);
+    await _call(_playing ? 'play' : 'pause');
+  }
+
+  Future<void> _changeDay(int delta) async {
+    final n = _dayIx + delta;
+    if (n < 0 || n >= _days.length) return;
+    _dayIx = n;
+    final old = _vid;
+    _vid = null;
+    _cur = -1;
+    if (old != null) _ch.invokeMethod('dispose', {'id': old});
+    setState(() {});
+    if (_clips.isNotEmpty) await _openClip(0, 0);
+  }
+
+  String _clock(int dayMs) {
+    final s = (dayMs ~/ 1000).clamp(0, 86399);
+    return '${_two(s ~/ 3600)}:${_two((s % 3600) ~/ 60)}:${_two(s % 60)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Scaffold(backgroundColor: Colors.black, body: Center(child: CircularProgressIndicator()));
+    }
+    if (_days.isEmpty) {
+      return Scaffold(
+        backgroundColor: Colors.black,
+        appBar: AppBar(backgroundColor: Colors.black, title: const Text('اليوم كله')),
+        body: const Center(child: Text('مفيش تسجيلات لسه', style: TextStyle(color: Colors.white70, fontSize: 18))),
+      );
+    }
+    final shown = _dragging ? _dragMs : _nowDayMs;
+    final day = _days[_dayIx];
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  if (_vid != null)
+                    AspectRatio(
+                      aspectRatio: (_vw > 0 && _vh > 0) ? _vw / _vh : 16 / 9,
+                      child: Texture(textureId: _vid!),
+                    ),
+                  PositionedDirectional(
+                    top: 4,
+                    start: 4,
+                    child: IconButton(
+                      icon: const Icon(Icons.arrow_back, color: Colors.white),
+                      onPressed: () => Navigator.of(context).pop(),
+                    ),
+                  ),
+                  PositionedDirectional(
+                    top: 12,
+                    end: 14,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(10)),
+                      child: Text(
+                        '$day   ${_clock(shown)}',
+                        textDirection: TextDirection.ltr,
+                        style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold, fontFeatures: [FontFeature.tabularFigures()]),
+                      ),
+                    ),
+                  ),
+                  if (_toast != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(12)),
+                      child: Text(_toast!, style: const TextStyle(color: Colors.white, fontSize: 18)),
+                    ),
+                ],
+              ),
+            ),
+            _timeline(shown),
+            _controls(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _timeline(int shown) {
+    return LayoutBuilder(
+      builder: (context, c) {
+        final w = c.maxWidth;
+        int toMs(double dx) => ((dx / w) * _dayMs).round().clamp(0, _dayMs - 1);
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragStart: (d) => setState(() {
+            _dragging = true;
+            _dragMs = toMs(d.localPosition.dx);
+          }),
+          onHorizontalDragUpdate: (d) => setState(() => _dragMs = toMs(d.localPosition.dx)),
+          onHorizontalDragEnd: (_) async {
+            final t = _dragMs;
+            setState(() => _dragging = false);
+            await _seekDay(t);
+          },
+          onTapUp: (d) => _seekDay(toMs(d.localPosition.dx)),
+          child: SizedBox(
+            height: 74,
+            width: double.infinity,
+            child: CustomPaint(painter: _DayBarPainter(_clips, shown, _dayMs)),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _controls() {
+    Widget btn(IconData i, String tip, VoidCallback f, {double size = 28}) =>
+        IconButton(icon: Icon(i, color: Colors.white, size: size), tooltip: tip, onPressed: f);
+    Widget skip(String label, int ms) => TextButton(
+          style: TextButton.styleFrom(foregroundColor: Colors.white, minimumSize: const Size(44, 36), padding: const EdgeInsets.symmetric(horizontal: 6)),
+          onPressed: () => _skip(ms),
+          child: Text(label, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+        );
+    return Container(
+      color: const Color(0xFF111827),
+      padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              btn(Icons.chevron_right, 'اليوم اللي قبله', () => _changeDay(1), size: 30),
+              btn(Icons.skip_previous, 'الفيديو اللي فات', _prev),
+              btn(Icons.replay_10, '10 ثواني ورا', () => _skip(-10000)),
+              IconButton(
+                iconSize: 44,
+                icon: Icon(_playing ? Icons.pause_circle_filled : Icons.play_circle_fill, color: Colors.white),
+                onPressed: _togglePlay,
+              ),
+              btn(Icons.forward_10, '10 ثواني قدام', () => _skip(10000)),
+              btn(Icons.skip_next, 'الفيديو اللي بعده', () => _next()),
+              btn(Icons.chevron_left, 'اليوم اللي بعده', () => _changeDay(-1), size: 30),
+            ],
+          ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [skip('-10د', -600000), skip('-1د', -60000), skip('+1د', 60000), skip('+10د', 600000)],
+          ),
+          SizedBox(
+            height: 40,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              shrinkWrap: true,
+              children: [
+                for (final s in _speeds)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 3),
+                    child: ChoiceChip(
+                      label: Text('${s.toStringAsFixed(0)}×', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                      selected: _speed == s,
+                      onSelected: (_) => _setSpeed(s),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DayBarPainter extends CustomPainter {
+  final List<_Clip> clips;
+  final int nowMs;
+  final int dayMs;
+  _DayBarPainter(this.clips, this.nowMs, this.dayMs);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final bar = RRect.fromRectAndRadius(Rect.fromLTWH(0, 22, w, 30), const Radius.circular(6));
+    canvas.drawRRect(bar, Paint()..color = const Color(0xFF1F2937));
+    canvas.save();
+    canvas.clipRRect(bar);
+    final green = Paint()..color = const Color(0xFF22C55E);
+    for (final c in clips) {
+      final x1 = c.startMs / dayMs * w;
+      final x2 = c.endMs / dayMs * w;
+      canvas.drawRect(Rect.fromLTRB(x1, 22, (x2 > x1 + 1.5 ? x2 : x1 + 1.5), 52), green);
+    }
+    canvas.restore();
+    // Hour ticks and labels (every 3 h).
+    final tick = Paint()..color = Colors.white24;
+    for (var h = 0; h <= 24; h++) {
+      final x = h / 24 * w;
+      canvas.drawLine(Offset(x, 52), Offset(x, h % 3 == 0 ? 60 : 56), tick);
+      if (h % 3 == 0 && h < 24) {
+        final tp = TextPainter(
+          text: TextSpan(text: h.toString().padLeft(2, '0'), style: const TextStyle(color: Colors.white54, fontSize: 11)),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        tp.paint(canvas, Offset(x + 2, 58));
+      }
+    }
+    // Playhead.
+    final px = (nowMs / dayMs * w).clamp(0.0, w);
+    canvas.drawLine(Offset(px, 10), Offset(px, 56), Paint()..color = Colors.white..strokeWidth = 2.5);
+    canvas.drawCircle(Offset(px, 10), 6, Paint()..color = Colors.white);
+  }
+
+  @override
+  bool shouldRepaint(_DayBarPainter o) => o.nowMs != nowMs || o.clips != clips;
+}

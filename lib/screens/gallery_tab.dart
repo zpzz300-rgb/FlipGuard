@@ -4,6 +4,7 @@ import '../theme.dart';
 import '../services/hub_bridge.dart';
 import 'media_viewer_screen.dart';
 import 'faces_screen.dart';
+import 'day_player_screen.dart';
 
 class GalleryTab extends StatefulWidget {
   const GalleryTab({super.key});
@@ -201,6 +202,12 @@ class _GalleryTabState extends State<GalleryTab> {
                     onSelected: (_) => setState(() => _dayFilter = df.$1),
                   ),
                 ),
+              ActionChip(
+                avatar: const Icon(Icons.movie_filter, size: 15),
+                label: const Text('🎞️ اليوم كله', style: TextStyle(fontSize: 11)),
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DayPlayerScreen())),
+              ),
+              const SizedBox(width: 6),
               ActionChip(
                 avatar: const Icon(Icons.face, size: 15),
                 label: const Text(
