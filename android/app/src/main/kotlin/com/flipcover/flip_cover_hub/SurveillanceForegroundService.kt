@@ -1305,6 +1305,9 @@ class SurveillanceForegroundService : LifecycleService() {
             appendLine("📅 $day")
             appendLine()
             appendLine("🚶 زيارات (ناس دخلت): $visits")
+            if (CctvPrefs.lineMode(this@SurveillanceForegroundService) != 0) {
+                appendLine("🚪 عدّاد الباب: دخل ${DailyStats.get(this@SurveillanceForegroundService, DailyStats.LINE_IN)} — خرج ${DailyStats.get(this@SurveillanceForegroundService, DailyStats.LINE_OUT)}")
+            }
             appendLine("🚨 إنذارات اتبعتت: $alerts")
             appendLine("👤 لقطات وشوش اتحفظت: $faces")
             appendLine("🎬 مقاطع اتسجلت: $clips")
@@ -1409,6 +1412,8 @@ class SurveillanceForegroundService : LifecycleService() {
         // Fast while there's something to gain, slow just to keep a visit alive.
         val every0 = when {
             wantAlert || (wantFaces && visitShots < faceShotCap()) -> 500L
+            // Counting line: look often enough to see someone on both sides of it.
+            CctvPrefs.lineMode(this) != 0 -> 700L
             visitActive -> 2_000L
             // Nothing to send: still note who was there, slowly, for the day's summary.
             CctvPrefs.dailyPack(this) -> 3_000L
@@ -1429,6 +1434,7 @@ class SurveillanceForegroundService : LifecycleService() {
         } catch (_: Throwable) {
             return
         }
+        lineStep(people.map { it.box }, now)
         val mask = currentZones()
         val seen = people.count { mask == null || boxInZone(it.box, mask) }
         if (seen == 0) return
@@ -1457,6 +1463,51 @@ class SurveillanceForegroundService : LifecycleService() {
         lastPeopleMs = now
         loiterStep(inZone, now)
         if (wantFaces) faceStep(img, now, inZone)
+    }
+
+    // ── Line crossing: counts people who go across the door line, in and out ──
+    private class Track(var x: Float, var y: Float, var side: Int, var seenMs: Long)
+    private val lineTracks = ArrayList<Track>()
+
+    private fun lineStep(boxes: List<android.graphics.RectF>, now: Long) {
+        val mode = CctvPrefs.lineMode(this)
+        if (mode == 0) {
+            lineTracks.clear()
+            return
+        }
+        val pos = CctvPrefs.linePos(this)
+        lineTracks.removeAll { now - it.seenMs > 3_000L }
+        val used = HashSet<Track>()
+        for (b in boxes) {
+            // Vertical line: the body's middle; horizontal line: the feet.
+            val x = b.centerX()
+            val y = b.bottom
+            val c = if (mode == 1) x else y
+            // A band around the line: inside it, the side stays what it was.
+            val side = when {
+                c < pos - 0.03f -> -1
+                c > pos + 0.03f -> 1
+                else -> 0
+            }
+            val t = lineTracks.filter { it !in used }
+                .minByOrNull { (it.x - x) * (it.x - x) + (it.y - y) * (it.y - y) }
+                ?.takeIf { (it.x - x) * (it.x - x) + (it.y - y) * (it.y - y) < 0.25f * 0.25f }
+            if (t == null) {
+                lineTracks += Track(x, y, side, now).also { used += it }
+                continue
+            }
+            used += t
+            t.x = x
+            t.y = y
+            t.seenMs = now
+            if (side == 0) continue
+            if (t.side != 0 && t.side != side) {
+                val inward = (side > 0) != CctvPrefs.lineFlip(this)
+                DailyStats.add(this, if (inward) DailyStats.LINE_IN else DailyStats.LINE_OUT)
+                DailyStats.event(this, if (inward) "⬅️" else "➡️", if (inward) "شخص دخل من الباب" else "شخص خرج من الباب")
+            }
+            t.side = side
+        }
     }
 
     // ── Loitering: someone standing in (almost) the same spot for the chosen time ──

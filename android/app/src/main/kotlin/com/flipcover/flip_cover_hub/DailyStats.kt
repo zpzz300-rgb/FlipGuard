@@ -31,6 +31,8 @@ object DailyStats {
     const val HOT = "hot_events"
     const val PAUSES = "pauses"
     const val VIEWERS = "viewers"
+    const val LINE_IN = "line_in"
+    const val LINE_OUT = "line_out"
 
     private fun today() = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
 
