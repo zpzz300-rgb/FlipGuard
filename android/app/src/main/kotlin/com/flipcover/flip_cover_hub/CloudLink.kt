@@ -122,7 +122,7 @@ object CloudLink {
         if (role != role(ctx)) {
             listOf("node_id", "secret", "place", "account", "locked", "lock_hash", "lock_salt",
                 "email", "access", "refresh", "exp_ms", "beat_ms", "beat_ok", "beat_msg",
-                "plan", "plan_at", "plan_applied", "face_seq", "face_sync_ms").forEach { ed.remove(it) }
+                "plan", "plan_at", "plan_applied", "face_seq", "face_sync_ms", "live_sent").forEach { ed.remove(it) }
         }
         ed.putString("role", role).apply()
         return true
@@ -226,6 +226,7 @@ object CloudLink {
                         "activityAt" to it.optString("last_activity_at"),
                         "version" to it.optString("app_version"),
                         "updated" to it.optString("updated_at"),
+                        "live" to (if (it.isNull("live_url")) "" else it.optString("live_url")),
                     )
                 }
             )
@@ -317,7 +318,7 @@ object CloudLink {
             .putString("secret", o.optString("secret"))
             .putString("place", place)
             .putString("account", o.optString("account"))
-            .remove("plan").remove("plan_at").remove("plan_applied").remove("face_seq").remove("face_sync_ms")
+            .remove("plan").remove("plan_at").remove("plan_applied").remove("face_seq").remove("face_sync_ms").remove("live_sent")
             .apply()
         // Use the place as the camera's name when it has none yet (Telegram messages, folders).
         if (CctvPrefs.camLabel(ctx).isBlank() && place.isNotBlank()) {
@@ -364,6 +365,16 @@ object CloudLink {
             .put("p_ver", ver)
             .toString()
         val r = http("POST", "/rest/v1/rpc/node_heartbeat", body)
+        // The live-view link (when live view is on), so the owner's phone/PC can open this camera.
+        if (r.ok) {
+            val live = try { if (CctvPrefs.liveEnabled(ctx)) CctvPrefs.liveUrl(ctx) else "" } catch (_: Exception) { "" }
+            if (live != (p.getString("live_sent", null) ?: "\u0000")) {
+                val lr = http("POST", "/rest/v1/rpc/node_set_live", JSONObject()
+                    .put("p_node", p.getString("node_id", "")).put("p_secret", p.getString("secret", ""))
+                    .put("p_url", live).toString())
+                if (lr.ok) p.edit().putString("live_sent", live).apply()
+            }
+        }
         p.edit()
             .putLong("beat_ms", System.currentTimeMillis())
             .putBoolean("beat_ok", r.ok)
