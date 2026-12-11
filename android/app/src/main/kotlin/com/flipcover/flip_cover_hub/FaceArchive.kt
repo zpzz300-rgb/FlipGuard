@@ -65,7 +65,9 @@ object FaceArchive {
     @Synchronized
     fun place(ctx: Context, fileName: String, person: String?, jpeg: ByteArray? = null): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || fileName.isBlank()) return false
-        val rel = "$ROOT/${clean(person)}/${dayOf(fileName)}"
+        // With a place name (المحل / المخزن ...): Pictures/ملف الوشوش/<place>/<person>/<day>.
+        val place = UploadFolders.place(ctx)
+        val rel = (if (place.isEmpty()) ROOT else "$ROOT/$place") + "/${clean(person)}/${dayOf(fileName)}"
         val r = ctx.contentResolver
         try {
             val existing = findCopy(ctx, fileName)

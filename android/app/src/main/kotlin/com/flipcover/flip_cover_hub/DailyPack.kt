@@ -377,7 +377,9 @@ object DailyPack {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/FlipSurveillance/$folder")
+                // The day's summary is "important": its own folder for quick upload.
+                val p = UploadFolders.place(ctx)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, UploadFolders.IMPORTANT + (if (p.isEmpty()) "" else "/$p") + "/$folder")
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
         }

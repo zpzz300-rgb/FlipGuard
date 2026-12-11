@@ -1466,6 +1466,8 @@ class SurveillanceForegroundService : LifecycleService() {
         if (wantFaces) faceStep(img, now, inZone)
     }
 
+    private val ioExecutorForMove = java.util.concurrent.Executors.newSingleThreadExecutor()
+
     // ── Line crossing: counts people who go across the door line, in and out ──
     private class Track(var x: Float, var y: Float, var side: Int, var seenMs: Long)
     private val lineTracks = ArrayList<Track>()
@@ -2252,6 +2254,17 @@ class SurveillanceForegroundService : LifecycleService() {
                                     w(event.outputResults.outputUri, event.recordingStats.recordedDurationNanos / 1_000_000L)
                                 } catch (_: Exception) {
                                 }
+                            }
+                            // Someone was seen while it recorded: it goes to the "important" folder for quick upload.
+                            try {
+                                val durMs = event.recordingStats.recordedDurationNanos / 1_000_000L
+                                val endMs = System.currentTimeMillis()
+                                if (durMs > 0L && lastPersonMs >= endMs - durMs - 5_000L) {
+                                    val u = event.outputResults.outputUri
+                                    val startMs = endMs - durMs
+                                    if (u != android.net.Uri.EMPTY) ioExecutorForMove.execute { UploadFolders.markImportant(applicationContext, u, startMs) }
+                                }
+                            } catch (_: Exception) {
                             }
                             // A finished clip is ready: let the Drive uploader pick it up.
                             DriveUploader.onRecordingFinished(this)

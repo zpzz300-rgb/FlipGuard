@@ -83,6 +83,9 @@ object DriveUploader {
 
     fun isEnabled(ctx: Context) = prefs(ctx).getBoolean(K_ENABLED, false)
 
+    /** MediaStore ids of the clips already uploaded to Drive (safe to delete locally). */
+    fun uploadedIds(ctx: Context): Set<String> = prefs(ctx).getStringSet(K_UPLOADED, emptySet()) ?: emptySet()
+
     // ---------------------------------------------------------------- settings & status
 
     fun status(ctx: Context): Map<String, Any?> {
