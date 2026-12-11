@@ -351,7 +351,11 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             row(BTN_TORCH_ON, BTN_TORCH_OFF)
             row(BTN_ARM, BTN_DISARM)
             row(BTN_MODE_AUDIO, BTN_MODE_AV, BTN_MODE_VIDEO)
-            return JSONObject().put("keyboard", rows).put("resize_keyboard", true).put("is_persistent", true).toString()
+            // Not persistent + one-time: the chat stays full screen; the buttons pop up from the
+            // ⌨️ icon in the typing box (or /keys) and fold away after a tap.
+            return JSONObject().put("keyboard", rows).put("resize_keyboard", true)
+                .put("is_persistent", false).put("one_time_keyboard", true)
+                .put("input_field_placeholder", "📋 /menu = كل الأزرار").toString()
         }
 
         /**
@@ -433,6 +437,8 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             t, "setMyCommands", mapOf(
                 "commands" to JSONArray().apply {
                     listOf(
+                        "menu" to "📋 كل الأزرار (كل الإمكانيات)",
+                        "keys" to "⌨️ الزراير السريعة تحت الكتابة",
                         "live" to "بث مباشر بالصوت والصورة",
                         "snap" to "صورة دلوقتي",
                         "flash" to "صورة بالفلاش",
@@ -457,7 +463,6 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                         "myid" to "رقم الشات",
                         "pause" to "وقّف التسجيل مؤقتاً",
                         "resume" to "كمّل التسجيل",
-                        "menu" to "📋 كل الأزرار",
                         "ask" to "اسأل الكاميرا: /ask كام واحد جه النهارده؟",
                         "adb" to "التصحيح اللاسلكي للكمبيوتر: on / off",
                         "clip" to "فيديو آخر 20 ثانية: /clip 30",
@@ -468,6 +473,8 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                 }.toString()
             )
         )
+        // The blue "القائمة" button next to the typing box opens the command list above.
+        post(t, "setChatMenuButton", mapOf("menu_button" to JSONObject().put("type", "commands").toString()))
         var offset = CctvPrefs.tgOffset(ctx)
         var backoff = 5_000L
         while (running) {
@@ -547,6 +554,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         if (handleTalkText(text, cmd, arg)) return
         when {
             text == BTN_MORE || cmd == "/menu" || cmd == "/start" -> sendMenu()
+            cmd == "/keys" || text == "الزراير" -> send("⌨️ الزراير السريعة طلعت تحت 👇 (بتختفي بعد ما تدوس، وترجّعها من علامة ⌨️ جنب الكتابة)", keyboard = true)
             text == BTN_VIDEO || cmd == "/clip" -> doClip(arg.toIntOrNull()?.coerceIn(5, 60) ?: 20)
             text == BTN_LISTEN || cmd == "/listen" -> doListen(arg.toIntOrNull()?.coerceIn(5, 120) ?: 30)
             cmd == "/tts" -> runAction(if (arg.isEmpty()) "ttslist" else "tts:$arg")
@@ -583,8 +591,8 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                 ShopSpeaker.ringBell(ctx, 3)
                 send("🔔 الجرس رن في المكان")
             }
-            text == BTN_STATUS || cmd == "/status" || text == "الحالة" -> send(handler.statusText(), keyboard = true)
-            cmd == "/report" || text == "التقرير" || text == "تقرير" -> send(handler.reportText(), keyboard = true)
+            text == BTN_STATUS || cmd == "/status" || text == "الحالة" -> send(handler.statusText())
+            cmd == "/report" || text == "التقرير" || text == "تقرير" -> send(handler.reportText())
             text == BTN_TORCH_ON || cmd == "/light_on" -> {
                 if (!CctvPrefs.allowFlash(ctx)) return send("الفلاش من بعيد مقفول من إعدادات التطبيق")
                 send(if (handler.setTorch(true)) "💡 النور شغال" else "الكاميرا مش جاهزة دلوقتي")
@@ -605,7 +613,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                     text == BTN_MODE_AUDIO || cmd == "/audio" || arg == "audio" || arg == "صوت" -> "audio"
                     text == BTN_MODE_VIDEO || cmd == "/video" || arg == "video" || arg == "صورة" -> "video"
                     text == BTN_MODE_AV || cmd == "/av" || arg == "av" -> "av"
-                    else -> return send("الوضع دلوقتي: ${CctvPrefs.captureModeLabel(CctvPrefs.captureMode(ctx))}\nاختار: /audio صوت بس • /video صورة بس • /av الاتنين", keyboard = true)
+                    else -> return send("الوضع دلوقتي: ${CctvPrefs.captureModeLabel(CctvPrefs.captureMode(ctx))}\nاختار: /audio صوت بس • /video صورة بس • /av الاتنين")
                 }
                 CctvPrefs.saveConfig(ctx, mapOf("captureMode" to mode))
                 send(
@@ -614,10 +622,10 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                         "video" -> "\nبيسجل صورة من غير صوت."
                         else -> ""
                     },
-                    keyboard = true
+                    keyboard = false
                 )
             }
-            cmd == "/prayer" || text == "مواعيد الصلاة" || text == "الصلاة" -> send(ShopAnnouncer.timesText(ctx), keyboard = true)
+            cmd == "/prayer" || text == "مواعيد الصلاة" || text == "الصلاة" -> send(ShopAnnouncer.timesText(ctx))
             cmd == "/salawat" -> {
                 when (arg.lowercase()) {
                     "on", "شغل", "شغّل" -> CctvPrefs.saveConfig(ctx, mapOf("salawatOn" to true))
@@ -634,7 +642,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                     "📿 التذكير: " + (if (CctvPrefs.salawatOn(ctx)) "شغال كل ${CctvPrefs.salawatMin(ctx)} دقيقة" else "مقفول") +
                         " (من ${CctvPrefs.salawatFrom(ctx)} لـ ${CctvPrefs.salawatTo(ctx)})\n\"${CctvPrefs.salawatText(ctx)}\"\n" +
                         "/salawat on • /salawat off • /salawat 20 (كل 20 دقيقة) • /salawat الكلام اللي يتقال",
-                    keyboard = true
+                    keyboard = false
                 )
             }
             cmd == "/adhan" -> {
@@ -655,7 +663,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                     ShopAnnouncer.timesText(ctx) + "\n\n" +
                         (if (hasFile) "🎵 صوت الأذان: التسجيل اللي بعته" else "🎵 صوت الأذان: إعلان بالكلام. ابعت ملف أذان صوتي واكتب عليه \"اذان\" ويتشغل هو") +
                         "\n/adhan on • /adhan off • /adhan test • /adhan fajr (الفجر كمان) • /adhan اسم المدينة",
-                    keyboard = true
+                    keyboard = false
                 )
             }
             cmd == "/quality" || cmd == "/adaptive" -> {
@@ -666,7 +674,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                 send(
                     "🎚️ الجودة التكيفية: " + (if (CctvPrefs.adaptiveQuality(ctx)) "شغالة" else "مقفولة") +
                         "\nلما حد يبقى قدام الكاميرا، الجودة بترفع درجة (لحد 1080p) وترجع لوحدها بعد ما يمشي.\n/quality on • /quality off",
-                    keyboard = true
+                    keyboard = false
                 )
             }
             cmd == "/find" || cmd == "/search" || text.startsWith("دور ") -> {
@@ -728,7 +736,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             }
             // A plain sentence = a question for the camera ("كام واحد جه النهارده؟").
             !text.startsWith("/") && text.length >= 4 && text !in MAIN_BUTTONS -> askCamera(text)
-            else -> send(helpText(), keyboard = true)
+            else -> send(helpText())
         }
     }
 
@@ -761,8 +769,6 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         val c = chatId
         Thread {
             post(t, "sendMessage", mapOf("chat_id" to c, "text" to "📋 كل الأزرار: دوس على اللي انت عايزه", "reply_markup" to menuJson()))
-            // Also refresh the keyboard under the typing box (new buttons).
-            sendText(t, c, "الزراير الأساسية تحت 👇", keyboard = true)
         }.start()
     }
 
@@ -899,7 +905,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                 }
             }
             key == "askhelp" -> send(askHelp())
-            key == "help" -> send(helpText(), keyboard = true)
+            key == "help" -> send(helpText())
         }
     }
 
@@ -1126,7 +1132,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             dest.delete()
             tmp.renameTo(dest)
             CctvPrefs.saveConfig(ctx, mapOf("adhanOn" to true))
-            send("🕌 تمام، ده بقى صوت الأذان في المحل (${ms / 1000} ثانية). والأذان اتشغّل.\n" + ShopAnnouncer.timesText(ctx), keyboard = true)
+            send("🕌 تمام، ده بقى صوت الأذان في المحل (${ms / 1000} ثانية). والأذان اتشغّل.\n" + ShopAnnouncer.timesText(ctx))
         } catch (_: Exception) {
             tmp.delete()
             send("ما قدرتش أنزّل الملف")
