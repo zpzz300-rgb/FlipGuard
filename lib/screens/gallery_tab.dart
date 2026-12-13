@@ -204,8 +204,9 @@ class _GalleryTabState extends State<GalleryTab> {
     );
   }
 
-  Future<void> _openInApp(Map<String, dynamic> item) async {
-    final deleted = await Navigator.of(context).push<bool>(
+  Future<void> _openInApp(List<Map<String, dynamic>> list, int index) async {
+    final item = list[index];
+    final changed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => Theme(
           data: Fg.videoTheme(),
@@ -216,12 +217,14 @@ class _GalleryTabState extends State<GalleryTab> {
             isVideo: item['isVideo'] == true,
             width: (item['width'] as int?) ?? 0,
             height: (item['height'] as int?) ?? 0,
+            playlist: list,
+            initialIndex: index,
           ),
         ),
       ),
     );
-    if (deleted == true) {
-      _thumbCache.remove((item['uri'] as String?) ?? '');
+    if (changed == true) {
+      _thumbCache.clear();
       await _load();
     }
   }
@@ -370,7 +373,7 @@ class _GalleryTabState extends State<GalleryTab> {
                 final picked = _sel.contains(uri);
                 return InkWell(
                   onTap: () =>
-                      _sel.isNotEmpty ? _toggle(uri) : _openInApp(item),
+                      _sel.isNotEmpty ? _toggle(uri) : _openInApp(items, i),
                   onLongPress: () => _toggle(uri),
                   child: Stack(
                     fit: StackFit.expand,

@@ -39,9 +39,13 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
   bool _playing = true;
   bool _opening = false;
   double _speed = 1.0;
-  int _vw = 0, _vh = 0;
+  int _vw = 0, _vh = 0, _rot = 0;
+  int _quarterTurns = 0;
+  int _orientMode = 0; // 0=auto(all 4), 1=landscapeLeft, 2=landscapeRight, 3=portrait
+  bool _fillCrop = false;
+  bool _showOverlay = true;
   String? _toast;
-  Timer? _poll, _toastTimer, _jump;
+  Timer? _poll, _toastTimer, _jump, _hideTimer;
   bool _dragging = false;
   int _dragMs = 0;
 
@@ -51,6 +55,13 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
   void initState() {
     super.initState();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.portraitUp,
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+      DeviceOrientation.portraitDown,
+    ]);
+    _kickHide();
     _load();
   }
 
@@ -59,10 +70,42 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
     _poll?.cancel();
     _toastTimer?.cancel();
     _jump?.cancel();
+    _hideTimer?.cancel();
     final id = _vid;
     if (id != null) _ch.invokeMethod('dispose', {'id': id});
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    SystemChrome.setPreferredOrientations(const []);
     super.dispose();
+  }
+
+  void _kickHide() {
+    _hideTimer?.cancel();
+    _hideTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted && _playing && !_dragging) setState(() => _showOverlay = false);
+    });
+  }
+
+  Future<void> _cycleOrientation() async {
+    final next = (_orientMode + 1) % 4;
+    setState(() => _orientMode = next);
+    await SystemChrome.setPreferredOrientations(switch (next) {
+      1 => const [DeviceOrientation.landscapeLeft],
+      2 => const [DeviceOrientation.landscapeRight],
+      3 => const [DeviceOrientation.portraitUp],
+      _ => const [
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+        DeviceOrientation.portraitDown,
+      ],
+    });
+    _say(switch (next) {
+      1 => '📱 يمين',
+      2 => '📱 شمال',
+      3 => '📱 طولي',
+      _ => '🔄 تلقائي (يمين وشمال)',
+    });
+    _kickHide();
   }
 
   static String _two(int v) => v.toString().padLeft(2, '0');
@@ -158,6 +201,7 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
       if (!_dragging) _posMs = pos;
       _vw = (st['width'] as num?)?.toInt() ?? 0;
       _vh = (st['height'] as num?)?.toInt() ?? 0;
+      _rot = (st['rotation'] as num?)?.toInt() ?? 0;
     });
     if (ended && _playing) await _next(auto: true);
   }
@@ -167,9 +211,14 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
       final gap = _clips[_cur + 1].startMs - _clips[_cur].endMs;
       if (auto && gap > 60000) _say('قفزنا فجوة ${(gap / 60000).round()} دقيقة');
       await _openClip(_cur + 1, 0);
+    } else if (_dayIx > 0) {
+      // Cross into the newer day smoothly.
+      await _changeDay(-1);
     } else if (auto) {
       setState(() => _playing = false);
       _say('خلص اليوم');
+    } else {
+      _say('ده آخر مقطع');
     }
   }
 
@@ -178,6 +227,10 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
       await _call('seekTo', {'ms': 0, 'exact': true});
     } else if (_cur > 0) {
       await _openClip(_cur - 1, 0);
+    } else if (_dayIx + 1 < _days.length) {
+      await _changeDay(1, jumpToLast: true);
+    } else {
+      _say('ده أول مقطع');
     }
   }
 
@@ -231,7 +284,7 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
     await _call(_playing ? 'play' : 'pause');
   }
 
-  Future<void> _changeDay(int delta) async {
+  Future<void> _changeDay(int delta, {bool jumpToLast = false}) async {
     final n = _dayIx + delta;
     if (n < 0 || n >= _days.length) return;
     _dayIx = n;
@@ -240,7 +293,7 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
     _cur = -1;
     if (old != null) _ch.invokeMethod('dispose', {'id': old});
     setState(() {});
-    if (_clips.isNotEmpty) await _openClip(0, 0);
+    if (_clips.isNotEmpty) await _openClip(jumpToLast ? _clips.length - 1 : 0, 0);
   }
 
   String _clock(int dayMs) {
@@ -262,54 +315,112 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
     }
     final shown = _dragging ? _dragMs : _nowDayMs;
     final day = _days[_dayIx];
+    final w = _vw > 0 ? _vw.toDouble() : 16.0;
+    final h = _vh > 0 ? _vh.toDouble() : 9.0;
     return Scaffold(
       backgroundColor: Colors.black,
-      body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  if (_vid != null)
-                    AspectRatio(
-                      aspectRatio: (_vw > 0 && _vh > 0) ? _vw / _vh : 16 / 9,
-                      child: Texture(textureId: _vid!),
-                    ),
-                  PositionedDirectional(
-                    top: 4,
-                    start: 4,
-                    child: IconButton(
-                      icon: const Icon(Icons.arrow_back, color: Colors.white),
-                      onPressed: () => Navigator.of(context).pop(),
-                    ),
-                  ),
-                  PositionedDirectional(
-                    top: 12,
-                    end: 14,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(10)),
-                      child: Text(
-                        '$day   ${_clock(shown)}',
-                        textDirection: TextDirection.ltr,
-                        style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold, fontFeatures: [FontFeature.tabularFigures()]),
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                setState(() => _showOverlay = !_showOverlay);
+                if (_showOverlay) _kickHide();
+              },
+              child: InteractiveViewer(
+                minScale: 1.0,
+                maxScale: 8.0,
+                child: _vid == null
+                    ? const SizedBox.shrink()
+                    : SizedBox.expand(
+                        child: FittedBox(
+                          fit: _fillCrop ? BoxFit.cover : BoxFit.contain,
+                          clipBehavior: Clip.hardEdge,
+                          child: RotatedBox(
+                            quarterTurns: (_quarterTurns + (_rot ~/ 90)) % 4,
+                            child: SizedBox(width: w, height: h, child: Texture(textureId: _vid!)),
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                  if (_toast != null)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                      decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(12)),
-                      child: Text(_toast!, style: const TextStyle(color: Colors.white, fontSize: 18)),
-                    ),
-                ],
               ),
             ),
-            _timeline(shown),
-            _controls(),
-          ],
-        ),
+          ),
+          if (_showOverlay)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: SafeArea(
+                bottom: false,
+                child: Container(
+                  color: Colors.black.withValues(alpha: 0.55),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  child: Row(
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.arrow_back, color: Colors.white),
+                        onPressed: () => Navigator.of(context).pop(),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(10)),
+                        child: Text(
+                          '$day  ${_clock(shown)}',
+                          textDirection: TextDirection.ltr,
+                          style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold, fontFeatures: [FontFeature.tabularFigures()]),
+                        ),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        icon: const Icon(Icons.rotate_right, color: Colors.white),
+                        tooltip: 'تدوير 90°',
+                        onPressed: () {
+                          setState(() => _quarterTurns = (_quarterTurns + 1) % 4);
+                          _kickHide();
+                        },
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.screen_rotation, color: Colors.white),
+                        tooltip: 'تدوير الشاشة يمين/شمال',
+                        onPressed: _cycleOrientation,
+                      ),
+                      IconButton(
+                        icon: Icon(_fillCrop ? Icons.fit_screen : Icons.aspect_ratio, color: _fillCrop ? Colors.pinkAccent : Colors.white),
+                        tooltip: 'ملء / احتواء',
+                        onPressed: () {
+                          setState(() => _fillCrop = !_fillCrop);
+                          _say(_fillCrop ? 'ملء الشاشة كامل' : 'عرض كامل');
+                          _kickHide();
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          if (_showOverlay)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [_timeline(shown), _controls()],
+                ),
+              ),
+            ),
+          if (_toast != null)
+            Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(12)),
+                child: Text(_toast!, style: const TextStyle(color: Colors.white, fontSize: 16)),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -351,7 +462,7 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
           child: Text(label, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
         );
     return Container(
-      color: const Color(0xFF111827),
+      color: const Color(0xCC111827),
       padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
       child: Column(
         mainAxisSize: MainAxisSize.min,

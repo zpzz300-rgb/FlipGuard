@@ -13,6 +13,8 @@ class MediaViewerScreen extends StatefulWidget {
   final bool isVideo;
   final int width;
   final int height;
+  final List<Map<String, dynamic>> playlist;
+  final int initialIndex;
 
   const MediaViewerScreen({
     super.key,
@@ -22,6 +24,8 @@ class MediaViewerScreen extends StatefulWidget {
     required this.isVideo,
     required this.width,
     required this.height,
+    this.playlist = const [],
+    this.initialIndex = 0,
   });
 
   @override
@@ -53,13 +57,30 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   String? _error;
   bool _dragging = false;
 
-  bool _full = false;
-  bool _landscape = false;
+  bool _full = true;
+  bool _fillCrop = false;
+  int _orientMode = 0; // 0=auto(all 4), 1=landscapeLeft, 2=landscapeRight, 3=portrait
+  bool _autoNext = true;
+  bool _anyDeleted = false;
   bool _controls = true;
   double? _holdRestoreSpeed;
   double _zoom = 1.0;
   Offset? _doubleTapPos;
   String? _flash;
+
+  late final List<Map<String, dynamic>> _items;
+  int _curIdx = 0;
+
+  Map<String, dynamic>? get _curItem =>
+      (_curIdx >= 0 && _curIdx < _items.length) ? _items[_curIdx] : null;
+  String get _curUri => (_curItem?['uri'] as String?) ?? widget.uri;
+  String get _curPath => (_curItem?['path'] as String?) ?? widget.path;
+  String get _curName => (_curItem?['name'] as String?) ?? widget.name;
+  bool get _curIsVideo => _curItem != null ? (_curItem!['isVideo'] == true) : widget.isVideo;
+  int get _curW => (_curItem?['width'] as int?) ?? widget.width;
+  int get _curH => (_curItem?['height'] as int?) ?? widget.height;
+  bool get _hasPrev => _curIdx > 0;
+  bool get _hasNext => _curIdx + 1 < _items.length;
 
   // Swipe gestures (like the well-known phone players): right half ↕ volume, left half ↕
   // picture light, ↔ seek. Only with one finger and no zoom, so pinch/pan still work.
@@ -91,11 +112,21 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   @override
   void initState() {
     super.initState();
+    _items = widget.playlist.map((e) => Map<String, dynamic>.from(e)).toList();
+    _curIdx = _items.isEmpty ? 0 : widget.initialIndex.clamp(0, _items.length - 1);
     _tc.addListener(() {
       final z = _tc.value.getMaxScaleOnAxis();
       if ((z - _zoom).abs() > 0.01 && mounted) setState(() => _zoom = z);
     });
-    if (widget.isVideo) {
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.portraitUp,
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+      DeviceOrientation.portraitDown,
+    ]);
+    _kickHide();
+    if (_curIsVideo) {
       _openVideo();
     } else {
       _loadPhoto();
@@ -110,10 +141,8 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     _hudTimer?.cancel();
     final id = _vid;
     if (id != null) _ch.invokeMethod('dispose', {'id': id});
-    if (_full || _landscape) {
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-      SystemChrome.setPreferredOrientations(const []);
-    }
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    SystemChrome.setPreferredOrientations(const []);
     _tc.dispose();
     super.dispose();
   }
@@ -123,7 +152,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   Future<void> _openVideo() async {
     if (defaultTargetPlatform != TargetPlatform.android) return;
     try {
-      final r = await _ch.invokeMethod<Map>('create', {'uri': widget.uri});
+      final r = await _ch.invokeMethod<Map>('create', {'uri': _curUri});
       final id = (r?['id'] as num?)?.toInt();
       if (id == null || !mounted) {
         if (id != null) _ch.invokeMethod('dispose', {'id': id});
@@ -131,6 +160,15 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
       }
       setState(() {
         _vid = id;
+        _posMs = 0;
+        _durMs = 0;
+        _vw = 0;
+        _vh = 0;
+        _rot = 0;
+        _ended = false;
+        _isPlaying = true;
+        _error = null;
+        _clipStartMs = null;
         _volume = _keepVolume;
         _muted = _keepMuted;
         _speed = _keepSpeed;
@@ -139,9 +177,33 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
       _readSysVol();
       await _applyVolume();
       if (_speed != 1.0) await _call('setSpeed', {'speed': _speed});
-      _pollTimer = Timer.periodic(const Duration(milliseconds: 250), (_) => _poll());
+      _pollTimer ??= Timer.periodic(const Duration(milliseconds: 250), (_) => _poll());
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
+    }
+  }
+
+  Future<void> _openClipAt(int index) async {
+    if (index < 0 || index >= _items.length) return;
+    final oldVid = _vid;
+    setState(() {
+      _curIdx = index;
+      _vid = null;
+      _imageBytes = null;
+      _error = null;
+      _posMs = 0;
+      _durMs = 0;
+      _ended = false;
+      _clipStartMs = null;
+    });
+    _tc.value = Matrix4.identity();
+    if (oldVid != null) _ch.invokeMethod('dispose', {'id': oldVid});
+    if (_items.length > 1) _showToast('${index + 1} / ${_items.length} • $_curName');
+    _kickHide();
+    if (_curIsVideo) {
+      await _openVideo();
+    } else {
+      await _loadPhoto();
     }
   }
 
@@ -158,17 +220,22 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   Future<void> _poll() async {
     final st = await _call('getState');
     if (st is! Map || !mounted) return;
+    final wasEnded = _ended;
+    final nowEnded = st['ended'] == true;
     setState(() {
       if (!_dragging) _posMs = (st['positionMs'] as num?)?.toInt() ?? 0;
       _durMs = (st['durationMs'] as num?)?.toInt() ?? 0;
-      _isPlaying = st['playWhenReady'] == true && st['ended'] != true;
-      _ended = st['ended'] == true;
+      _isPlaying = st['playWhenReady'] == true && !nowEnded;
+      _ended = nowEnded;
       _vw = (st['width'] as num?)?.toInt() ?? 0;
       _vh = (st['height'] as num?)?.toInt() ?? 0;
       _rot = (st['rotation'] as num?)?.toInt() ?? 0;
       _hasAudio = st['hasAudio'] != false;
       _error = st['error'] as String?;
     });
+    if (!wasEnded && nowEnded && _autoNext && _hasNext) {
+      await _openClipAt(_curIdx + 1);
+    }
   }
 
   Future<void> _applyVolume() => _call('setVolume', {'volume': _muted ? 0.0 : _volume});
@@ -224,7 +291,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     if (_pointers == 1) {
       _swStart = e.localPosition;
       _swAxis = null;
-      if (widget.isVideo) _readSysVol(); // the volume keys may have changed it
+      if (_curIsVideo) _readSysVol(); // the volume keys may have changed it
     } else {
       _swCancel(); // second finger = pinch zoom, not a swipe
     }
@@ -251,7 +318,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
 
   void _swMove(PointerMoveEvent e, Size box) {
     final start = _swStart;
-    if (start == null || _pointers != 1 || !widget.isVideo || _zoom > 1.05 || _holdRestoreSpeed != null) return;
+    if (start == null || _pointers != 1 || !_curIsVideo || _zoom > 1.05 || _holdRestoreSpeed != null) return;
     final d = e.localPosition - start;
     if (_swAxis == null) {
       if (d.distance < 18) return;
@@ -329,24 +396,32 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
       _controls = true;
     });
     await SystemChrome.setEnabledSystemUIMode(on ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
-    if (!on && _landscape) {
-      setState(() => _landscape = false);
-      await SystemChrome.setPreferredOrientations(const []);
-    }
     _kickHide();
   }
 
-  Future<void> _toggleLandscape() async {
-    final on = !_landscape;
-    setState(() => _landscape = on);
-    await SystemChrome.setPreferredOrientations(on
-        ? const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]
-        : const []);
-    if (on && !_full) {
-      await _setFull(true);
-    } else if (!on && _full) {
-      await _setFull(false);
-    }
+  Future<void> _cycleOrientation() async {
+    final next = (_orientMode + 1) % 4;
+    setState(() => _orientMode = next);
+    final list = switch (next) {
+      1 => const [DeviceOrientation.landscapeLeft],
+      2 => const [DeviceOrientation.landscapeRight],
+      3 => const [DeviceOrientation.portraitUp],
+      _ => const [
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+        DeviceOrientation.portraitDown,
+      ],
+    };
+    await SystemChrome.setPreferredOrientations(list);
+    final label = switch (next) {
+      1 => '📱↔ بالعرض يمين',
+      2 => '📱↔ بالعرض شمال',
+      3 => '📱 طولي',
+      _ => '🔄 دوران تلقائي (يمين وشمال)',
+    };
+    _showToast(label);
+    _kickHide();
   }
 
   void _kickHide() {
@@ -366,11 +441,10 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   }
 
   void _onTap() {
-    if (!widget.isVideo) return;
     if (_full) {
       setState(() => _controls = !_controls);
       if (_controls) _kickHide();
-    } else {
+    } else if (_curIsVideo) {
       _togglePlay();
     }
   }
@@ -382,10 +456,10 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
       return;
     }
     final fx = p.dx / box.width;
-    if (widget.isVideo && fx < 0.33) {
+    if (_curIsVideo && fx < 0.33) {
       _seekBy(-10000);
       _showFlash('⏪ 10ث');
-    } else if (widget.isVideo && fx > 0.67) {
+    } else if (_curIsVideo && fx > 0.67) {
       _seekBy(10000);
       _showFlash('10ث ⏩');
     } else {
@@ -397,7 +471,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   }
 
   void _holdStart() {
-    if (!widget.isVideo || _zoom > 1.05) return;
+    if (!_curIsVideo || _zoom > 1.05) return;
     _holdRestoreSpeed = _speed;
     final s = _speed < 2 ? 2.0 : (_speed * 2).clamp(2.0, 16.0);
     _setSpeed(s, remember: false);
@@ -422,7 +496,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
 
   Future<void> _loadPhoto() async {
     setState(() => _loadingImage = true);
-    final bytes = await HubBridge.instance.getMediaBytes(widget.uri);
+    final bytes = await HubBridge.instance.getMediaBytes(_curUri);
     if (mounted) {
       setState(() {
         _imageBytes = bytes;
@@ -442,7 +516,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   String _fmtSpeed(double s) => s == s.roundToDouble() ? '${s.toInt()}x' : '${s}x';
 
   Future<void> _takeSnapshot() async {
-    final res = await HubBridge.instance.saveVideoSnapshot(widget.uri, _posMs);
+    final res = await HubBridge.instance.saveVideoSnapshot(_curUri, _posMs);
     _showToast(res.startsWith('OK:') ? 'تم حفظ اللقطة في الاستوديو' : 'تعذر حفظ اللقطة: $res');
   }
 
@@ -459,7 +533,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
         _busyClip = true;
       });
       final res = await HubBridge.instance.clipVideoSegment(
-        widget.uri,
+        _curUri,
         start < end ? start : end,
         end > start ? end : start + 1000,
       );
@@ -475,11 +549,11 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   @override
   Widget build(BuildContext context) {
     final overlay = _full;
-    final showBars = !overlay || _controls;
+    final showBars = !overlay || _controls || !_curIsVideo;
     return PopScope(
-      canPop: !_full,
+      canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _full) _setFull(false);
+        if (!didPop) Navigator.of(context).pop(_anyDeleted);
       },
       child: Directionality(
         textDirection: TextDirection.rtl,
@@ -489,7 +563,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
               ? Stack(children: [
                   Positioned.fill(child: _viewer()),
                   if (showBars) Positioned(top: 0, left: 0, right: 0, child: SafeArea(bottom: false, child: _topBar(true))),
-                  if (showBars && widget.isVideo)
+                  if (showBars && _curIsVideo)
                     Positioned(left: 0, right: 0, bottom: 0, child: SafeArea(top: false, child: _bottomPanel(true))),
                   ..._hud(),
                 ])
@@ -498,7 +572,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                     Column(children: [
                       _topBar(false),
                       Expanded(child: Stack(children: [Positioned.fill(child: _viewer()), ..._hud()])),
-                      if (widget.isVideo) _bottomPanel(false),
+                      if (_curIsVideo) _bottomPanel(false),
                     ]),
                   ]),
                 ),
@@ -566,7 +640,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
             child: _pill('🔍 ${_zoom.toStringAsFixed(1)}x  ✕'),
           ),
         ),
-      if (widget.isVideo && _vid != null && _vw == 0 && _error == null)
+      if (_curIsVideo && _vid != null && _vw == 0 && _error == null)
         const Center(child: CircularProgressIndicator()),
       if (_error != null)
         Center(child: _pill('تعذر تشغيل الفيديو: $_error')),
@@ -592,16 +666,18 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
 
   Widget _viewer() {
     Widget content;
-    if (widget.isVideo) {
+    if (_curIsVideo) {
       final id = _vid;
       if (id == null) {
         content = const SizedBox.shrink();
       } else {
-        final ar = (_vw > 0 && _vh > 0) ? _vw / _vh : 16 / 9;
+        final w = _vw > 0 ? _vw.toDouble() : 16.0;
+        final h = _vh > 0 ? _vh.toDouble() : 9.0;
         content = RotatedBox(
           quarterTurns: (_rot ~/ 90) % 4,
-          child: AspectRatio(
-            aspectRatio: ar,
+          child: SizedBox(
+            width: w,
+            height: h,
             child: _bright.abs() < 0.01
                 ? Texture(textureId: id)
                 : ColorFiltered(colorFilter: _lightFilter(_bright), child: Texture(textureId: id)),
@@ -612,13 +688,23 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
       content = _loadingImage
           ? const CircularProgressIndicator()
           : (_imageBytes != null
-              ? Image.memory(_imageBytes!, fit: BoxFit.contain)
-              : (widget.path.isNotEmpty && File(widget.path).existsSync()
-                  ? Image.file(File(widget.path), fit: BoxFit.contain)
+              ? Image.memory(_imageBytes!, fit: _fillCrop ? BoxFit.cover : BoxFit.contain)
+              : (_curPath.isNotEmpty && File(_curPath).existsSync()
+                  ? Image.file(File(_curPath), fit: _fillCrop ? BoxFit.cover : BoxFit.contain)
                   : const Icon(Icons.broken_image, size: 48, color: Colors.white54)));
     }
     return LayoutBuilder(builder: (context, c) {
       final box = Size(c.maxWidth, c.maxHeight);
+      final rotatedChild = RotatedBox(quarterTurns: _quarterTurns, child: content);
+      final fitted = (_curIsVideo && _vid != null)
+          ? SizedBox.expand(
+              child: FittedBox(
+                fit: _fillCrop ? BoxFit.cover : BoxFit.contain,
+                clipBehavior: Clip.hardEdge,
+                child: rotatedChild,
+              ),
+            )
+          : SizedBox(width: box.width, height: box.height, child: Center(child: rotatedChild));
       return ClipRect(
         child: Listener(
           // Raw pointers: watching doesn't steal anything from zoom/tap/double-tap.
@@ -627,23 +713,19 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
           onPointerUp: (_) => _swUp(),
           onPointerCancel: (_) => _swUp(),
           child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: _onTap,
-          onDoubleTapDown: (d) => _doubleTapPos = d.localPosition,
-          onDoubleTap: () => _onDoubleTap(box),
-          onLongPressStart: (_) => _holdStart(),
-          onLongPressEnd: (_) => _holdEnd(),
-          child: InteractiveViewer(
-            transformationController: _tc,
-            minScale: 1.0,
-            maxScale: 10.0,
-            child: SizedBox(
-              width: box.width,
-              height: box.height,
-              child: Center(child: RotatedBox(quarterTurns: _quarterTurns, child: content)),
+            behavior: HitTestBehavior.opaque,
+            onTap: _onTap,
+            onDoubleTapDown: (d) => _doubleTapPos = d.localPosition,
+            onDoubleTap: () => _onDoubleTap(box),
+            onLongPressStart: (_) => _holdStart(),
+            onLongPressEnd: (_) => _holdEnd(),
+            child: InteractiveViewer(
+              transformationController: _tc,
+              minScale: 1.0,
+              maxScale: 10.0,
+              child: SizedBox(width: box.width, height: box.height, child: fitted),
             ),
           ),
-        ),
         ),
       );
     });
@@ -652,35 +734,30 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   Widget _iconBtn(IconData icon, VoidCallback onTap, {Color? color, String? tip, double size = 20}) => IconButton(
         icon: Icon(icon, size: size, color: color),
         padding: EdgeInsets.zero,
-        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
         tooltip: tip,
         onPressed: onTap,
       );
 
   Widget _topBar(bool overlay) {
+    final posTag = _items.length > 1 ? '[${_curIdx + 1}/${_items.length}] ' : '';
     return Container(
-      height: 42,
-      padding: const EdgeInsets.symmetric(horizontal: 6),
-      color: overlay ? Colors.black54 : const Color(0xFF101316),
+      height: 44,
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      color: overlay ? Colors.black.withValues(alpha: 0.65) : const Color(0xFF101316),
       child: Row(
         children: [
-          _iconBtn(Icons.arrow_back, () {
-            if (_full) {
-              _setFull(false);
-            } else {
-              Navigator.of(context).pop(false);
-            }
-          }),
+          _iconBtn(Icons.arrow_back, () => Navigator.of(context).pop(_anyDeleted), tip: 'رجوع'),
           Expanded(
             child: Text(
-              widget.width > 0 && widget.height > 0 ? '${widget.name} (${widget.width}x${widget.height})' : widget.name,
+              _curW > 0 && _curH > 0 ? '$posTag$_curName (${_curW}x$_curH)' : '$posTag$_curName',
               style: const TextStyle(fontSize: 10),
               textDirection: TextDirection.ltr,
               textAlign: TextAlign.right,
               overflow: TextOverflow.ellipsis,
             ),
           ),
-          if (widget.isVideo) ...[
+          if (_curIsVideo) ...[
             _iconBtn(Icons.camera_alt_outlined, _takeSnapshot, color: Fg.pinkOnVideo, tip: 'لقطة صورة'),
             _iconBtn(
               _clipStartMs != null ? Icons.stop_circle : Icons.fiber_manual_record,
@@ -689,31 +766,51 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
               tip: 'تسجيل مقطع من الفيديو',
             ),
           ],
-          _iconBtn(Icons.rotate_right, () => setState(() => _quarterTurns = (_quarterTurns + 1) % 4), tip: 'لف الصورة'),
-          if (!_full && widget.uri.startsWith('content://')) ...[
+          _iconBtn(Icons.rotate_left, () {
+            setState(() => _quarterTurns = (_quarterTurns + 3) % 4);
+            _kickHide();
+          }, tip: 'لف شمال 90°'),
+          _iconBtn(Icons.rotate_right, () {
+            setState(() => _quarterTurns = (_quarterTurns + 1) % 4);
+            _kickHide();
+          }, tip: 'لف يمين 90°'),
+          if (_curUri.startsWith('content://')) ...[
             _iconBtn(
               Icons.bolt,
-              () => HubBridge.instance.quickShareMedia([widget.uri], video: widget.isVideo),
+              () => HubBridge.instance.quickShareMedia([_curUri], video: _curIsVideo),
               tip: 'Quick Share',
               color: Colors.lightBlueAccent,
             ),
             _iconBtn(
               Icons.cloud_upload,
               () async {
-                final res = await HubBridge.instance.shareToMyCloud([widget.uri], video: widget.isVideo);
+                final res = await HubBridge.instance.shareToMyCloud([_curUri], video: _curIsVideo);
                 if (!mounted) return;
                 final msg = (res['note'] as String?) ?? (res['error'] as String?) ?? 'My Cloud Home';
                 ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
               },
               tip: 'My Cloud Home',
             ),
-            _iconBtn(Icons.send, () => HubBridge.instance.shareMedia([widget.uri], video: widget.isVideo), tip: 'مشاركة'),
-          ],
-          if (!_full)
+            _iconBtn(Icons.send, () => HubBridge.instance.shareMedia([_curUri], video: _curIsVideo), tip: 'مشاركة'),
             _iconBtn(Icons.delete_outline, () async {
-              final ok = await HubBridge.instance.deleteMedia(widget.uri);
-              if (mounted) Navigator.of(context).pop(ok);
-            }, color: Colors.redAccent),
+              final ok = await HubBridge.instance.deleteMedia(_curUri);
+              if (!mounted || !ok) return;
+              _anyDeleted = true;
+              if (_items.length <= 1) {
+                Navigator.of(context).pop(true);
+                return;
+              }
+              setState(() => _items.removeAt(_curIdx));
+              final nextIdx = _curIdx.clamp(0, _items.length - 1);
+              await _openClipAt(nextIdx);
+            }, color: Colors.redAccent, tip: 'حذف'),
+          ],
+          if (!_curIsVideo && _items.length > 1) ...[
+            _iconBtn(Icons.chevron_left, () { if (_hasPrev) _openClipAt(_curIdx - 1); },
+                color: _hasPrev ? Colors.white : Colors.white24, tip: 'السابق'),
+            _iconBtn(Icons.chevron_right, () { if (_hasNext) _openClipAt(_curIdx + 1); },
+                color: _hasNext ? Colors.white : Colors.white24, tip: 'التالي'),
+          ],
         ],
       ),
     );
@@ -724,8 +821,14 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     final volIcon = (_muted || _volume == 0)
         ? Icons.volume_off
         : (_volume < 0.5 ? Icons.volume_down : Icons.volume_up);
+    final orientLabel = switch (_orientMode) {
+      1 => '📱 يمين',
+      2 => '📱 شمال',
+      3 => '📱 طولي',
+      _ => '🔄 تلقائي',
+    };
     return Container(
-      color: overlay ? Colors.black54 : const Color(0xFF101316),
+      color: overlay ? Colors.black.withValues(alpha: 0.65) : const Color(0xFF101316),
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
       child: Directionality(
         textDirection: TextDirection.ltr,
@@ -761,8 +864,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                 Text(_fmtMs(_durMs), style: const TextStyle(fontSize: 11, color: Colors.white70)),
               ],
             ),
-            // Transport row: mute and full screen ride along here, so the panel stays small;
-            // volume and light moved to swipes on the picture.
+            // Transport row: prev/next clip switch between recordings cleanly!
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
@@ -773,15 +875,39 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                   _kickHide();
                 }, color: _muted ? Colors.redAccent : Colors.white, tip: 'كتم', size: 22),
                 _seekBtn(Icons.replay_10, null, () => _seekBy(-10000)),
-                _seekBtn(Icons.skip_previous, null, () => _frame(-1)),
+                _seekBtn(
+                  Icons.skip_previous,
+                  null,
+                  () {
+                    if (_hasPrev) {
+                      _openClipAt(_curIdx - 1);
+                    } else {
+                      _showToast('ده أول مقطع');
+                    }
+                  },
+                ),
                 IconButton.filled(
                   visualDensity: VisualDensity.compact,
                   onPressed: _togglePlay,
                   icon: Icon(_ended ? Icons.replay : (_isPlaying ? Icons.pause : Icons.play_arrow), size: 26),
                 ),
-                _seekBtn(Icons.skip_next, null, () => _frame(1)),
+                _seekBtn(
+                  Icons.skip_next,
+                  null,
+                  () {
+                    if (_hasNext) {
+                      _openClipAt(_curIdx + 1);
+                    } else {
+                      _showToast('ده آخر مقطع');
+                    }
+                  },
+                ),
                 _seekBtn(Icons.forward_10, null, () => _seekBy(10000)),
-                _iconBtn(_full ? Icons.fullscreen_exit : Icons.fullscreen, () => _setFull(!_full), tip: 'ملء الشاشة', size: 26),
+                _iconBtn(_fillCrop ? Icons.fit_screen : Icons.aspect_ratio, () {
+                  setState(() => _fillCrop = !_fillCrop);
+                  _showToast(_fillCrop ? 'ملء الشاشة كامل (تكبير)' : 'عرض الصورة بالكامل');
+                  _kickHide();
+                }, color: _fillCrop ? Fg.pinkOnVideo : Colors.white, tip: 'ملء / احتواء', size: 22),
               ],
             ),
             if (!_hasAudio || _speed > 4.01)
@@ -811,8 +937,32 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                   child: _chip('🐢 بطيء', active: slow),
                 ),
                 GestureDetector(
-                  onTap: _toggleLandscape,
-                  child: _chip('📱↔ بالعرض', active: _landscape),
+                  onTap: _cycleOrientation,
+                  child: _chip(orientLabel, active: _orientMode != 0),
+                ),
+                GestureDetector(
+                  onTap: () {
+                    setState(() => _fillCrop = !_fillCrop);
+                    _kickHide();
+                  },
+                  child: _chip(_fillCrop ? '⛶ ملء كامل' : '⛶ ملائم', active: _fillCrop),
+                ),
+                if (_items.length > 1)
+                  GestureDetector(
+                    onTap: () {
+                      setState(() => _autoNext = !_autoNext);
+                      _showToast(_autoNext ? '⏭ تشغيل متواصل بين المقاطع: شغال' : 'تشغيل متواصل: مقفول');
+                      _kickHide();
+                    },
+                    child: _chip('⏭ متواصل', active: _autoNext),
+                  ),
+                GestureDetector(
+                  onTap: () => _frame(1),
+                  child: _chip('⏭ +فريم'),
+                ),
+                GestureDetector(
+                  onTap: () => _setFull(!_full),
+                  child: _chip(_full ? '🗗 شريط ثابت' : '⛶ ملء الشاشة', active: _full),
                 ),
                 GestureDetector(
                   onTap: _toggleClipRecord,
