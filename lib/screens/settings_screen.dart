@@ -9,7 +9,7 @@ import 'protection_screen.dart';
 import 'zones_screen.dart';
 
 /// Where a setting is stored.
-enum SStore { cctv, drive, update }
+enum SStore { cctv, drive, mycloud, update }
 
 enum SKind { group, toggle, choice, text, action, info, custom }
 
@@ -61,8 +61,8 @@ class SNode {
     String? sub,
     bool Function(SettingsModel)? visible,
   }) => SNode._(title, SKind.choice, key: key, def: def, options: options, sub: sub, visible: visible);
-  factory SNode.text(String title, String key, {String? sub}) =>
-      SNode._(title, SKind.text, key: key, def: '', sub: sub);
+  factory SNode.text(String title, String key, {String? sub, SStore store = SStore.cctv, dynamic def = ''}) =>
+      SNode._(title, SKind.text, key: key, def: def, sub: sub, store: store);
   factory SNode.action(
     String title,
     IconData icon,
@@ -80,6 +80,7 @@ class SettingsModel extends ChangeNotifier {
   final bridge = HubBridge.instance;
   Map<String, dynamic> cctv = {};
   Map<String, dynamic> drive = {};
+  Map<String, dynamic> mycloud = {};
   Map<String, dynamic> update = {};
   bool serverRunning = false;
   String? serverUrl;
@@ -94,6 +95,9 @@ class SettingsModel extends ChangeNotifier {
       drive = await bridge.driveStatus();
     } catch (_) {}
     try {
+      mycloud = await bridge.myCloudStatus();
+    } catch (_) {}
+    try {
       update = await bridge.getUpdateState();
     } catch (_) {}
     loaded = true;
@@ -104,6 +108,7 @@ class SettingsModel extends ChangeNotifier {
     final src = switch (n.store) {
       SStore.cctv => cctv,
       SStore.drive => drive,
+      SStore.mycloud => mycloud,
       SStore.update => update,
     };
     return src[n.key] ?? n.def;
@@ -121,6 +126,11 @@ class SettingsModel extends ChangeNotifier {
         drive[key] = v;
         notifyListeners();
         drive = await bridge.driveSaveSettings({key: v});
+        notifyListeners();
+      case SStore.mycloud:
+        mycloud[key] = v;
+        notifyListeners();
+        mycloud = await bridge.myCloudSaveSettings({key: v});
         notifyListeners();
       case SStore.update:
         update[key] = v;
@@ -523,6 +533,89 @@ List<SNode> buildSettingsTree() => [
       m.changed();
     }, visible: (m) => m.drive['connected'] == true),
   ]),
+  SNode.group('النسخ على My Cloud Home', Icons.storage, sub: 'رفع تلقائي لجهاز البيت (WD My Cloud Home)', [
+    SNode.custom('الحالة', (c, m) {
+      final mc = m.mycloud;
+      final connected = mc['connected'] == true;
+      final email = (mc['email'] as String?) ?? '';
+      final devName = (mc['deviceName'] as String?) ?? '';
+      final count = (mc['uploadedCount'] as num?)?.toInt() ?? 0;
+      final mb = ((mc['uploadedMb'] as num?) ?? 0).toStringAsFixed(1);
+      final last = (mc['lastResult'] as String?) ?? '';
+      return Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(color: Fg.tint, borderRadius: BorderRadius.circular(12)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              connected ? 'متصل ✓ ${email.isNotEmpty ? "($email)" : ""}' : 'مش مربوط لسه — دوس ربط الحساب تحت',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: connected ? Fg.ok : Fg.warn),
+            ),
+            if (devName.isNotEmpty) Text('الجهاز: $devName', style: const TextStyle(fontSize: 11, color: Fg.soft)),
+            if (count > 0 || last.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  'مرفوع: $count ملف ($mb MB)${last.isNotEmpty ? "\n$last" : ""}',
+                  style: const TextStyle(fontSize: 11, color: Fg.soft),
+                ),
+              ),
+          ],
+        ),
+      );
+    }),
+    SNode.text(
+      'IP الجهاز على الشبكة المحلية',
+      'localIp',
+      store: SStore.mycloud,
+      def: '192.168.1.107',
+      sub: 'الافتراضي 192.168.1.107 — لو اتغيّر اكتبه هنا',
+    ),
+    SNode.action('ربط حساب My Cloud Home', Icons.login, (c, m) async {
+      final ip = (m.mycloud['localIp'] as String?) ?? '192.168.1.107';
+      final res = await m.bridge.myCloudConnect(localIp: ip);
+      if (!c.mounted) return;
+      if (res['ok'] == true) {
+        _snack(c, 'اتربط بـ My Cloud Home ✓');
+      } else {
+        _snack(c, 'تعذر الربط: ${res['error'] ?? ''}');
+      }
+      await m.load();
+    }, visible: (m) => m.mycloud['connected'] != true),
+    SNode.toggle('الرفع التلقائي شغال', 'enabled', false, store: SStore.mycloud, visible: (m) => m.mycloud['connected'] == true),
+    SNode.toggle(
+      'على الواي فاي بس',
+      'wifiOnly',
+      true,
+      store: SStore.mycloud,
+      sub: 'عشان ما يسحبش من الباقة',
+      visible: (m) => m.mycloud['connected'] == true,
+    ),
+    SNode.toggle(
+      'وهو بيشحن بس',
+      'chargingOnly',
+      false,
+      store: SStore.mycloud,
+      sub: 'أوفر للبطارية والحرارة',
+      visible: (m) => m.mycloud['connected'] == true,
+    ),
+    SNode.toggle(
+      'فيديوهات الكاميرا العادية كمان',
+      'includeCamera',
+      true,
+      store: SStore.mycloud,
+      visible: (m) => m.mycloud['connected'] == true,
+    ),
+    SNode.action('ارفع دلوقتي لـ My Cloud', Icons.sync, (c, m) async {
+      await m.bridge.myCloudUploadNow();
+      if (c.mounted) _snack(c, 'بدأ الرفع لـ My Cloud Home في الخلفية');
+    }, visible: (m) => m.mycloud['connected'] == true),
+    SNode.action('فصل My Cloud Home', Icons.logout, (c, m) async {
+      m.mycloud = await m.bridge.myCloudDisconnect();
+      m.changed();
+    }, visible: (m) => m.mycloud['connected'] == true),
+  ]),
   SNode.group('المشاهدة من موبايل تاني', Icons.devices, sub: 'بث مباشر + لوحة متابعة من لينك، من أي مكان', [
     SNode.toggle(
       'البث المباشر من لينك',
@@ -704,6 +797,7 @@ class _StatusStrip extends StatelessWidget {
         chip('التاريخ على الفيديو', c['stampEnabled'] != false),
         chip('تبريد تلقائي', c['thermalGuard'] != false),
         chip('Google Drive', model.drive['enabled'] == true),
+        chip('My Cloud Home', model.mycloud['enabled'] == true),
       ],
     );
   }

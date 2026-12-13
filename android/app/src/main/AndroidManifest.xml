@@ -149,6 +149,11 @@
             android:theme="@android:style/Theme.Black.NoTitleBar"
             android:screenOrientation="portrait" />
 
+        <activity
+            android:name=".MyCloudAuthActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Black.NoTitleBar" />
+
         <service
             android:name=".FlipRemoteAccessibility"
             android:exported="true"
@@ -165,6 +170,11 @@
         <!-- Google Drive uploads of finished recordings (Wi-Fi / charging constraints). -->
         <service
             android:name=".DriveUploadJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <service
+            android:name=".MyCloudUploadJobService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
@@ -201,6 +211,9 @@
     <queries>
         <package android:name="com.sec.android.app.camera" />
         <package android:name="com.samsung.android.multistar" />
+        <package android:name="com.samsung.android.smartmirroring" />
+        <package android:name="com.samsung.android.app.sharelive" />
+        <package android:name="com.wdc.mycloud" />
         <package android:name="moe.shizuku.privileged.api" />
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT" />

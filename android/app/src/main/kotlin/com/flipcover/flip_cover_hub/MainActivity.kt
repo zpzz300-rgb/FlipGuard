@@ -223,6 +223,126 @@ class MainActivity : FlutterActivity() {
                         DriveUploader.uploadNow(this)
                         result.success(true)
                     }
+                    // My Cloud Home backup (direct API + non-freezing share)
+                    "myCloudStatus" -> result.success(MyCloudUploader.status(this))
+                    "myCloudConnect" -> {
+                        val ip = call.argument<String>("localIp")
+                        MyCloudUploader.beginConnect(this, ip) { res -> result.success(res) }
+                    }
+                    "myCloudDisconnect" -> {
+                        MyCloudUploader.disconnect(this)
+                        result.success(MyCloudUploader.status(this))
+                    }
+                    "myCloudSaveSettings" -> {
+                        val args = call.arguments as? Map<String, Any?> ?: emptyMap()
+                        MyCloudUploader.saveSettings(this, args)
+                        result.success(MyCloudUploader.status(this))
+                    }
+                    "myCloudUploadNow" -> {
+                        MyCloudUploader.uploadNow(this)
+                        result.success(true)
+                    }
+                    "shareToMyCloud" -> {
+                        val uris = (call.argument<List<String>>("uris") ?: emptyList())
+                            .filter { it.startsWith("content://") }
+                            .map { android.net.Uri.parse(it) }
+                        val allVideo = call.argument<Boolean>("video") == true
+                        if (uris.isEmpty()) {
+                            result.success(mapOf("ok" to false, "msg" to "مفيش ملفات محددة"))
+                        } else {
+                            bgExecutor.execute {
+                                // Send safely in small cap so My Cloud app's RN share extension doesn't freeze.
+                                val batch = uris.take(4)
+                                val send = if (batch.size == 1) {
+                                    Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, batch[0])
+                                } else {
+                                    Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(batch))
+                                }
+                                send.type = if (allVideo) "video/*" else "*/*"
+                                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                send.clipData = android.content.ClipData.newRawUri("", batch[0]).also { cd ->
+                                    batch.drop(1).forEach { cd.addItem(android.content.ClipData.Item(it)) }
+                                }
+                                send.setPackage("com.wdc.mycloud")
+                                val started = try {
+                                    startActivity(send)
+                                    true
+                                } catch (_: Exception) {
+                                    try {
+                                        send.setPackage(null)
+                                        startActivity(Intent.createChooser(send, "ابعت لـ My Cloud Home").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                        true
+                                    } catch (_: Exception) {
+                                        false
+                                    }
+                                }
+                                runOnUiThread {
+                                    result.success(
+                                        mapOf(
+                                            "ok" to started,
+                                            "sent" to batch.size,
+                                            "total" to uris.size,
+                                            "msg" to if (!started) "تطبيق My Cloud Home مش مثبّت" else if (uris.size > 4) "اتبعت أول 4 ملفات عشان التطبيق ما يتهنجش" else "اتفتح الإرسال لـ My Cloud Home"
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    "quickShareMedia" -> {
+                        val uris = (call.argument<List<String>>("uris") ?: emptyList())
+                            .filter { it.startsWith("content://") }
+                            .map { android.net.Uri.parse(it) }
+                        val allVideo = call.argument<Boolean>("video") == true
+                        if (uris.isEmpty()) {
+                            result.success(false)
+                        } else {
+                            try {
+                                val send = if (uris.size == 1) {
+                                    Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+                                } else {
+                                    Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                                }
+                                send.type = if (allVideo) "video/*" else "*/*"
+                                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                send.clipData = android.content.ClipData.newRawUri("", uris[0]).also { cd ->
+                                    uris.drop(1).forEach { cd.addItem(android.content.ClipData.Item(it)) }
+                                }
+                                val qsPkg = listOf("com.samsung.android.app.sharelive", "com.google.android.gms")
+                                    .firstOrNull { pkg ->
+                                        send.setPackage(pkg)
+                                        packageManager.resolveActivity(send, 0) != null
+                                    }
+                                if (qsPkg != null) {
+                                    send.setPackage(qsPkg)
+                                    startActivity(send)
+                                } else {
+                                    send.setPackage(null)
+                                    startActivity(Intent.createChooser(send, "Quick Share"))
+                                }
+                                result.success(true)
+                            } catch (_: Exception) {
+                                result.success(false)
+                            }
+                        }
+                    }
+                    "openSmartView" -> {
+                        val ok = try {
+                            val sm = packageManager.getLaunchIntentForPackage("com.samsung.android.smartmirroring")
+                                ?: Intent("com.samsung.android.smartmirroring.action.START_CAST")
+                            sm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(sm)
+                            true
+                        } catch (_: Exception) {
+                            try {
+                                startActivity(Intent(android.provider.Settings.ACTION_CAST_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                true
+                            } catch (_: Exception) {
+                                false
+                            }
+                        }
+                        result.success(ok)
+                    }
                     "getActiveTasks" -> {
                         val st = systemControls.getStatus()
                         result.success(
@@ -1015,6 +1135,7 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == DriveUploader.REQ_AUTH) DriveUploader.handleAuthResult(this, data)
+        if (requestCode == MyCloudUploader.REQ_AUTH) MyCloudUploader.handleAuthResult(this, data)
         if (requestCode == ScanActivity.REQ) {
             val r = pendingScan ?: return
             pendingScan = null

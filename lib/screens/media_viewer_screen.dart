@@ -690,8 +690,25 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
             ),
           ],
           _iconBtn(Icons.rotate_right, () => setState(() => _quarterTurns = (_quarterTurns + 1) % 4), tip: 'لف الصورة'),
-          if (!_full && widget.uri.startsWith('content://'))
-            _iconBtn(Icons.send, () => HubBridge.instance.shareMedia([widget.uri], video: widget.isVideo), tip: 'ابعت لموبايل تاني'),
+          if (!_full && widget.uri.startsWith('content://')) ...[
+            _iconBtn(
+              Icons.bolt,
+              () => HubBridge.instance.quickShareMedia([widget.uri], video: widget.isVideo),
+              tip: 'Quick Share',
+              color: Colors.lightBlueAccent,
+            ),
+            _iconBtn(
+              Icons.cloud_upload,
+              () async {
+                final res = await HubBridge.instance.shareToMyCloud([widget.uri], video: widget.isVideo);
+                if (!mounted) return;
+                final msg = (res['note'] as String?) ?? (res['error'] as String?) ?? 'My Cloud Home';
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+              },
+              tip: 'My Cloud Home',
+            ),
+            _iconBtn(Icons.send, () => HubBridge.instance.shareMedia([widget.uri], video: widget.isVideo), tip: 'مشاركة'),
+          ],
           if (!_full)
             _iconBtn(Icons.delete_outline, () async {
               final ok = await HubBridge.instance.deleteMedia(widget.uri);

@@ -644,6 +644,34 @@ class HubBridge {
     await _methods.invokeMethod('driveUploadNow');
   }
 
+  // My Cloud Home backup & quick share / Smart View
+  Future<Map<String, dynamic>> myCloudStatus() async =>
+      _map(await _methods.invokeMethod('myCloudStatus'));
+
+  Future<Map<String, dynamic>> myCloudConnect({String? localIp}) async =>
+      _map(await _methods.invokeMethod('myCloudConnect', {'localIp': localIp}));
+
+  Future<Map<String, dynamic>> myCloudDisconnect() async =>
+      _map(await _methods.invokeMethod('myCloudDisconnect'));
+
+  Future<Map<String, dynamic>> myCloudSaveSettings(Map<String, dynamic> settings) async =>
+      _map(await _methods.invokeMethod('myCloudSaveSettings', settings));
+
+  Future<void> myCloudUploadNow() async {
+    await _methods.invokeMethod('myCloudUploadNow');
+  }
+
+  Future<Map<String, dynamic>> shareToMyCloud(List<String> uris, {bool video = false}) async =>
+      _map(await _methods.invokeMethod('shareToMyCloud', {'uris': uris, 'video': video}));
+
+  Future<bool> quickShareMedia(List<String> uris, {bool video = false}) async {
+    return await _methods.invokeMethod<bool>('quickShareMedia', {'uris': uris, 'video': video}) ?? false;
+  }
+
+  Future<bool> openSmartView() async {
+    return await _methods.invokeMethod<bool>('openSmartView') ?? false;
+  }
+
   Future<String?> toggleFileServer(bool enable) async {
     return await _methods.invokeMethod<String>('toggleFileServer', {'enable': enable});
   }

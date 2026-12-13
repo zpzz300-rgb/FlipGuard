@@ -123,6 +123,11 @@ class _ControlsTabState extends State<ControlsTab> {
     await _refresh();
   }
 
+  Future<void> _openSmartView() async {
+    final ok = await _bridge.openSmartView();
+    _notify(ok ? 'تم فتح Smart View — اختار الشاشة الكبيرة' : 'تعذر فتح Smart View على الجهاز ده');
+  }
+
   Future<void> _toggleAppsDrawer() async {
     if (!_showApps && _apps.isEmpty) {
       final list = await _bridge.getLaunchableApps();
@@ -372,6 +377,7 @@ class _ControlsTabState extends State<ControlsTab> {
               _tile(Icons.do_not_disturb_on, 'عدم إزعاج', dnd, _toggleDnd),
               _tile(Icons.flashlight_on, 'الكشاف', torch, _toggleTorch),
               _tile(Icons.battery_saver, 'توفير طاقة', powerSave, _togglePowerSave),
+              _tile(Icons.cast, 'Smart View', false, _openSmartView),
             ],
           ),
 

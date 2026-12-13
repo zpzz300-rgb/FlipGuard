@@ -99,6 +99,45 @@ class _GalleryTabState extends State<GalleryTab> {
     }
   }
 
+  Future<void> _quickShare(List<Map<String, dynamic>> items) async {
+    final uris = items
+        .map((i) => (i['uri'] as String?) ?? '')
+        .where((u) => u.isNotEmpty)
+        .toList();
+    if (uris.isEmpty) return;
+    final ok = await _bridge.quickShareMedia(
+      uris,
+      video: items.every((i) => i['isVideo'] == true),
+    );
+    if (!mounted) return;
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('ما قدرتش أفتح Quick Share')),
+      );
+    } else {
+      setState(() => _sel.clear());
+    }
+  }
+
+  Future<void> _sendMyCloud(List<Map<String, dynamic>> items) async {
+    final uris = items
+        .map((i) => (i['uri'] as String?) ?? '')
+        .where((u) => u.isNotEmpty)
+        .toList();
+    if (uris.isEmpty) return;
+    final res = await _bridge.shareToMyCloud(
+      uris,
+      video: items.every((i) => i['isVideo'] == true),
+    );
+    if (!mounted) return;
+    final queued = res['queued'] == true || res['opened'] == true;
+    final note = (res['note'] as String?) ??
+        (res['error'] as String?) ??
+        (queued ? 'تم الإرسال إلى My Cloud Home ✓' : 'تعذر الإرسال لـ My Cloud');
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(note)));
+    if (queued) setState(() => _sel.clear());
+  }
+
   void _toggle(String uri) =>
       setState(() => _sel.contains(uri) ? _sel.remove(uri) : _sel.add(uri));
 
@@ -106,35 +145,60 @@ class _GalleryTabState extends State<GalleryTab> {
     final picked = _media.where((i) => _sel.contains(i['uri'])).toList();
     return Container(
       color: Fg.tint,
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      child: Row(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          IconButton(
-            icon: const Icon(Icons.close),
-            tooltip: 'إلغاء',
-            onPressed: () => setState(() => _sel.clear()),
+          Row(
+            children: [
+              IconButton(
+                icon: const Icon(Icons.close, size: 18),
+                tooltip: 'إلغاء',
+                onPressed: () => setState(() => _sel.clear()),
+              ),
+              Expanded(
+                child: Text(
+                  'اخترت ${picked.length}',
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                ),
+              ),
+              TextButton(
+                onPressed: () => setState(
+                  () => _sel.addAll(
+                    shown
+                        .map((i) => (i['uri'] as String?) ?? '')
+                        .where((u) => u.isNotEmpty),
+                  ),
+                ),
+                child: const Text('اختار الكل', style: TextStyle(fontSize: 12)),
+              ),
+            ],
           ),
-          Expanded(
-            child: Text(
-              'اخترت ${picked.length}',
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-            ),
-          ),
-          TextButton(
-            onPressed: () => setState(
-              () => _sel.addAll(
-                shown
-                    .map((i) => (i['uri'] as String?) ?? '')
-                    .where((u) => u.isNotEmpty),
+          if (picked.isNotEmpty)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  FilledButton.icon(
+                    onPressed: () => _quickShare(picked),
+                    icon: const Icon(Icons.bolt, size: 16),
+                    label: const Text('Quick Share', style: TextStyle(fontSize: 12)),
+                  ),
+                  const SizedBox(width: 6),
+                  OutlinedButton.icon(
+                    onPressed: () => _sendMyCloud(picked),
+                    icon: const Icon(Icons.cloud_upload, size: 16),
+                    label: const Text('My Cloud', style: TextStyle(fontSize: 12)),
+                  ),
+                  const SizedBox(width: 6),
+                  OutlinedButton.icon(
+                    onPressed: () => _send(picked),
+                    icon: const Icon(Icons.send, size: 15),
+                    label: const Text('مشاركة', style: TextStyle(fontSize: 12)),
+                  ),
+                ],
               ),
             ),
-            child: const Text('اختار الكل'),
-          ),
-          FilledButton.icon(
-            onPressed: picked.isEmpty ? null : () => _send(picked),
-            icon: const Icon(Icons.send, size: 18),
-            label: const Text('ابعت'),
-          ),
         ],
       ),
     );
