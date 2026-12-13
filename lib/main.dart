@@ -718,73 +718,60 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
       ),
       child: Row(
         children: [
-          // Top Popup Menu Button replacing old bottom bar!
-          FilledButton.icon(
-            onPressed: _openTopMenuPopup,
-            style: FilledButton.styleFrom(
-              backgroundColor: s.primary,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              minimumSize: const Size(0, 38),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            ),
-            icon: const Icon(Icons.menu_open, size: 19),
-            label: const Text('القائمة', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
-          ),
-          const SizedBox(width: 8),
+          // Single unified navigation pill (replaces duplicate "القائمة" + truncated dropdown)
           Expanded(
             child: InkWell(
               onTap: _openTopMenuPopup,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(20),
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                height: 38,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
                 decoration: BoxDecoration(
-                  color: s.card.withValues(alpha: 0.9),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: s.primary.withValues(alpha: 0.22)),
+                  color: s.primary,
+                  borderRadius: BorderRadius.circular(20),
                 ),
                 child: Row(
-                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(activeMeta.$1, size: 16, color: s.primary),
-                    const SizedBox(width: 6),
-                    Flexible(
+                    Icon(activeMeta.$1, size: 18, color: Colors.white),
+                    const SizedBox(width: 7),
+                    Expanded(
                       child: Text(
                         activeMeta.$2,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: s.dark ? Colors.white : Fg.text),
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: Colors.white),
                       ),
                     ),
                     const SizedBox(width: 4),
-                    Icon(Icons.keyboard_arrow_down, size: 16, color: s.primary),
+                    const Icon(Icons.keyboard_arrow_down, size: 18, color: Colors.white),
                   ],
                 ),
               ),
             ),
           ),
           const SizedBox(width: 6),
-          // Quick shortcut to Watch / Multi-device control
+          // 1-tap jump to Watch/Devices (or back to Camera when already viewing devices)
           InkWell(
-            onTap: () => _selectTab(5),
+            onTap: () => _selectTab(_tabIndex == 5 ? 0 : 5),
             borderRadius: BorderRadius.circular(16),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+              height: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
               decoration: BoxDecoration(
-                color: _tabIndex == 5 ? s.secondary : s.tint,
+                color: s.tint,
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: s.secondary.withValues(alpha: 0.35)),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.devices, size: 16, color: _tabIndex == 5 ? Colors.white : s.secondary),
+                  Icon(_tabIndex == 5 ? Icons.camera_alt : Icons.devices, size: 16, color: s.secondary),
                   const SizedBox(width: 4),
                   Text(
-                    'أجهزتنا',
+                    _tabIndex == 5 ? 'كاميرا' : 'أجهزتنا',
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w800,
-                      color: _tabIndex == 5 ? Colors.white : s.secondary,
+                      color: s.secondary,
                     ),
                   ),
                 ],
