@@ -46,7 +46,7 @@ try {
     exit 0
 }
 
-$cfg = @{ dest = 'D:\FlipGuard\Videos'; copyTo = ''; wifi = $false; deleteDays = 0; minFreeGB = 30; got = @{} }
+$cfg = @{ dest = 'D:\FlipGuard\Videos'; copyTo = ''; wifi = $false; deleteDays = 0; minFreeGB = 30; wireless = @(); got = @{} }
 if (Test-Path $cfgPath) {
     $j = Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($j.dest) { $cfg.dest = $j.dest }
@@ -54,6 +54,7 @@ if (Test-Path $cfgPath) {
     if ($null -ne $j.wifi) { $cfg.wifi = [bool]$j.wifi }
     if ($null -ne $j.deleteDays) { $cfg.deleteDays = [int]$j.deleteDays }
     if ($null -ne $j.minFreeGB) { $cfg.minFreeGB = [int]$j.minFreeGB }
+    if ($j.wireless) { $cfg.wireless = @($j.wireless | ForEach-Object { [string]$_ }) }
     if ($j.got) { $j.got.PSObject.Properties | ForEach-Object { $cfg.got[$_.Name] = [long]$_.Value } }
 }
 if ($Dest) { $cfg.dest = $Dest }
@@ -64,7 +65,7 @@ if ($DeleteFromPhoneAfterDays -ge 0) { $cfg.deleteDays = $DeleteFromPhoneAfterDa
 if ($MinFreeGB -gt 0) { $cfg.minFreeGB = $MinFreeGB }
 
 function Save-Config {
-    $o = [ordered]@{ dest = $cfg.dest; copyTo = $cfg.copyTo; wifi = $cfg.wifi; deleteDays = $cfg.deleteDays; minFreeGB = $cfg.minFreeGB; got = $cfg.got }
+    $o = [ordered]@{ dest = $cfg.dest; copyTo = $cfg.copyTo; wifi = $cfg.wifi; deleteDays = $cfg.deleteDays; minFreeGB = $cfg.minFreeGB; wireless = @($cfg.wireless | Select-Object -Unique); got = $cfg.got }
     ($o | ConvertTo-Json -Depth 4) | Set-Content -Path $cfgPath -Encoding UTF8
 }
 Save-Config
@@ -78,6 +79,16 @@ function Write-Log([string]$msg) {
 }
 
 function Find-Adb {
+    $direct = @(
+        (Join-Path $PSScriptRoot 'adb\adb.exe'),
+        (Join-Path $env:LOCALAPPDATA 'AlshabhSharedAdb\adb.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\BaqatManager\adb\adb.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\AlshabhPOS\adb\adb.exe'),
+        (Join-Path $env:LOCALAPPDATA 'ShabhControl\tools\adb.exe'),
+        'D:\ShabhControl\tools\adb.exe',
+        (Join-Path $env:USERPROFILE '.gemini\antigravity\bin\adb.exe')
+    )
+    foreach ($d in $direct) { if (Test-Path $d) { return $d } }
     $c = Get-Command adb -ErrorAction SilentlyContinue
     if ($c) { return $c.Source }
     $roots = @("$env:LOCALAPPDATA\Microsoft\WinGet\Packages", "$env:LOCALAPPDATA\Android\Sdk\platform-tools", 'C:\platform-tools')
@@ -87,10 +98,40 @@ function Find-Adb {
             if ($f) { return $f.FullName }
         }
     }
+    try {
+        $shared = Join-Path $env:LOCALAPPDATA 'AlshabhSharedAdb'
+        New-Item -ItemType Directory -Force $shared | Out-Null
+        $tmp = Join-Path ([IO.Path]::GetTempPath()) "fg_adb_$(Get-Random)"
+        New-Item -ItemType Directory -Force $tmp | Out-Null
+        $zip = Join-Path $tmp 'pt.zip'
+        Invoke-WebRequest -Uri 'https://dl.google.com/android/repository/platform-tools-latest-windows.zip' -OutFile $zip -UseBasicParsing -TimeoutSec 60
+        Expand-Archive -Path $zip -DestinationPath $tmp -Force
+        foreach ($fn in @('adb.exe', 'AdbWinApi.dll', 'AdbWinUsbApi.dll')) {
+            $sf = Join-Path $tmp "platform-tools\$fn"
+            if (Test-Path $sf) { Copy-Item $sf (Join-Path $shared $fn) -Force }
+        }
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        $dl = Join-Path $shared 'adb.exe'
+        if (Test-Path $dl) { return $dl }
+    } catch {}
     return $null
 }
 $adb = Find-Adb
 if (-not $adb) { Write-Log 'adb.exe not found'; exit 1 }
+
+# Mirror ADB to shared folder so BaqatManager / AlshabhPOS / ShabhControl all share it
+try {
+    $sharedDir = Join-Path $env:LOCALAPPDATA 'AlshabhSharedAdb'
+    $sharedExe = Join-Path $sharedDir 'adb.exe'
+    if (-not (Test-Path $sharedExe)) {
+        New-Item -ItemType Directory -Force $sharedDir | Out-Null
+        $srcDir = Split-Path -Parent $adb
+        foreach ($fn in @('adb.exe', 'AdbWinApi.dll', 'AdbWinUsbApi.dll')) {
+            $sf = Join-Path $srcDir $fn
+            if (Test-Path $sf) { Copy-Item $sf (Join-Path $sharedDir $fn) -Force }
+        }
+    }
+} catch {}
 
 function Invoke-Adb([string]$serial, [string[]]$a) {
     # adb writes progress to stderr: in 5.1 that is a terminating error under 'Stop'.
@@ -123,6 +164,27 @@ function Clear-OldDays {
     return $true
 }
 
+if ($cfg.wifi) {
+    $ErrorActionPreference = 'Continue'
+    try {
+        $mdnsOut = (& $adb mdns services 2>$null | Out-String)
+        foreach ($m in ([regex]::Matches($mdnsOut, '(\d+\.\d+\.\d+\.\d+:\d+)'))) {
+            & $adb connect $m.Groups[1].Value 2>$null | Out-Null
+        }
+        $sharedJson = Join-Path $env:LOCALAPPDATA 'AlshabhSharedAdb\trusted_devices.json'
+        if (Test-Path $sharedJson) {
+            $sharedList = Get-Content $sharedJson -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($sd in $sharedList) {
+                if ($sd.ip) { & $adb connect "$($sd.ip):5555" 2>$null | Out-Null }
+            }
+        }
+        foreach ($w in $cfg.wireless) {
+            if ($w) { & $adb connect $w 2>$null | Out-Null }
+        }
+    } catch {}
+    $ErrorActionPreference = 'Stop'
+}
+
 $devices = @()
 $ErrorActionPreference = 'Continue'
 $devList = (& $adb devices -l 2>$null | Out-String) -split "`r?`n"
@@ -131,6 +193,23 @@ foreach ($line in $devList) {
     if ($line -match '^(\S+)\s+device\s+(.*)$') {
         $serial = $Matches[1]; $rest = $Matches[2]
         $usb = $rest -match '\busb:'
+        if ($usb) {
+            # Auto-enable persistent wireless debugging & prevent Wi-Fi sleep on any plugged USB device
+            Invoke-Adb $serial @('shell', 'settings', 'put', 'global', 'wifi_sleep_policy', '2') | Out-Null
+            Invoke-Adb $serial @('shell', 'settings', 'put', 'global', 'adb_enabled', '1') | Out-Null
+            $ErrorActionPreference = 'Continue'
+            & $adb -s $serial tcpip 5555 2>$null | Out-Null
+            $route = Invoke-Adb $serial @('shell', 'ip', 'route', 'show', 'dev', 'wlan0')
+            if ($route -match 'src\s+(\d+\.\d+\.\d+\.\d+)') {
+                $ep = "$($Matches[1]):5555"
+                if ($cfg.wireless -notcontains $ep) {
+                    $cfg.wireless += $ep
+                    Save-Config
+                    Write-Log "Auto-enabled wireless ADB on $ep ($serial)"
+                }
+            }
+            $ErrorActionPreference = 'Stop'
+        }
         if ($usb -or $cfg.wifi) { $devices += [pscustomobject]@{ serial = $serial; usb = $usb; info = $rest } }
     }
 }
