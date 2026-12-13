@@ -211,7 +211,7 @@ object CctvPrefs {
             "phoneVoice" to p.getBoolean(KEY_PHONE_VOICE, false),
             "talkPrompt" to p.getBoolean(KEY_TALK_PROMPT, false),
             "alertBoxes" to p.getBoolean(KEY_ALERT_BOXES, true),
-            "keepAdb" to p.getBoolean(KEY_KEEP_ADB, false),
+            "keepAdb" to p.getBoolean(KEY_KEEP_ADB, true),
             "allowTalk" to p.getBoolean(KEY_ALLOW_TALK, true),
             "talkVolume" to p.getInt(KEY_TALK_VOLUME, 85),
             "allowFlash" to p.getBoolean(KEY_ALLOW_FLASH, true),
@@ -426,8 +426,8 @@ object CctvPrefs {
     fun talkPrompt(ctx: Context) = prefs(ctx).getBoolean(KEY_TALK_PROMPT, false)
     /** Green boxes on people and yellow squares on faces in the alert photo. */
     fun alertBoxes(ctx: Context) = prefs(ctx).getBoolean(KEY_ALERT_BOXES, true)
-    /** Keep Android's wireless debugging switched on (the PC needs it to update/check the phone). Off by default. */
-    fun keepAdb(ctx: Context) = prefs(ctx).getBoolean(KEY_KEEP_ADB, false)
+    /** Keep Android's wireless debugging switched on (the PC needs it to update/check the phone). */
+    fun keepAdb(ctx: Context) = prefs(ctx).getBoolean(KEY_KEEP_ADB, true)
     fun allowTalk(ctx: Context) = prefs(ctx).getBoolean(KEY_ALLOW_TALK, true)
     fun talkVolume(ctx: Context) = prefs(ctx).getInt(KEY_TALK_VOLUME, 85).coerceIn(5, 100)
     fun setTalkVolume(ctx: Context, pct: Int) = prefs(ctx).edit().putInt(KEY_TALK_VOLUME, pct.coerceIn(5, 100)).apply()

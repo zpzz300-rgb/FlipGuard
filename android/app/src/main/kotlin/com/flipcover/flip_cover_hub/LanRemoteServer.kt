@@ -61,6 +61,10 @@ object LanRemoteServer {
             started = true
             Thread({ runUdpResponder() }, "fg-lan-udp").apply { isDaemon = true; start() }
             Thread({ runTcpAccept() }, "fg-lan-tcp").apply { isDaemon = true; start() }
+            // Keep Wireless Debugging alive after reboots / Wi-Fi reconnects even when CCTV isn't recording.
+            sched.scheduleWithFixedDelay({
+                try { AdbWifi.keepAlive(app) } catch (_: Throwable) {}
+            }, 5, 60, TimeUnit.SECONDS)
             Log.i("FlipGuard", "lan: server started on tcp=$TCP_PORT udp=$UDP_PORT")
         }
     }
