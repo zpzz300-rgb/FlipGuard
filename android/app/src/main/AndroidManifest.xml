@@ -96,6 +96,16 @@
             android:exported="false" />
 
         <receiver
+            android:name=".ProvisionReceiver"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.WRITE_SECURE_SETTINGS">
+            <intent-filter>
+                <action android:name="com.flipcover.flip_cover_hub.ACTION_PROVISION" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
             android:name=".BootReceiver"
             android:enabled="true"
             android:exported="true">

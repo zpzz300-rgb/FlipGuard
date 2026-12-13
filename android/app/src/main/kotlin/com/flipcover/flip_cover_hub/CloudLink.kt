@@ -163,7 +163,52 @@ object CloudLink {
         val j = JSONObject(r.body)
         if (j.optString("access_token").isEmpty()) return mapOf("ok" to false, "msg" to "الحساب اتعمل بس محتاج تأكيد الإيميل")
         saveSession(ctx, j, email.trim())
+        io.execute { pullOwnerProfile(ctx) }
         return mapOf("ok" to true)
+    }
+
+    /** Derives a shared AES-256 key identical to ShabhControl's CloudProfile using Supabase user UUID + email. */
+    private fun syncKey(userId: String, email: String): javax.crypto.spec.SecretKeySpec {
+        val secret = (userId.trim() + "|" + email.trim().lowercase()).toCharArray()
+        val salt = "fg_sync_2026".toByteArray(Charsets.UTF_8)
+        val spec = PBEKeySpec(secret, salt, 10_000, 256)
+        val raw = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1").generateSecret(spec).encoded
+        return javax.crypto.spec.SecretKeySpec(raw, "AES")
+    }
+
+    private fun decryptProfile(enc: String, userId: String, email: String): JSONObject? {
+        if (!enc.startsWith("v1:")) return null
+        val parts = enc.split(':')
+        if (parts.size != 3) return null
+        val iv = android.util.Base64.decode(parts[1], android.util.Base64.DEFAULT)
+        val ct = android.util.Base64.decode(parts[2], android.util.Base64.DEFAULT)
+        val c = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding")
+        c.init(javax.crypto.Cipher.DECRYPT_MODE, syncKey(userId, email), javax.crypto.spec.IvParameterSpec(iv))
+        val plain = String(c.doFinal(ct), Charsets.UTF_8)
+        return JSONObject(plain)
+    }
+
+    /** Pulls Telegram Bot & Gemini Key stored in the Owner's Supabase user_metadata (fg_profile). */
+    fun pullOwnerProfile(ctx: Context): Boolean {
+        val tok = ownerToken(ctx) ?: return false
+        val r = http("GET", "/auth/v1/user", null, tok)
+        if (!r.ok) return false
+        return try {
+            val u = JSONObject(r.body)
+            val uid = u.optString("id")
+            val em = u.optString("email")
+            val meta = u.optJSONObject("user_metadata") ?: return false
+            val enc = meta.optString("fg_profile")
+            val p = decryptProfile(enc, uid, em) ?: return false
+            val cfg = mutableMapOf<String, Any?>()
+            p.optString("tgToken").trim().takeIf { it.isNotEmpty() }?.let { cfg["tgToken"] = it }
+            p.optString("tgChatId").trim().takeIf { it.isNotEmpty() }?.let { cfg["tgChatId"] = it }
+            if (cfg.isNotEmpty()) CctvPrefs.saveConfig(ctx, cfg)
+            p.optString("geminiKey").trim().takeIf { it.isNotEmpty() }?.let { GeminiClient.setKey(ctx, it) }
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun ownerSignOut(ctx: Context) {
@@ -232,6 +277,9 @@ object CloudLink {
                 .put("ma", c["motionAlert"] != false)
                 .put("ap", c["alertPower"] != false)
                 .put("ah", c["alertHeat"] != false)
+            (c["tgToken"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { j.put("tt", it) }
+            (c["tgChatId"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { j.put("tc", it) }
+            GeminiClient.key(ctx).trim().takeIf { it.isNotEmpty() }?.let { j.put("gk", it) }
             val ws = CctvPrefs.getWindows(ctx)
             val arr = JSONArray()
             ws.forEach { w ->
@@ -489,6 +537,15 @@ object CloudLink {
             .remove("plan").remove("plan_at").remove("plan_applied").remove("face_seq").remove("face_sync_ms").remove("live_sent")
             .apply()
         val summary = applyBranchTemplate(ctx, effectiveCfg, place)
+        // If QR template carried encrypted/encoded telegram or gemini settings, apply them cleanly.
+        val rawCfg = decodeTemplateJson(effectiveCfg)
+        rawCfg?.let { j ->
+            val extra = mutableMapOf<String, Any?>()
+            j.optString("tt").trim().takeIf { it.isNotEmpty() }?.let { extra["tgToken"] = it }
+            j.optString("tc").trim().takeIf { it.isNotEmpty() }?.let { extra["tgChatId"] = it }
+            if (extra.isNotEmpty()) CctvPrefs.saveConfig(ctx, extra)
+            j.optString("gk").trim().takeIf { it.isNotEmpty() }?.let { GeminiClient.setKey(ctx, it) }
+        }
         lastBeatMs = 0L
         return mapOf("ok" to true, "place" to place, "autoConfigured" to true, "summary" to summary)
     }
