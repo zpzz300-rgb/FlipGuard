@@ -427,8 +427,8 @@ class HubBridge {
   Future<void> cloudOwnerSignOut() async => _methods.invokeMethod('cloudOwnerSignOut');
 
   /// {ok, code, qr} for a new branch at [place].
-  Future<Map<String, dynamic>> cloudCreatePairing(String place) async =>
-      _map(await _methods.invokeMethod('cloudCreatePairing', {'place': place}));
+  Future<Map<String, dynamic>> cloudCreatePairing(String place, {String mode = 'safe'}) async =>
+      _map(await _methods.invokeMethod('cloudCreatePairing', {'place': place, 'mode': mode}));
 
   /// {ok, list: [{id, place, model, created, status}]} or {ok:false, login?, msg}.
   Future<Map<String, dynamic>> cloudBranches() async => _map(await _methods.invokeMethod('cloudBranches'));

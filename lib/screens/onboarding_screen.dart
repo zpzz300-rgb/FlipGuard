@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../services/hub_bridge.dart';
 import '../theme.dart';
+import 'branch_auto_setup_screen.dart';
 
 /// First-run wizard: what the app does, the permissions it needs, Gemini (optional),
 /// and start watching. Shown once; "تخطّي" works at any step.
@@ -22,6 +23,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBinding
   bool _savingKey = false;
   String? _keyMsg;
   bool _keyOk = false;
+  bool _pairingBranch = false;
 
   static const _count = 4;
 
@@ -186,6 +188,84 @@ class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBinding
     ),
   );
 
+  Future<void> _scanBranchQrFromStart() async {
+    if (_pairingBranch) return;
+    setState(() => _pairingBranch = true);
+    try {
+      // Request camera permission if not granted yet so QR scanner opens cleanly.
+      var ok = await _bridge.checkPermissions();
+      if (!ok) ok = await _bridge.requestPermissions();
+      final r = await _bridge.scanQr();
+      if (!mounted) return;
+      if (r['ok'] == true && r['branch'] == true) {
+        final started = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => BranchAutoSetupScreen(
+              place: '${r['place'] ?? ''}',
+              summary: '${r['summary'] ?? ''}',
+            ),
+          ),
+        );
+        if (started == true && mounted) {
+          widget.onDone();
+        }
+      } else if (r['ok'] == true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('ده مش كود فرع من حساب المالك (الفروع ← ضيف فرع)')),
+        );
+      } else if (r['msg'] != null) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${r['msg']}')));
+      }
+    } finally {
+      if (mounted) setState(() => _pairingBranch = false);
+    }
+  }
+
+  Future<void> _enterBranchCodeFromStart() async {
+    final ctl = TextEditingController();
+    final entered = await showDialog<String>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('اربط فرع بالكود'),
+          content: TextField(
+            controller: ctl,
+            textDirection: TextDirection.ltr,
+            textCapitalization: TextCapitalization.characters,
+            decoration: const InputDecoration(hintText: 'ABCD1234', border: OutlineInputBorder()),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, ctl.text.trim()), child: const Text('اربط')),
+          ],
+        ),
+      ),
+    );
+    ctl.dispose();
+    if (entered == null || entered.isEmpty) return;
+    setState(() => _pairingBranch = true);
+    try {
+      final r = await _bridge.cloudPair(entered);
+      if (!mounted) return;
+      if (r['ok'] == true) {
+        final started = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => BranchAutoSetupScreen(
+              place: '${r['place'] ?? ''}',
+              summary: '${r['summary'] ?? ''}',
+            ),
+          ),
+        );
+        if (started == true && mounted) widget.onDone();
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${r['msg'] ?? 'ما اتربطش'}')));
+      }
+    } finally {
+      if (mounted) setState(() => _pairingBranch = false);
+    }
+  }
+
   Widget _welcome() => _pageBody(Icons.shield_outlined, 'أهلاً بيك في FlipGuard', [
     const Text(
       'الموبايل ده هيبقى كاميرا مراقبة للمحل أو البيت.',
@@ -193,6 +273,42 @@ class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBinding
       style: TextStyle(fontSize: 17, color: Fg.soft, height: 1.5),
     ),
     const SizedBox(height: 14),
+    Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Fg.accentSoft.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Fg.accent.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            '⚡ تظبيط فوري بـ QR الفرع',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900, color: Fg.accent),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'امسح كود الفرع من موبايل المالك: هينقل إعدادات البطارية والحرارة والجودة والجدول ويفتح المراقبة أوتوماتيك!',
+            style: TextStyle(fontSize: 13, height: 1.45),
+          ),
+          const SizedBox(height: 10),
+          FilledButton.icon(
+            onPressed: _pairingBranch ? null : _scanBranchQrFromStart,
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
+            icon: _pairingBranch
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                : const Icon(Icons.qr_code_scanner, size: 24),
+            label: const Text('امسح QR المالك واتظبّط أوتوماتيك', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+          ),
+          TextButton(
+            onPressed: _pairingBranch ? null : _enterBranchCodeFromStart,
+            child: const Text('أو اكتب كود الفرع (8 حروف)', style: TextStyle(fontSize: 13)),
+          ),
+        ],
+      ),
+    ),
+    const SizedBox(height: 12),
     _line('🎥', 'بيسجّل على طول، وعلى كل فيديو التاريخ والساعة.'),
     _line('🚶', 'لما يدخل بني آدم يبعتلك صورة على تليجرام.'),
     _line('📺', 'تتفرج لايف وتتكلم في المكان من أي حتة.'),

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../services/hub_bridge.dart';
 import '../theme.dart';
+import 'branch_auto_setup_screen.dart';
 import 'branch_control_screen.dart';
 
 /// «الفروع»: owner + branch phones over Supabase (text and numbers only, never photos/videos).
@@ -318,7 +319,8 @@ class _BranchesScreenState extends State<BranchesScreen> {
 
   Future<void> _addBranch() async {
     final place = TextEditingController();
-    final name = await showDialog<String>(
+    String mode = 'safe';
+    final resDialog = await showDialog<(String, String)>(
       context: context,
       builder: (ctx) => Directionality(
         textDirection: TextDirection.rtl,
@@ -339,11 +341,26 @@ class _BranchesScreenState extends State<BranchesScreen> {
                 style: const TextStyle(fontSize: 18),
                 decoration: const InputDecoration(hintText: 'أو اكتب اسم تاني', border: OutlineInputBorder()),
               ),
+              const SizedBox(height: 12),
+              const Text('إعدادات تتبعت في الـ QR تلقائياً:', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 6),
+              Wrap(spacing: 6, runSpacing: 6, children: [
+                ChoiceChip(
+                  label: const Text('🛡️ أقصى حماية (720p/15 + تبريد 42° + جدول)', style: TextStyle(fontSize: 12)),
+                  selected: mode == 'safe',
+                  onSelected: (_) => setD(() => mode = 'safe'),
+                ),
+                ChoiceChip(
+                  label: const Text('📱 انسخ إعدادات الموبايل ده', style: TextStyle(fontSize: 12)),
+                  selected: mode == 'copy',
+                  onSelected: (_) => setD(() => mode = 'copy'),
+                ),
+              ]),
             ]),
             actions: [
               TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
               FilledButton(
-                onPressed: place.text.trim().isEmpty ? null : () => Navigator.pop(ctx, place.text.trim()),
+                onPressed: place.text.trim().isEmpty ? null : () => Navigator.pop(ctx, (place.text.trim(), mode)),
                 child: const Text('اعمل QR'),
               ),
             ],
@@ -352,11 +369,13 @@ class _BranchesScreenState extends State<BranchesScreen> {
       ),
     );
     place.dispose();
-    if (name == null || name.isEmpty) return;
+    if (resDialog == null || resDialog.$1.isEmpty) return;
+    final name = resDialog.$1;
+    final cfgMode = resDialog.$2;
     Map<String, dynamic> r = {};
     Uint8List? png;
     await _run(() async {
-      r = await bridge.cloudCreatePairing(name);
+      r = await bridge.cloudCreatePairing(name, mode: cfgMode);
       if (r['ok'] == true) png = await bridge.qrPng('${r['qr']}');
     });
     if (!mounted) return;
@@ -537,10 +556,17 @@ class _BranchesScreenState extends State<BranchesScreen> {
         }
       });
 
-  void _afterPair(Map<String, dynamic> r) {
+  Future<void> _afterPair(Map<String, dynamic> r) async {
     if (r['ok'] == true) {
-      _snack('✅ اتربط كفرع «${r['place']}». أول نبضة هتوصل خلال دقيقة لو المراقبة شغالة');
       code.clear();
+      await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => BranchAutoSetupScreen(
+            place: '${r['place'] ?? ''}',
+            summary: '${r['summary'] ?? ''}',
+          ),
+        ),
+      );
       _load();
     } else {
       _snack('${r['msg'] ?? 'ما اتربطش'}');

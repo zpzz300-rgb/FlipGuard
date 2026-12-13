@@ -7,8 +7,10 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
@@ -16,6 +18,8 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.Executors
+import java.util.zip.Deflater
+import java.util.zip.Inflater
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
@@ -189,14 +193,168 @@ object CloudLink {
 
     private fun needLogin(): Map<String, Any?> = mapOf("ok" to false, "login" to true, "msg" to "سجّل دخول تاني")
 
-    /** QR for a new branch at [place]: {ok, code, qr}. */
-    fun createPairing(ctx: Context, place: String): Map<String, Any?> {
+    /** QR for a new branch at [place]: {ok, code, qr}. Mode: "safe" (shop defaults) or "copy" (owner phone's config). */
+    fun createPairing(ctx: Context, place: String, mode: String = "safe"): Map<String, Any?> {
         val tok = ownerToken(ctx) ?: return needLogin()
         val r = http("POST", "/rest/v1/rpc/create_pairing", JSONObject().put("p_place", place.trim().take(40)).toString(), tok)
         if (!r.ok) return fail(r)
         val code = r.body.trim().trim('"')
-        val qr = QR_PREFIX + "c=" + URLEncoder.encode(code, "UTF-8") + "&p=" + URLEncoder.encode(place.trim(), "UTF-8")
+        val cfgB64 = encodeBranchTemplate(ctx, copyOwner = (mode == "copy"))
+        val qr = QR_PREFIX + "c=" + URLEncoder.encode(code, "UTF-8") +
+            "&p=" + URLEncoder.encode(place.trim(), "UTF-8") +
+            "&cfg=" + cfgB64
         return mapOf("ok" to true, "code" to code, "qr" to qr)
+    }
+
+    /** Packs battery, heat, quality, live & schedule settings into a tiny base64url deflated JSON token for the branch QR. */
+    fun encodeBranchTemplate(ctx: Context, copyOwner: Boolean): String {
+        val j = JSONObject()
+        if (copyOwner) {
+            val c = CctvPrefs.getConfig(ctx)
+            j.put("q", c["quality"] ?: "HD")
+                .put("f", (c["fps"] as? Int) ?: 15)
+                .put("cm", (c["chunkMinutes"] as? Int) ?: 30)
+                .put("ad", (c["autoDimMin"] as? Int) ?: 2)
+                .put("so", c["screenOffAfterDim"] != false)
+                .put("tg", c["thermalGuard"] != false)
+                .put("tl", (c["thermalLimit"] as? Int) ?: 42)
+                .put("hs", c["heatScreenOff"] != false)
+                .put("lb", c["lowBatteryStop"] != false)
+                .put("lp", (c["lowBatteryPct"] as? Int) ?: 15)
+                .put("is", c["idleSaver"] ?: "battery")
+                .put("im", (c["idleSaverMin"] as? Int) ?: 10)
+                .put("np", c["nightPowerSave"] != false)
+                .put("oh", c["offHoursMode"] ?: "off")
+                .put("se", c["schedulerEnabled"] == true)
+                .put("le", true)
+                .put("st", c["stampEnabled"] != false)
+                .put("po", c["personOnly"] != false)
+                .put("ma", c["motionAlert"] != false)
+                .put("ap", c["alertPower"] != false)
+                .put("ah", c["alertHeat"] != false)
+            val ws = CctvPrefs.getWindows(ctx)
+            val arr = JSONArray()
+            ws.forEach { w ->
+                arr.put(JSONArray().put(w.id).put(w.startHour).put(w.startMin).put(w.endHour).put(w.endMin).put(if (w.enabled) 1 else 0))
+            }
+            j.put("w", arr)
+        } else {
+            j.put("q", "HD").put("f", 15).put("cm", 30)
+                .put("ad", 2).put("so", true)
+                .put("tg", true).put("tl", 42).put("hs", true)
+                .put("lb", true).put("lp", 15)
+                .put("is", "battery").put("im", 10).put("np", true).put("oh", "off")
+                .put("se", true).put("le", true).put("st", true)
+                .put("po", true).put("ma", true).put("ap", true).put("ah", true)
+            val ws = CctvPrefs.defaultCoolingWindows()
+            val arr = JSONArray()
+            ws.forEach { w ->
+                arr.put(JSONArray().put(w.id).put(w.startHour).put(w.startMin).put(w.endHour).put(w.endMin).put(if (w.enabled) 1 else 0))
+            }
+            j.put("w", arr)
+        }
+        val raw = j.toString().toByteArray(Charsets.UTF_8)
+        val d = Deflater(Deflater.BEST_COMPRESSION, true)
+        d.setInput(raw)
+        d.finish()
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(1024)
+        while (!d.finished()) out.write(buf, 0, d.deflate(buf))
+        d.end()
+        return Base64.encodeToString(out.toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
+    private fun decodeTemplateJson(cfgB64: String?): JSONObject? {
+        if (cfgB64.isNullOrBlank()) return null
+        return try {
+            val packed = Base64.decode(cfgB64.trim(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            val inf = Inflater(true)
+            inf.setInput(packed + 0.toByte())
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(2048)
+            while (!inf.finished()) {
+                val n = inf.inflate(buf)
+                if (n == 0 && (inf.needsInput() || inf.needsDictionary())) break
+                out.write(buf, 0, n)
+                if (out.size() > 64 * 1024) break
+            }
+            inf.end()
+            JSONObject(String(out.toByteArray(), Charsets.UTF_8))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Applies owner settings from QR [cfgB64] (or safe branch defaults when null) and returns a short Arabic summary. */
+    fun applyBranchTemplate(ctx: Context, cfgB64: String?, place: String): String {
+        val j = decodeTemplateJson(cfgB64)
+        val q = j?.optString("q", "HD")?.ifBlank { "HD" } ?: "HD"
+        val fps = j?.optInt("f", 15)?.coerceIn(5, 60) ?: 15
+        val chunkMin = j?.optInt("cm", 30)?.coerceIn(5, 120) ?: 30
+        val autoDim = j?.optInt("ad", 2)?.coerceIn(0, 30) ?: 2
+        val screenOff = j?.optBoolean("so", true) ?: true
+        val thermalGuard = j?.optBoolean("tg", true) ?: true
+        val thermalLimit = j?.optInt("tl", 42)?.coerceIn(38, 46) ?: 42
+        val heatScreenOff = j?.optBoolean("hs", true) ?: true
+        val lowBattStop = j?.optBoolean("lb", true) ?: true
+        val lowBattPct = j?.optInt("lp", 15)?.coerceIn(5, 50) ?: 15
+        val idleSaver = j?.optString("is", "battery")?.takeIf { it in listOf("battery", "always", "off") } ?: "battery"
+        val idleSaverMin = j?.optInt("im", 10)?.coerceIn(2, 60) ?: 10
+        val nightPsm = j?.optBoolean("np", true) ?: true
+        val offHours = j?.optString("oh", "off")?.takeIf { it == "off" || it == "watch" } ?: "off"
+        val schedOn = j?.optBoolean("se", true) ?: true
+        val liveOn = j?.optBoolean("le", true) ?: true
+
+        val cfg = mutableMapOf<String, Any?>(
+            "quality" to q,
+            "fps" to fps,
+            "chunkMinutes" to chunkMin,
+            "autoDimMin" to autoDim,
+            "screenOffAfterDim" to screenOff,
+            "thermalGuard" to thermalGuard,
+            "thermalLimit" to thermalLimit,
+            "heatScreenOff" to heatScreenOff,
+            "lowBatteryStop" to lowBattStop,
+            "lowBatteryPct" to lowBattPct,
+            "idleSaver" to idleSaver,
+            "idleSaverMin" to idleSaverMin,
+            "nightPowerSave" to nightPsm,
+            "offHoursMode" to offHours,
+            "schedulerEnabled" to schedOn,
+            "liveEnabled" to liveOn,
+            "stampEnabled" to (j?.optBoolean("st", true) ?: true),
+            "personOnly" to (j?.optBoolean("po", true) ?: true),
+            "motionAlert" to (j?.optBoolean("ma", true) ?: true),
+            "alertPower" to (j?.optBoolean("ap", true) ?: true),
+            "alertHeat" to (j?.optBoolean("ah", true) ?: true)
+        )
+        if (place.isNotBlank()) cfg["camLabel"] = place.take(40)
+
+        val windows = ArrayList<CctvScheduleWindow>()
+        val wArr = j?.optJSONArray("w")
+        if (wArr != null) {
+            for (i in 0 until wArr.length()) {
+                val item = wArr.optJSONArray(i) ?: continue
+                if (item.length() < 6) continue
+                windows += CctvScheduleWindow(
+                    id = item.optInt(0, i + 1),
+                    startHour = item.optInt(1, 12),
+                    startMin = item.optInt(2, 0),
+                    endHour = item.optInt(3, 15),
+                    endMin = item.optInt(4, 0),
+                    enabled = item.optInt(5, 1) == 1
+                )
+            }
+        }
+        val finalWindows = if (windows.isNotEmpty()) windows else CctvPrefs.defaultCoolingWindows()
+        try {
+            CctvPrefs.saveWindows(ctx, finalWindows)
+            CctvPrefs.saveConfig(ctx, cfg)
+            CctvPrefs.rescheduleAllAlarms(ctx)
+        } catch (_: Exception) {
+        }
+        val qLabel = when (q) { "FHD" -> "1080p"; "SD" -> "480p"; else -> "720p HD" }
+        return "$qLabel • ${fps}fps • تبريد $thermalLimit°C • بطارية $lowBattPct% • ${finalWindows.count { it.enabled }} فترات جدول • بث مباشر"
     }
 
     /** All branches with their latest status: {ok, list:[{id, place, model, created, status:{...}|null}], now}. */
@@ -291,8 +449,8 @@ object CloudLink {
 
     // ───────────────────────── branch (camera node) ─────────────────────────
 
-    /** "flipguard://branch?c=CODE&p=PLACE" → (code, place), else null. */
-    fun parseQr(text: String?): Pair<String, String>? {
+    /** "flipguard://branch?c=CODE&p=PLACE[&cfg=...]" → (code, place, cfg), else null. */
+    fun parseQrFull(text: String?): Triple<String, String, String?>? {
         val t = text?.trim() ?: return null
         if (!t.startsWith(QR_PREFIX)) return null
         val q = t.removePrefix(QR_PREFIX).split('&').mapNotNull {
@@ -300,14 +458,23 @@ object CloudLink {
             if (i <= 0) null else it.substring(0, i) to URLDecoder.decode(it.substring(i + 1), "UTF-8")
         }.toMap()
         val code = q["c"]?.trim().orEmpty()
-        return if (code.isEmpty()) null else code to q["p"].orEmpty()
+        return if (code.isEmpty()) null else Triple(code, q["p"].orEmpty(), q["cfg"])
     }
 
-    /** Links this phone as a branch with a code from the owner's QR: {ok, place} or {ok:false, msg}. */
-    fun pairNode(ctx: Context, code: String): Map<String, Any?> {
+    /** "flipguard://branch?c=CODE&p=PLACE" → (code, place), else null. */
+    fun parseQr(text: String?): Pair<String, String>? {
+        val t = parseQrFull(text) ?: return null
+        return t.first to t.second
+    }
+
+    /** Links this phone as a branch with a code (or full flipguard://branch QR) and applies owner settings automatically. */
+    fun pairNode(ctx: Context, codeOrQr: String, cfgB64: String? = null): Map<String, Any?> {
         if (isLocked(ctx)) return mapOf("ok" to false, "msg" to "الجهاز مقفول")
+        val parsed = parseQrFull(codeOrQr)
+        val code = (parsed?.first ?: codeOrQr).trim()
+        val effectiveCfg = cfgB64 ?: parsed?.third
         val r = http("POST", "/rest/v1/rpc/pair_node",
-            JSONObject().put("p_code", code.trim()).put("p_model", Build.MODEL ?: "").toString())
+            JSONObject().put("p_code", code).put("p_model", Build.MODEL ?: "").toString())
         if (!r.ok) return fail(r)
         val arr = try { JSONArray(r.body) } catch (_: Exception) { JSONArray() }
         val o = arr.optJSONObject(0) ?: return mapOf("ok" to false, "msg" to "رد غريب من السيرفر")
@@ -318,14 +485,12 @@ object CloudLink {
             .putString("secret", o.optString("secret"))
             .putString("place", place)
             .putString("account", o.optString("account"))
+            .putBoolean("auto_configured", true)
             .remove("plan").remove("plan_at").remove("plan_applied").remove("face_seq").remove("face_sync_ms").remove("live_sent")
             .apply()
-        // Use the place as the camera's name when it has none yet (Telegram messages, folders).
-        if (CctvPrefs.camLabel(ctx).isBlank() && place.isNotBlank()) {
-            try { CctvPrefs.saveConfig(ctx, mapOf("camLabel" to place)) } catch (_: Exception) {}
-        }
+        val summary = applyBranchTemplate(ctx, effectiveCfg, place)
         lastBeatMs = 0L
-        return mapOf("ok" to true, "place" to place)
+        return mapOf("ok" to true, "place" to place, "autoConfigured" to true, "summary" to summary)
     }
 
     /** Leaves the owner's account (only while unlocked). */

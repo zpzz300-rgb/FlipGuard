@@ -620,8 +620,9 @@ class MainActivity : FlutterActivity() {
                     }
                     "cloudCreatePairing" -> {
                         val place = call.argument<String>("place") ?: ""
+                        val mode = call.argument<String>("mode") ?: "safe"
                         bgExecutor.execute {
-                            val r = CloudLink.createPairing(this, place)
+                            val r = CloudLink.createPairing(this, place, mode)
                             runOnUiThread { result.success(r) }
                         }
                     }
@@ -1018,12 +1019,12 @@ class MainActivity : FlutterActivity() {
             val r = pendingScan ?: return
             pendingScan = null
             val text = if (resultCode == RESULT_OK) data?.getStringExtra("text") else null
-            // The owner's branch QR: this phone becomes a branch (camera node) of that account.
-            val branch = CloudLink.parseQr(text)
+            // The owner's branch QR: this phone becomes a branch (camera node) of that account + auto-applies settings.
+            val branch = CloudLink.parseQrFull(text)
             if (branch != null) {
-                android.widget.Toast.makeText(this, "بيربط الفرع «${branch.second}»... ثواني", android.widget.Toast.LENGTH_LONG).show()
+                android.widget.Toast.makeText(this, "بيربط فرع «${branch.second}» ويظبّط الإعدادات...", android.widget.Toast.LENGTH_LONG).show()
                 bgExecutor.execute {
-                    val res = CloudLink.pairNode(this, branch.first)
+                    val res = CloudLink.pairNode(this, branch.first, branch.third)
                     runOnUiThread { r.success(res + ("branch" to true)) }
                 }
                 return
