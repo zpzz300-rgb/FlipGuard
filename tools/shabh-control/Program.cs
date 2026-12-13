@@ -366,6 +366,7 @@ namespace ShabhControl
                 Path.Combine(baseDir, @"tools\adb.exe"),
                 Path.Combine(baseDir, "adb.exe"),
                 Path.Combine(local, @"AlshabhSharedAdb\adb.exe"),
+                Path.Combine(local, @"Programs\Alshabh POS\adb\adb.exe"),
                 Path.Combine(local, @"Programs\AlshabhPOS\adb\adb.exe"),
                 Path.Combine(local, @"Programs\BaqatManager\adb\adb.exe"),
                 Path.Combine(local, @"ShabhControl\tools\adb.exe"),

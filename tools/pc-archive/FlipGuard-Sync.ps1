@@ -83,6 +83,7 @@ function Find-Adb {
         (Join-Path $PSScriptRoot 'adb\adb.exe'),
         (Join-Path $env:LOCALAPPDATA 'AlshabhSharedAdb\adb.exe'),
         (Join-Path $env:LOCALAPPDATA 'Programs\BaqatManager\adb\adb.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Alshabh POS\adb\adb.exe'),
         (Join-Path $env:LOCALAPPDATA 'Programs\AlshabhPOS\adb\adb.exe'),
         (Join-Path $env:LOCALAPPDATA 'ShabhControl\tools\adb.exe'),
         'D:\ShabhControl\tools\adb.exe',
