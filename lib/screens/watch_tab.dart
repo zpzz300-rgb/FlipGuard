@@ -50,10 +50,19 @@ class _WatchTabState extends State<WatchTab> {
           loaded = true;
         });
       }
-      _probeLan();
+      _syncCloudAndProbe();
     } catch (_) {
       if (mounted) setState(() => loaded = true);
     }
+  }
+
+  Future<void> _syncCloudAndProbe() async {
+    try {
+      final synced = await bridge.cloudWatchSync();
+      synced.sort((a, b) => ((b['opened'] ?? b['added'] ?? 0) as int).compareTo((a['opened'] ?? a['added'] ?? 0) as int));
+      if (mounted) setState(() => cams = synced);
+    } catch (_) {}
+    await _probeLan();
   }
 
   Future<void> _probeLan() async {
@@ -236,26 +245,36 @@ class _WatchTabState extends State<WatchTab> {
     );
     if (!mounted) return;
     if (v == 'rename') {
-      final ctrl = TextEditingController(text: '${c['name']}');
-      final name = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('اسم الكاميرا'),
-          content: TextField(controller: ctrl, autofocus: true, maxLength: 40),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('حفظ')),
-          ],
-        ),
-      );
-      if (name != null && name.trim().isNotEmpty) {
-        await bridge.watchRename(id, name);
-        await _load();
-      }
+      await _renameCam(id, '${c['name'] ?? ''}');
     } else if (v == 'remove') {
       await bridge.watchRemove(id);
       await _load();
       _snack('اتشالت. تقدر تضيفها تاني بالكود.');
+    }
+  }
+
+  Future<void> _renameCam(String id, String currentName) async {
+    final ctrl = TextEditingController(text: currentName);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تغيير اسم الجهاز'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          maxLength: 40,
+          decoration: const InputDecoration(labelText: 'الاسم الجديد', border: OutlineInputBorder()),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('حفظ')),
+        ],
+      ),
+    );
+    if (name != null && name.trim().isNotEmpty) {
+      await bridge.watchRename(id, name.trim());
+      _snack('✓ اتغيّر الاسم إلى ${name.trim()}');
+      await _load();
     }
   }
 
@@ -480,6 +499,8 @@ class _WatchTabState extends State<WatchTab> {
     final charging = c['charging'] == true;
     final temp = ((c['temp'] ?? -1.0) as num).toDouble();
     final survOn = c['survOn'] == true;
+    final torchOn = c['torchOn'] == true;
+    final frontLens = c['frontLens'] == true;
     final geminiReady = c['geminiReady'] == true;
     final lastSeen = (c['lastSeen'] ?? 0) as int;
     final onlineLan = lastSeen > 0 && DateTime.now().millisecondsSinceEpoch - lastSeen < 180000;
@@ -539,12 +560,19 @@ class _WatchTabState extends State<WatchTab> {
                                 _pill('${charging ? '⚡' : '🔋'} $bat%', bat <= 15 && !charging ? Fg.danger : s.primary),
                                 if (temp > 0) _pill('🌡️ ${temp.round()}°', s.secondary),
                                 _pill(survOn ? '📹 شغالة' : '⏸️ متوقفة', survOn ? Colors.green.shade700 : Fg.soft),
+                                if (survOn) _pill(frontLens ? '🤳 أمامية' : '📷 خلفية', s.primary),
+                                if (torchOn) _pill('🔦 فلاش', Colors.amber.shade800),
                                 if (geminiReady) _pill('🤖 AI', s.secondary),
                               ],
                             ),
                           ),
                       ],
                     ),
+                  ),
+                  IconButton(
+                    onPressed: () => _renameCam(id, name),
+                    tooltip: 'غيّر الاسم',
+                    icon: const Icon(Icons.edit_outlined, size: 20),
                   ),
                   IconButton(onPressed: () => _camMenu(c), icon: const Icon(Icons.more_vert)),
                 ],
@@ -602,6 +630,26 @@ class _WatchTabState extends State<WatchTab> {
                     avatar: const Icon(Icons.camera_alt_outlined, size: 16),
                     label: const Text('📸 لقطة'),
                     onPressed: () => _runOneTap(id, name, 'rmt:snap_cam', timeoutMs: 14000, label: 'التقاط صورة صامتة'),
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.face_retouching_natural, size: 16),
+                    label: const Text('👤 لقطة وش'),
+                    onPressed: () => _runOneTap(id, name, 'rmt:face_snap', timeoutMs: 14000, label: 'التقاط لقطة وش'),
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.flip_camera_android, size: 16),
+                    label: Text(frontLens ? '🔄 للخلفية' : '🔄 للأمامية'),
+                    onPressed: () => _runOneTap(id, name, 'rmt:surv:lens:flip', timeoutMs: 10000, label: 'تبديل الكاميرا'),
+                  ),
+                  ActionChip(
+                    avatar: Icon(torchOn ? Icons.flashlight_on : Icons.flashlight_off, size: 16, color: torchOn ? Colors.amber.shade800 : null),
+                    label: Text(torchOn ? '🔦 اطفي الفلاش' : '🔦 فلاش'),
+                    onPressed: () => _runOneTap(id, name, 'rmt:surv:torch:toggle', timeoutMs: 10000, label: 'الكشاف'),
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.notifications_active_outlined, size: 16),
+                    label: const Text('🚨 سرينة'),
+                    onPressed: () => _runOneTap(id, name, 'rmt:siren:10', timeoutMs: 10000, label: 'تشغيل سرينة'),
                   ),
                   ActionChip(
                     avatar: Icon(survOn ? Icons.stop_circle_outlined : Icons.play_circle_outline, size: 16),

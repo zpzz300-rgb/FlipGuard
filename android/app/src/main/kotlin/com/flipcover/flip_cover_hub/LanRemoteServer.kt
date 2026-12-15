@@ -99,6 +99,8 @@ object LanRemoteServer {
             .put("temp", temp)
             .put("charging", plugged)
             .put("survOn", SurveillanceForegroundService.isServiceRunning)
+            .put("torchOn", SurveillanceForegroundService.isTorchOn())
+            .put("frontLens", SurveillanceForegroundService.isFrontLens(app))
             .put("screenReady", FlipRemoteAccessibility.instance != null)
             .put("geminiReady", GeminiClient.key(app).isNotEmpty())
     }
@@ -472,6 +474,58 @@ object LanRemoteServer {
                         cmd == "rmt:surv:stop" -> {
                             SurveillanceForegroundService.stop(app)
                             sendJson(JSONObject().put("type", "note").put("msg", "⏹️ تم إيقاف المراقبة على الجهاز"))
+                            pushStatus()
+                        }
+                        cmd == "rmt:surv:lens:flip" -> {
+                            val front = SurveillanceForegroundService.toggleLens(app)
+                            sendJson(JSONObject().put("type", "note").put("msg", if (front) "🤳 اتقلبت للكاميرا الأمامية" else "📷 اتقلبت للكاميرا الخلفية"))
+                            pushStatus()
+                        }
+                        cmd.startsWith("rmt:surv:torch:") -> {
+                            val mode = cmd.removePrefix("rmt:surv:torch:")
+                            val ok = SurveillanceForegroundService.setRemoteTorch(app, mode)
+                            val nowOn = SurveillanceForegroundService.isTorchOn()
+                            val msg = when {
+                                !ok && mode == "on" -> "⚠️ الفلاش مش متاح (كاميرا أمامية أو الهاتف مطوي نص طية)"
+                                nowOn -> "🔦 الكشاف اشتغل"
+                                else -> "🔦 الكشاف اتطفى"
+                            }
+                            sendJson(JSONObject().put("type", "note").put("msg", msg))
+                            pushStatus()
+                        }
+                        cmd == "rmt:face_snap" -> {
+                            sendJson(JSONObject().put("type", "note").put("msg", "👤 جاري التقاط وش من المراقبة..."))
+                            pool.execute {
+                                val (res, jpg) = SurveillanceForegroundService.captureFaceNowBytes(app)
+                                if (res == 1 && jpg != null) {
+                                    val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                                    try { sendMediaBytes("image", "FACE_$ts.jpg", jpg) } catch (_: Exception) {}
+                                } else {
+                                    val msg = if (res == 0) "⚠️ مفيش وش واضح قدام الكاميرا دلوقتي" else "⚠️ المراقبة مش شغالة على الجهاز ده"
+                                    sendJson(JSONObject().put("type", "note").put("msg", msg))
+                                }
+                            }
+                        }
+                        cmd.startsWith("rmt:rename:") -> {
+                            val newName = decodeB64(cmd.removePrefix("rmt:rename:")).trim().take(40)
+                            if (newName.isNotEmpty()) {
+                                CctvPrefs.saveConfig(app, mapOf("camLabel" to newName))
+                                CloudLink.beatSoon()
+                                sendJson(JSONObject().put("type", "note").put("msg", "✏️ تم تغيير اسم الكاميرا إلى $newName"))
+                                pushStatus()
+                            } else {
+                                sendJson(JSONObject().put("type", "note").put("msg", "⚠️ الاسم فاضي"))
+                            }
+                        }
+                        cmd.startsWith("rmt:siren:") -> {
+                            val sec = cmd.removePrefix("rmt:siren:").toIntOrNull() ?: 10
+                            if (sec <= 0) {
+                                ShopSpeaker.stopSiren()
+                                sendJson(JSONObject().put("type", "note").put("msg", "🔇 السرينة وقفت"))
+                            } else {
+                                ShopSpeaker.siren(app, sec.coerceIn(3, 60))
+                                sendJson(JSONObject().put("type", "note").put("msg", "🚨 السرينة شغالة ($sec ث)"))
+                            }
                             pushStatus()
                         }
                         cmd.startsWith("rmt:synckey:") -> {

@@ -347,6 +347,7 @@ object PairingManager {
 
     private const val PREFS = "flip_watch"
     private const val KEY_LIST = "cameras"
+    private const val KEY_REMOVED = "removed_ids"
 
     /** A live-view link (from the QR, a shared message or the pairing reply) → camera, or null. */
     fun parseLink(text: String?): JSONObject? {
@@ -383,19 +384,114 @@ object PairingManager {
                 "temp" to o.optDouble("temp", -1.0),
                 "charging" to o.optBoolean("charging", false),
                 "survOn" to o.optBoolean("survOn", false),
+                "torchOn" to o.optBoolean("torchOn", false),
+                "frontLens" to o.optBoolean("frontLens", false),
+                "branchId" to o.optString("branchId", ""),
                 "geminiReady" to o.optBoolean("geminiReady", false),
                 "lastSeen" to o.optLong("lastSeen", 0L)
             )
         }
     }
 
+    private fun friendlyModel(m: String): String = when {
+        m.startsWith("SM-F956") -> "Fold6"
+        m.startsWith("SM-F731") -> "Flip5"
+        m.startsWith("SM-G973") -> "S10"
+        m.startsWith("SM-G975") -> "S10+"
+        m.startsWith("SM-G935") -> "S7 edge"
+        else -> m.take(16)
+    }
+
+    /** Automatically imports active owner branches that published live_url so they appear in WatchTab right away. */
+    @Synchronized
+    fun syncFromBranches(ctx: Context, branches: List<Map<String, Any?>>) {
+        val ownTopic = try { CctvPrefs.liveSecrets(ctx).first } catch (_: Exception) { "" }
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val removed = prefs.getStringSet(KEY_REMOVED, emptySet()) ?: emptySet()
+        val placeCounts = branches.groupingBy { "${it["place"] ?: ""}".trim() }.eachCount()
+        val arr = load(ctx)
+        var changed = false
+        for (b in branches) {
+            val branchId = "${b["id"] ?: ""}".trim()
+            val place = "${b["place"] ?: ""}".trim()
+            val model = "${b["model"] ?: ""}".trim()
+            val st = b["status"] as? Map<*, *> ?: continue
+            val live = "${st["live"] ?: ""}".trim()
+            if (live.isEmpty()) continue
+            val parsed = parseLink(live) ?: continue
+            val id = parsed.optString("id")
+            if (id.isEmpty() || id == ownTopic || id in removed) continue
+            val defaultLabel = if (place.isNotEmpty() && (placeCounts[place] ?: 0) > 1 && model.isNotEmpty()) {
+                "$place (${friendlyModel(model)})"
+            } else {
+                place.ifEmpty { friendlyModel(model).ifEmpty { "FlipGuard" } }
+            }.take(40)
+
+            var existing: JSONObject? = null
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                if (o.optString("id") == id) {
+                    existing = o
+                    break
+                }
+            }
+            if (existing == null) {
+                parsed.put("name", defaultLabel)
+                parsed.put("url", parsed.optString("url").substringBefore("&n=") + "&n=" + Uri.encode(defaultLabel))
+                if (branchId.isNotEmpty()) parsed.put("branchId", branchId)
+                (st["battery"] as? Number)?.toInt()?.let { parsed.put("battery", it) }
+                (st["temp"] as? Number)?.toDouble()?.let { parsed.put("temp", it) }
+                (st["charging"] as? Boolean)?.let { parsed.put("charging", it) }
+                (st["recording"] as? Boolean)?.let { parsed.put("survOn", it) }
+                arr.put(parsed)
+                changed = true
+            } else {
+                if (branchId.isNotEmpty() && existing.optString("branchId") != branchId) {
+                    existing.put("branchId", branchId)
+                    changed = true
+                }
+                if (existing.optString("url") != parsed.optString("url")) {
+                    // Refresh key if rotated, keeping current display name
+                    val keepName = existing.optString("name").ifBlank { defaultLabel }
+                    existing.put("url", parsed.optString("url").substringBefore("&n=") + "&n=" + Uri.encode(keepName))
+                    changed = true
+                }
+                if (existing.optString("name").isBlank() || existing.optString("name") == "FlipGuard") {
+                    existing.put("name", defaultLabel)
+                    changed = true
+                }
+                (st["battery"] as? Number)?.toInt()?.let { if (existing.optInt("battery", -1) < 0) { existing.put("battery", it); changed = true } }
+                (st["temp"] as? Number)?.toDouble()?.let { if (existing.optDouble("temp", -1.0) <= 0) { existing.put("temp", it); changed = true } }
+                (st["charging"] as? Boolean)?.let { existing.put("charging", it); changed = true }
+                (st["recording"] as? Boolean)?.let { existing.put("survOn", it); changed = true }
+            }
+        }
+        if (changed) store(ctx, arr)
+    }
+
+    fun findByBranchId(ctx: Context, branchId: String): String? {
+        if (branchId.isBlank()) return null
+        val arr = load(ctx)
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (o.optString("branchId") == branchId) return o.optString("id")
+        }
+        return null
+    }
+
     fun save(ctx: Context, cam: JSONObject) {
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val id = cam.optString("id")
+        if (id.isNotEmpty()) {
+            val rem = (prefs.getStringSet(KEY_REMOVED, emptySet()) ?: emptySet()).toMutableSet()
+            if (rem.remove(id)) prefs.edit().putStringSet(KEY_REMOVED, rem).apply()
+        }
         val arr = load(ctx)
         val out = JSONArray()
         var replaced = false
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
-            if (o.optString("id") == cam.optString("id")) {
+            if (o.optString("id") == id) {
                 cam.put("added", o.optLong("added", cam.optLong("added")))
                 out.put(cam)
                 replaced = true
@@ -408,6 +504,12 @@ object PairingManager {
     }
 
     fun remove(ctx: Context, id: String) {
+        if (id.isNotEmpty()) {
+            val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val rem = (prefs.getStringSet(KEY_REMOVED, emptySet()) ?: emptySet()).toMutableSet()
+            rem.add(id)
+            prefs.edit().putStringSet(KEY_REMOVED, rem).apply()
+        }
         val arr = load(ctx)
         val out = JSONArray()
         for (i in 0 until arr.length()) arr.getJSONObject(i).let { if (it.optString("id") != id) out.put(it) }
@@ -455,6 +557,8 @@ object PairingManager {
         temp: Double? = null,
         charging: Boolean? = null,
         survOn: Boolean? = null,
+        torchOn: Boolean? = null,
+        frontLens: Boolean? = null,
         geminiReady: Boolean? = null
     ) {
         val arr = load(ctx)
@@ -477,6 +581,8 @@ object PairingManager {
                     if (temp != null && temp > 0) { it.put("temp", temp); changed = true }
                     if (charging != null) { it.put("charging", charging); changed = true }
                     if (survOn != null) { it.put("survOn", survOn); changed = true }
+                    if (torchOn != null) { it.put("torchOn", torchOn); changed = true }
+                    if (frontLens != null) { it.put("frontLens", frontLens); changed = true }
                     if (geminiReady != null) { it.put("geminiReady", geminiReady); changed = true }
                     it.put("lastSeen", System.currentTimeMillis())
                     changed = true

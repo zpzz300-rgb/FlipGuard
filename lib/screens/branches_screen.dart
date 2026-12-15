@@ -267,10 +267,22 @@ class _BranchesScreenState extends State<BranchesScreen> {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               Expanded(
-                child: Text('${b['place']}',
-                    style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: Colors.white)),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('${b['place']}',
+                        style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: Colors.white)),
+                    if ('${b['model'] ?? ''}'.isNotEmpty)
+                      Text('${b['model']}', style: TextStyle(fontSize: 12, color: Colors.white.withValues(alpha: 0.85))),
+                  ],
+                ),
               ),
-              Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: Colors.white)),
+              IconButton(
+                onPressed: () => _renameBranch(b),
+                tooltip: 'غيّر الاسم',
+                icon: const Icon(Icons.edit, color: Colors.white, size: 22),
+              ),
+              Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Colors.white)),
             ]),
             if (notes.isNotEmpty) ...[
               const SizedBox(height: 4),
@@ -294,7 +306,76 @@ class _BranchesScreenState extends State<BranchesScreen> {
     );
   }
 
+  Future<void> _renameBranch(Map<String, dynamic> b) async {
+    final ctrl = TextEditingController(text: '${b['place'] ?? ''}');
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: Text('تغيير اسم «${b['place']}»'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if ('${b['model'] ?? ''}'.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text('الجهاز: ${b['model']}', style: const TextStyle(fontSize: 13, color: Fg.soft)),
+                ),
+              TextField(
+                controller: ctrl,
+                autofocus: true,
+                maxLength: 40,
+                decoration: const InputDecoration(labelText: 'الاسم الجديد (مثلاً: كاميرا الباب / S10)', border: OutlineInputBorder()),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('حفظ')),
+          ],
+        ),
+      ),
+    );
+    if (newName == null || newName.isEmpty) return;
+    await _run(() async {
+      final r = await bridge.cloudRenameBranch('${b['id']}', newName);
+      _snack(r['ok'] == true ? '✓ اتغيّر الاسم إلى $newName' : '${r['msg']}');
+      await _loadBranches();
+    });
+  }
+
   Future<void> _branchMenu(Map<String, dynamic> b) async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.edit),
+                title: Text('تغيير اسم «${b['place']}»'),
+                onTap: () => Navigator.pop(ctx, 'rename'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.delete_outline, color: Colors.red),
+                title: const Text('شيل الفرع من الحساب', style: TextStyle(color: Colors.red)),
+                onTap: () => Navigator.pop(ctx, 'remove'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (choice == 'rename') {
+      await _renameBranch(b);
+      return;
+    }
+    if (choice != 'remove') return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => Directionality(

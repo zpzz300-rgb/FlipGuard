@@ -7,7 +7,7 @@
 create table if not exists public.node_commands (
   id bigserial primary key,
   node_id uuid not null references public.nodes(id) on delete cascade,
-  cmd text not null,                     -- snap | clip | rec_on | rec_off | siren | siren_off | status | preset
+  cmd text not null,                     -- snap | clip | rec_on | rec_off | siren | siren_off | status | preset | lens_flip | flash_on | flash_off | face_snap | rename
   arg text not null default '',
   status text not null default 'pending', -- pending → running → done | failed | expired
   result text,
@@ -80,7 +80,7 @@ declare cid bigint;
 begin
   if auth.uid() is null then raise exception 'لازم تسجل دخول'; end if;
   if not _owns_node(p_node) then raise exception 'الفرع ده مش بتاعك'; end if;
-  if p_cmd not in ('snap','clip','rec_on','rec_off','siren','siren_off','status','preset') then
+  if p_cmd not in ('snap','clip','rec_on','rec_off','siren','siren_off','status','preset','lens_flip','flash_on','flash_off','face_snap','rename') then
     raise exception 'أمر مش معروف';
   end if;
   -- keep the table small: a week of history

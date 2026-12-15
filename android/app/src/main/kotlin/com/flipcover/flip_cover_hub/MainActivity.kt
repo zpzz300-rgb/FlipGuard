@@ -846,6 +846,21 @@ class MainActivity : FlutterActivity() {
                             runOnUiThread { result.success(r) }
                         }
                     }
+                    "cloudRenameBranch" -> {
+                        val id = call.argument<String>("id") ?: ""
+                        val name = call.argument<String>("name") ?: ""
+                        bgExecutor.execute {
+                            val r = CloudLink.renameBranch(this, id, name)
+                            runOnUiThread { result.success(r) }
+                        }
+                    }
+                    "cloudWatchSync" -> bgExecutor.execute {
+                        if (CloudLink.state(this)["role"] == "owner" && CloudLink.state(this)["signedIn"] == true) {
+                            CloudLink.branches(this)
+                        }
+                        val list = PairingManager.list(this)
+                        runOnUiThread { result.success(list) }
+                    }
                     "cloudSendCommand" -> {
                         val id = call.argument<String>("id") ?: ""
                         val cmd = call.argument<String>("cmd") ?: ""
@@ -961,7 +976,24 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "watchRename" -> {
-                        PairingManager.rename(this, call.argument<String>("id") ?: "", call.argument<String>("name") ?: "")
+                        val id = call.argument<String>("id") ?: ""
+                        val newName = (call.argument<String>("name") ?: "").trim().take(40)
+                        PairingManager.rename(this, id, newName)
+                        if (id.isNotEmpty() && newName.isNotEmpty()) {
+                            bgExecutor.execute {
+                                try {
+                                    val b64 = android.util.Base64.encodeToString(
+                                        newName.toByteArray(Charsets.UTF_8),
+                                        android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+                                    )
+                                    RemoteLanHub.runOneTap(this, id, "rmt:rename:$b64", 4500L)
+                                } catch (_: Throwable) {}
+                                val branchId = PairingManager.get(this, id)?.optString("branchId", "") ?: ""
+                                if (branchId.isNotEmpty()) {
+                                    try { CloudLink.renameBranch(this, branchId, newName) } catch (_: Throwable) {}
+                                }
+                            }
+                        }
                         result.success(true)
                     }
                     "watchOpen" -> result.success(ViewerActivity.open(this, call.argument<String>("id") ?: ""))

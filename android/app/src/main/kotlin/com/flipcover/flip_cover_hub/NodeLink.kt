@@ -29,6 +29,10 @@ object NodeLink {
         fun setPause(paused: Boolean)
         fun recording(): Boolean
         fun armedChanged()
+        fun toggleLens(): Boolean
+        fun setTorch(on: Boolean): Boolean
+        fun faceSnap(): Int
+        fun rename(newName: String)
     }
 
     private const val POLL_SEC = 10L
@@ -148,6 +152,32 @@ object NodeLink {
                 if (arg != "open" && arg != "closed") return false to "وضع مش معروف"
                 applyPreset(arg, "من موبايل المالك")
                 true to presetName(arg)
+            }
+            "lens_flip" -> {
+                val front = a.toggleLens()
+                true to if (front) "🤳 اتقلبت للكاميرا الأمامية" else "📷 اتقلبت للكاميرا الخلفية"
+            }
+            "flash_on" -> {
+                val ok = a.setTorch(true)
+                if (ok) true to "🔦 الكشاف شغّال" else false to "الفلاش مش متاح (أمامية أو مطوية نص طية)"
+            }
+            "flash_off" -> {
+                a.setTorch(false)
+                true to "🔦 الكشاف اتطفى"
+            }
+            "face_snap" -> {
+                when (a.faceSnap()) {
+                    1 -> true to "👤 اتاخدت لقطة وش واتحفظت"
+                    0 -> false to "مفيش وش واضح قدام الكاميرا دلوقتي"
+                    else -> false to "المراقبة مش شغالة"
+                }
+            }
+            "rename" -> {
+                if (arg.isBlank()) false to "الاسم فاضي"
+                else {
+                    a.rename(arg)
+                    true to "✏️ الاسم اتغيّر إلى ${arg.take(40)}"
+                }
             }
             else -> false to "أمر مش معروف"
         }

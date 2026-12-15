@@ -436,6 +436,14 @@ class HubBridge {
   Future<Map<String, dynamic>> cloudRemoveBranch(String id) async =>
       _map(await _methods.invokeMethod('cloudRemoveBranch', {'id': id}));
 
+  Future<Map<String, dynamic>> cloudRenameBranch(String id, String name) async =>
+      _map(await _methods.invokeMethod('cloudRenameBranch', {'id': id, 'name': name}));
+
+  Future<List<Map<String, dynamic>>> cloudWatchSync() async {
+    final res = await _methods.invokeMethod<List>('cloudWatchSync') ?? [];
+    return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
   /// Owner → branch order: snap, clip, rec_on, rec_off, siren, siren_off, status, preset (arg open/closed).
   Future<Map<String, dynamic>> cloudSendCommand(String id, String cmd, [String arg = '']) async =>
       _map(await _methods.invokeMethod('cloudSendCommand', {'id': id, 'cmd': cmd, 'arg': arg}));

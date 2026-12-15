@@ -149,6 +149,8 @@ object RemoteLanHub {
             temp = j.optDouble("temp", -1.0),
             charging = j.optBoolean("charging", false),
             survOn = j.optBoolean("survOn", false),
+            torchOn = if (j.has("torchOn")) j.optBoolean("torchOn") else null,
+            frontLens = if (j.has("frontLens")) j.optBoolean("frontLens") else null,
             geminiReady = j.optBoolean("geminiReady", false)
         )
         return true
@@ -209,7 +211,8 @@ object RemoteLanHub {
 
             sendStr(cmd)
 
-            val expectMedia = cmd == "rmt:snap_cam" || cmd == "rmt:snap_scr" || cmd.startsWith("rmt:rec_audio:")
+            val expectMedia = cmd == "rmt:snap_cam" || cmd == "rmt:snap_scr" || cmd == "rmt:face_snap" || cmd.startsWith("rmt:rec_audio:")
+            val quickReturnNote = !expectMedia && (cmd.startsWith("rmt:surv:") || cmd.startsWith("rmt:synckey:") || cmd.startsWith("rmt:rename:") || cmd.startsWith("rmt:siren:"))
             val deadline = System.currentTimeMillis() + timeoutMs
             var lastNote = "✅ تم التنفيذ"
             var mid = ""
@@ -229,12 +232,19 @@ object RemoteLanHub {
                     when (j.optString("type")) {
                         "note" -> {
                             lastNote = j.optString("msg", lastNote)
-                            if (!expectMedia && cmd.startsWith("rmt:surv:") || !expectMedia && cmd.startsWith("rmt:synckey:")) {
+                            if (quickReturnNote) {
                                 if (cmd.startsWith("rmt:synckey:") && j.optString("msg").contains("Gemini")) {
                                     PairingManager.updateDeviceMeta(ctx, id, geminiReady = GeminiClient.key(ctx).isNotEmpty())
                                     sendStr("bye")
                                     return mapOf("ok" to true, "msg" to lastNote)
                                 }
+                                if (cmd.startsWith("rmt:rename:") || cmd.startsWith("rmt:siren:")) {
+                                    sendStr("bye")
+                                    return mapOf("ok" to true, "msg" to lastNote)
+                                }
+                            } else if (cmd == "rmt:face_snap" && (lastNote.startsWith("⚠️") || lastNote.startsWith("❌"))) {
+                                sendStr("bye")
+                                return mapOf("ok" to false, "msg" to lastNote)
                             }
                         }
                         "status" -> {
@@ -245,9 +255,11 @@ object RemoteLanHub {
                                 temp = j.optDouble("temp", -1.0),
                                 charging = j.optBoolean("charging", false),
                                 survOn = j.optBoolean("survOn", false),
+                                torchOn = if (j.has("torchOn")) j.optBoolean("torchOn") else null,
+                                frontLens = if (j.has("frontLens")) j.optBoolean("frontLens") else null,
                                 geminiReady = j.optBoolean("geminiReady", false)
                             )
-                            if (!expectMedia && cmd.startsWith("rmt:surv:")) {
+                            if (quickReturnNote) {
                                 sendStr("bye")
                                 return mapOf("ok" to true, "msg" to lastNote)
                             }

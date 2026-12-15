@@ -71,6 +71,9 @@ class FaceCollector(private val ctx: Context) {
     private var best: Bitmap? = null
     private var bestScore = 0f
     private var bestAt = 0L
+    private var bestHead: Bitmap? = null
+    private var bestHeadArea = 0f
+    private var bestHeadAt = 0L
 
     /**
      * Looks for faces in [photo] (upright) and keeps the best one so far. Recycles [photo].
@@ -87,6 +90,25 @@ class FaceCollector(private val ctx: Context) {
             if (people.isEmpty()) {
                 scan(photo, 1f)
             } else {
+                // Keep a clean head-and-shoulders fallback crop so distant/angled visits never drop to 0 shots.
+                val top = people.maxByOrNull { it.width() * it.height() }
+                if (top != null) {
+                    val area = top.width() * top.height()
+                    if (bestHead == null || area > bestHeadArea * 1.15f) {
+                        headArea(top, photo.width, photo.height, frameAspect)?.let { hr ->
+                            val rawH = Bitmap.createBitmap(photo, hr.left, hr.top, hr.width(), hr.height())
+                            val sc = min(1f, CROP_MAX.toFloat() / maxOf(rawH.width, rawH.height))
+                            val cropped = if (sc < 1f) {
+                                Bitmap.createScaledBitmap(rawH, (rawH.width * sc).toInt().coerceAtLeast(1), (rawH.height * sc).toInt().coerceAtLeast(1), true)
+                                    .also { if (it !== rawH) rawH.recycle() }
+                            } else rawH
+                            bestHead?.recycle()
+                            bestHead = cropped
+                            bestHeadArea = area
+                            bestHeadAt = System.currentTimeMillis()
+                        }
+                    }
+                }
                 for (p in people.take(4)) {
                     val r = headArea(p, photo.width, photo.height, frameAspect) ?: continue
                     val sub = Bitmap.createBitmap(photo, r.left, r.top, r.width(), r.height())
@@ -102,7 +124,8 @@ class FaceCollector(private val ctx: Context) {
                     }
                 }
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            android.util.Log.w("FlipGuard", "face offer error: ${t.message}")
         } finally {
             photo.recycle()
         }
@@ -128,7 +151,12 @@ class FaceCollector(private val ctx: Context) {
 
     /** Finds faces in [img]; [up] is how much it was enlarged (face size is scored in real pixels). */
     private fun scan(img: Bitmap, up: Float) {
-        val faces = Tasks.await(detector.process(InputImage.fromBitmap(img, 0)), 6, TimeUnit.SECONDS)
+        val faces = try {
+            Tasks.await(detector.process(InputImage.fromBitmap(img, 0)), 6, TimeUnit.SECONDS)
+        } catch (t: Throwable) {
+            android.util.Log.w("FlipGuard", "face scan failed: ${t.message}")
+            return
+        }
         for (f in faces) {
             val b = f.boundingBox
             val realW = b.width() / up
@@ -193,6 +221,7 @@ class FaceCollector(private val ctx: Context) {
     }
 
     val hasFace: Boolean get() = best != null
+    val hasAny: Boolean get() = best != null || bestHead != null
 
     /**
      * The best face so far is already big, sharp and looking straight at the camera: no need
@@ -315,19 +344,27 @@ class FaceCollector(private val ctx: Context) {
 
     /** Ends the visit: saves the best face (if any) and returns it as JPEG. */
     fun finishVisit(): ByteArray? {
-        val bmp = best ?: return null
+        val bmp = best ?: bestHead ?: return null
+        val shotAt = if (best != null) bestAt else bestHeadAt
+        val fromHeadFallback = best == null
         best = null
         bestScore = 0f
         bestFrontal = 0f
         bestSize = 0f
         bestSharp = 0f
+        if (bmp !== bestHead) bestHead?.recycle()
+        bestHead = null
+        bestHeadArea = 0f
+        bestHeadAt = 0L
         return try {
             val out = ByteArrayOutputStream()
             bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
             val jpeg = out.toByteArray()
-            lastSavedName = save(jpeg, bestAt)
+            lastSavedName = save(jpeg, if (shotAt > 0L) shotAt else System.currentTimeMillis())
+            android.util.Log.i("FlipGuard", "face saved=$lastSavedName (fallback=$fromHeadFallback)")
             jpeg
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            android.util.Log.w("FlipGuard", "face finishVisit err: ${t.message}")
             null
         } finally {
             bmp.recycle()
@@ -355,7 +392,8 @@ class FaceCollector(private val ctx: Context) {
             resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) c.getString(0) else null
             } ?: name
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            android.util.Log.w("FlipGuard", "face MediaStore save failed: ${e.message}")
             try {
                 resolver.delete(uri, null, null)
             } catch (_: Exception) {
@@ -412,6 +450,8 @@ class FaceCollector(private val ctx: Context) {
     fun close() {
         best?.recycle()
         best = null
+        bestHead?.recycle()
+        bestHead = null
         try {
             detector.close()
         } catch (_: Throwable) {

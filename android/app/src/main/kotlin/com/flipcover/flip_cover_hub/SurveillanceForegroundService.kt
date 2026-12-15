@@ -142,16 +142,16 @@ class SurveillanceForegroundService : LifecycleService() {
             return s.takeSnapshot(flash = false, stamp = false)
         }
 
-        /** Immediately scans a fresh frame for faces and saves the best crop if found (1 = saved, 0 = no face, -1 = service stopped). */
-        fun captureFaceNow(context: Context): Int {
-            val s = instance ?: return -1
-            if (!isServiceRunning) return -1
-            val raw = s.takeSnapshot(flash = false, stamp = false) ?: return -1
-            val bmp = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return 0
+        /** Immediately scans a fresh frame for faces and saves the best crop; returns (code, savedJpeg). */
+        fun captureFaceNowBytes(context: Context): Pair<Int, ByteArray?> {
+            val s = instance ?: return -1 to null
+            if (!isServiceRunning) return -1 to null
+            val raw = s.takeSnapshot(flash = false, stamp = false) ?: return -1 to null
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return 0 to null
             val fc = FaceCollector(context.applicationContext)
             return try {
                 fc.offer(bmp)
-                val jpeg = fc.finishVisit() ?: return 0
+                val jpeg = fc.finishVisit() ?: return 0 to null
                 fc.lastSavedName?.let { n -> try { FaceBook.identifyNew(context, n, jpeg) } catch (_: Throwable) { null } }
                 DailyStats.add(context, DailyStats.FACES)
                 DailyStats.saveFaceThumb(context, jpeg)
@@ -161,11 +161,48 @@ class SurveillanceForegroundService : LifecycleService() {
                     val label = CctvPrefs.camLabel(context).ifBlank { "FlipGuard" }
                     TelegramBot.sendPhoto(CctvPrefs.tgToken(context), CctvPrefs.tgChatId(context), jpeg, "👤 لقطة وش فورية $label — $time")
                 }
-                1
+                1 to jpeg
             } finally {
                 fc.close()
             }
         }
+
+        /** Immediately scans a fresh frame for faces and saves the best crop if found (1 = saved, 0 = no face, -1 = service stopped). */
+        fun captureFaceNow(context: Context): Int = captureFaceNowBytes(context).first
+
+        /** Switches between back and front camera permanently and rebinds the running service if active. Returns true if now front. */
+        fun toggleLens(context: Context): Boolean {
+            val cur = (CctvPrefs.getConfig(context)["lensKey"] as? String) == "front"
+            val nextFront = !cur
+            CctvPrefs.saveConfig(context, mapOf("lensKey" to if (nextFront) "front" else "back_main"))
+            val s = instance
+            if (s != null && isServiceRunning) {
+                s.handler.post {
+                    s.remoteFront = null
+                    s.remoteZoom = null
+                    if (nextFront) s.stopLightPattern()
+                    DailyStats.event(context, "🔄", if (nextFront) "تم التحويل للكاميرا الأمامية" else "تم التحويل للكاميرا الخلفية")
+                    s.startHeadlessCameraAfterStop()
+                }
+            }
+            return nextFront
+        }
+
+        /** Turns flash/torch "on", "off", or "toggle" on the running service. Returns true if requested succeeded. */
+        fun setRemoteTorch(context: Context, mode: String): Boolean {
+            val s = instance ?: return false
+            if (!isServiceRunning) return false
+            val target = when (mode.lowercase()) {
+                "toggle" -> if (s.torchOn) "off" else "on"
+                "on" -> "on"
+                else -> "off"
+            }
+            return s.liveHost.setLight(target)
+        }
+
+        fun isTorchOn(): Boolean = instance?.torchOn == true
+        fun isFrontLens(context: Context): Boolean =
+            instance?.effectiveFront() ?: ((CctvPrefs.getConfig(context)["lensKey"] as? String) == "front")
 
         /** A line to the owner's Telegram, when the bot is running. */
         fun tell(text: String) {
@@ -318,6 +355,9 @@ class SurveillanceForegroundService : LifecycleService() {
     private var lastPersonRunMs = 0L
     private var lastPersonMs = 0L
     private var visitActive = false
+    private var visitStartMs = 0L
+    private var lastFaceFlushMs = 0L
+    private var visitMaxPeople = 0
     private var visitShots = 0
     private var lastShotMs = 0L
     private var lastCrowdAlertMs = 0L
@@ -349,6 +389,15 @@ class SurveillanceForegroundService : LifecycleService() {
             }
             override fun recording(): Boolean = remoteHandler.recording()
             override fun armedChanged() = remoteHandler.onArmedChanged(CctvPrefs.alertsArmed(this@SurveillanceForegroundService))
+            override fun toggleLens(): Boolean = toggleLens(this@SurveillanceForegroundService)
+            override fun setTorch(on: Boolean): Boolean = setRemoteTorch(this@SurveillanceForegroundService, if (on) "on" else "off")
+            override fun faceSnap(): Int = captureFaceNow(this@SurveillanceForegroundService)
+            override fun rename(newName: String) {
+                val clean = newName.trim().take(40)
+                if (clean.isEmpty()) return
+                CctvPrefs.saveConfig(this@SurveillanceForegroundService, mapOf("camLabel" to clean))
+                CloudLink.beatSoon()
+            }
         })
         // Samsung's camera refuses the flash while the Flip stands half open: watch the hinge
         // so the viewer can say why the light stays dark. On-change sensor: no battery cost.
@@ -1482,7 +1531,10 @@ class SurveillanceForegroundService : LifecycleService() {
         lastPeople = inZone
         lastPeopleMs = now
         loiterStep(inZone, now)
-        if (wantFaces) faceStep(img, now, inZone)
+        if (wantFaces) {
+            faceStep(img, now, inZone, seen)
+            maybeFlushContinuousVisit(now, seen)
+        }
     }
 
     private val ioExecutorForMove = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -1633,17 +1685,22 @@ class SurveillanceForegroundService : LifecycleService() {
     /** Face photos per visit: more while the face isn't turned to the camera yet, fewer when hot. */
     private fun faceShotCap(): Int = if (thermalLow || thermalWarm) MAX_SHOTS else MAX_SHOTS_FRONTAL
 
-    private fun faceStep(img: ImageProxy, now: Long, boxes: List<android.graphics.RectF>) {
+    private fun faceStep(img: ImageProxy, now: Long, boxes: List<android.graphics.RectF>, seenCount: Int) {
         // Upright width/height of the analysis frame the boxes are in (the still may be cropped to 16:9).
         val r = img.imageInfo.rotationDegrees
         val aspect = if (r == 90 || r == 270) img.height.toFloat() / img.width else img.width.toFloat() / img.height
         if (!visitActive) {
             visitActive = true
+            visitStartMs = now
+            lastFaceFlushMs = now
+            visitMaxPeople = seenCount
             visitShots = 0
             lastShotMs = 0L
+        } else if (seenCount > visitMaxPeople) {
+            visitMaxPeople = seenCount
         }
         val fc = faces ?: FaceCollector(applicationContext).also { faces = it }
-        // Already a big, sharp face looking at the camera: done for this visit.
+        // Already a big, sharp face looking at the camera: done until flushed/idle.
         if (fc.goodEnough) return
         // Once some face is in hand, shoot a little faster to catch the moment they look up.
         val every = if (fc.hasFace) 1_500L else SHOT_EVERY_MS
@@ -1651,34 +1708,64 @@ class SurveillanceForegroundService : LifecycleService() {
         lastShotMs = now
         visitShots++
         shotBusy = true
-        // Prefer a full-resolution still; without one, use the (small) analysis frame.
-        val frame = if (imageCapture == null) personDetector?.frameToBitmap(img, 960) else null
-        if (imageCapture == null && frame == null) {
+        // Always grab an upright fallback bitmap from the live analysis frame in case takePicture fails during recording.
+        val fallbackFrame = personDetector?.frameToBitmap(img, 960)
+        val tryStill = imageCapture != null && !thermalWarm
+        if (!tryStill && fallbackFrame == null) {
             shotBusy = false
             return
         }
         try {
             aiExecutor.execute {
                 try {
-                    (frame ?: captureStillBitmap())?.let { fc.offer(it, boxes, aspect) }
+                    val stillBmp = if (tryStill) captureStillBitmap() else null
+                    val pic = stillBmp ?: fallbackFrame
+                    if (stillBmp != null && fallbackFrame !== stillBmp) fallbackFrame?.recycle()
+                    pic?.let { fc.offer(it, boxes, aspect) }
                 } finally {
                     shotBusy = false
                 }
             }
         } catch (_: Exception) {
-            frame?.recycle()
+            fallbackFrame?.recycle()
             shotBusy = false
         }
+    }
+
+    /**
+     * In an active shop someone may stay in frame for hours without a 20s empty gap.
+     * Flush the collected face/head snapshot periodically so Photos appear immediately in «ملف الوشوش» / Faces.
+     */
+    private fun maybeFlushContinuousVisit(now: Long, seenCount: Int) {
+        if (!visitActive) return
+        val fc = faces ?: return
+        if (!fc.hasAny) return
+        val elapsed = now - visitStartMs
+        val sinceFlush = now - lastFaceFlushMs
+        val due = when {
+            fc.goodEnough && elapsed >= 8_000L && sinceFlush >= 90_000L -> true
+            elapsed >= 25_000L && sinceFlush >= 45_000L -> true
+            seenCount > visitMaxPeople && sinceFlush >= 15_000L -> true
+            else -> false
+        }
+        if (!due) return
+        lastFaceFlushMs = now
+        visitMaxPeople = seenCount
+        visitShots = 0
+        finishVisit(keepAlive = true)
     }
 
     /** Analysis thread: closes the visit after a quiet minute and saves/sends the best face. */
     private fun endVisitIfIdle(now: Long) {
         if (!visitActive || now - lastPersonMs < VISIT_GAP_MS) return
-        finishVisit()
+        finishVisit(keepAlive = false)
     }
 
-    private fun finishVisit() {
-        visitActive = false
+    private fun finishVisit(keepAlive: Boolean = false) {
+        if (!keepAlive) {
+            visitActive = false
+            visitMaxPeople = 0
+        }
         visitShots = 0
         val fc = faces ?: return
         try {

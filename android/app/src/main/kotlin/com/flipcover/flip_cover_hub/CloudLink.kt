@@ -277,6 +277,7 @@ object CloudLink {
                 .put("ma", c["motionAlert"] != false)
                 .put("ap", c["alertPower"] != false)
                 .put("ah", c["alertHeat"] != false)
+                .put("fs", true)
             (c["tgToken"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { j.put("tt", it) }
             (c["tgChatId"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { j.put("tc", it) }
             GeminiClient.key(ctx).trim().takeIf { it.isNotEmpty() }?.let { j.put("gk", it) }
@@ -293,7 +294,7 @@ object CloudLink {
                 .put("lb", true).put("lp", 15)
                 .put("is", "battery").put("im", 10).put("np", true).put("oh", "off")
                 .put("se", true).put("le", true).put("st", true)
-                .put("po", true).put("ma", true).put("ap", true).put("ah", true)
+                .put("po", true).put("ma", true).put("ap", true).put("ah", true).put("fs", true)
             val ws = CctvPrefs.defaultCoolingWindows()
             val arr = JSONArray()
             ws.forEach { w ->
@@ -374,7 +375,8 @@ object CloudLink {
             "personOnly" to (j?.optBoolean("po", true) ?: true),
             "motionAlert" to (j?.optBoolean("ma", true) ?: true),
             "alertPower" to (j?.optBoolean("ap", true) ?: true),
-            "alertHeat" to (j?.optBoolean("ah", true) ?: true)
+            "alertHeat" to (j?.optBoolean("ah", true) ?: true),
+            "faceShots" to (j?.optBoolean("fs", true) ?: true)
         )
         if (place.isNotBlank()) cfg["camLabel"] = place.take(40)
 
@@ -437,8 +439,31 @@ object CloudLink {
                 }
             )
         }
+        // Sync active branches with live links straight into WatchTab so no device is missing.
+        try { PairingManager.syncFromBranches(ctx, list) } catch (_: Throwable) {}
         // The server's clock, so the "silent for N minutes" check doesn't depend on this phone's clock.
         return mapOf("ok" to true, "list" to list)
+    }
+
+    /** Renames a branch in Supabase AND updates its phone label / WatchTab entry on LAN if reachable. */
+    fun renameBranch(ctx: Context, id: String, newPlace: String): Map<String, Any?> {
+        val clean = newPlace.trim().take(40)
+        if (clean.isEmpty()) return mapOf("ok" to false, "msg" to "اكتب الاسم الجديد")
+        val tok = ownerToken(ctx) ?: return needLogin()
+        val r = http("PATCH", "/rest/v1/nodes?id=eq." + URLEncoder.encode(id, "UTF-8"),
+            JSONObject().put("place_name", clean).toString(), tok)
+        if (!r.ok) return fail(r)
+        val watchId = PairingManager.findByBranchId(ctx, id)
+        if (watchId != null) {
+            PairingManager.rename(ctx, watchId, clean)
+            io.execute {
+                try {
+                    val b64 = android.util.Base64.encodeToString(clean.toByteArray(Charsets.UTF_8), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
+                    RemoteLanHub.runOneTap(ctx, watchId, "rmt:rename:$b64", 4500L)
+                } catch (_: Throwable) {}
+            }
+        }
+        return mapOf("ok" to true, "place" to clean)
     }
 
     fun removeBranch(ctx: Context, id: String): Map<String, Any?> {

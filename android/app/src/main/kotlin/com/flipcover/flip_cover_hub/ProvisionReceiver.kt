@@ -18,6 +18,8 @@ class ProvisionReceiver : BroadcastReceiver() {
             intent?.getStringExtra("tgChatId")?.trim()?.takeIf { it.isNotEmpty() }?.let { cfg["tgChatId"] = it }
             intent?.getStringExtra("camLabel")?.trim()?.takeIf { it.isNotEmpty() }?.let { cfg["camLabel"] = it }
             intent?.getStringExtra("quality")?.trim()?.takeIf { it in listOf("SD", "HD", "FHD") }?.let { cfg["quality"] = it }
+            if (intent?.hasExtra("faceShots") == true) cfg["faceShots"] = intent.getBooleanExtra("faceShots", true)
+            else cfg["faceShots"] = true
             if (intent?.hasExtra("keepAdb") == true) cfg["keepAdb"] = intent.getBooleanExtra("keepAdb", true)
             else cfg["keepAdb"] = true
             cfg["liveEnabled"] = intent?.getBooleanExtra("liveEnabled", true) ?: true

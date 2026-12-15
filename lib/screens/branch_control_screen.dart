@@ -31,6 +31,8 @@ class _BranchControlScreenState extends State<BranchControlScreen> {
   TimeOfDay openAt = const TimeOfDay(hour: 10, minute: 0);
   TimeOfDay closeAt = const TimeOfDay(hour: 23, minute: 0);
   bool planDirty = false;
+  late String _placeName;
+  String? _watchId;
 
   static const _labels = {
     'snap': '📸 صورة',
@@ -40,15 +42,34 @@ class _BranchControlScreenState extends State<BranchControlScreen> {
     'siren': '🚨 سرينة',
     'siren_off': '🔇 وقّف السرينة',
     'status': '📊 حدّث الحالة',
+    'lens_flip': '🔄 تبديل الكاميرا',
+    'flash_on': '🔦 تشغيل الكشاف',
+    'flash_off': '🔦 إطفاء الكشاف',
+    'face_snap': '👤 لقطة وش فورية',
+    'rename': '✏️ تغيير الاسم',
   };
 
   @override
   void initState() {
     super.initState();
+    _placeName = widget.place;
     _loadCmds();
     _loadPlan();
+    _findWatchId();
     // Results come back within ~10 s (the branch checks every 10 s).
     poll = Timer.periodic(const Duration(seconds: 4), (_) => _loadCmds());
+  }
+
+  Future<void> _findWatchId() async {
+    try {
+      final list = await bridge.cloudWatchSync();
+      for (final c in list) {
+        if ('${c['branchId'] ?? ''}' == widget.id) {
+          if (mounted) setState(() => _watchId = '${c['id']}');
+          return;
+        }
+      }
+    } catch (_) {}
   }
 
   @override
@@ -166,6 +187,55 @@ class _BranchControlScreenState extends State<BranchControlScreen> {
     return ('${c['status']}', const Color(0xFF6B7280));
   }
 
+  Future<void> _rename() async {
+    final ctrl = TextEditingController(text: _placeName);
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('تغيير اسم الفرع'),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            maxLength: 40,
+            decoration: const InputDecoration(labelText: 'الاسم الجديد', border: OutlineInputBorder()),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('حفظ')),
+          ],
+        ),
+      ),
+    );
+    if (newName == null || newName.isEmpty || newName == _placeName) return;
+    setState(() => sending = true);
+    final r = await bridge.cloudRenameBranch(widget.id, newName);
+    if (!mounted) return;
+    setState(() {
+      sending = false;
+      if (r['ok'] == true) _placeName = newName;
+    });
+    _snack(r['ok'] == true ? '✓ اتغيّر الاسم إلى $newName' : '${r['msg']}');
+  }
+
+  Future<void> _lanOrCloud(String lanCmd, String cloudCmd, String label) async {
+    if (sending) return;
+    final wid = _watchId;
+    if (wid != null && wid.isNotEmpty) {
+      setState(() => sending = true);
+      _snack('⚡ $label عبر الواي فاي...');
+      final r = await bridge.remoteOneTap(wid, lanCmd, timeoutMs: 10000);
+      if (!mounted) return;
+      setState(() => sending = false);
+      if (r['ok'] == true) {
+        _snack('${r['msg'] ?? '✓ تم'}');
+        return;
+      }
+    }
+    await _send(cloudCmd);
+  }
+
   Widget _btn(String label, VoidCallback onTap, {Color? color}) => SizedBox(
         height: 64,
         child: FilledButton(
@@ -193,8 +263,30 @@ class _BranchControlScreenState extends State<BranchControlScreen> {
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
-        appBar: AppBar(title: Text('🎛️ ${widget.place}', style: const TextStyle(fontWeight: FontWeight.w900))),
+        appBar: AppBar(
+          title: Text('🎛️ $_placeName', style: const TextStyle(fontWeight: FontWeight.w900)),
+          actions: [
+            IconButton(
+              onPressed: sending ? null : _rename,
+              tooltip: 'تغيير الاسم',
+              icon: const Icon(Icons.edit),
+            ),
+          ],
+        ),
         body: ListView(padding: const EdgeInsets.all(14), children: [
+          if (_watchId != null && _watchId!.isNotEmpty) ...[
+            Text('⚡ تحكم فوري (واي فاي)', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: s.primary)),
+            const SizedBox(height: 8),
+            grid([
+              _btn('🎥 الكاميرا لايف', () => bridge.watchOpen(_watchId!), color: s.primary),
+              _btn('📱 شاشة وتحكم', () => bridge.remoteOpen(_watchId!), color: s.secondary),
+              _btn('🎧 مايك مباشر', () => bridge.remoteOpen(_watchId!, audioOnly: true), color: const Color(0xFF0F766E)),
+              _btn('👤 لقطة وش', () => _lanOrCloud('rmt:face_snap', 'face_snap', 'لقطة وش'), color: const Color(0xFF7C3AED)),
+              _btn('🔄 اقلب الكاميرا', () => _lanOrCloud('rmt:surv:lens:flip', 'lens_flip', 'تبديل الكاميرا'), color: const Color(0xFF0284C7)),
+              _btn('🔦 فلاش / كشاف', () => _lanOrCloud('rmt:surv:torch:toggle', 'flash_on', 'الكشاف'), color: const Color(0xFFD97706)),
+            ]),
+            const SizedBox(height: 16),
+          ],
           const Text('الصورة والفيديو بيوصلوا على تليجرام من الفرع نفسه.', style: TextStyle(fontSize: 15)),
           const SizedBox(height: 12),
           grid([
