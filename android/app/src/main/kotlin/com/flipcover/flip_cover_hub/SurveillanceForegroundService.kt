@@ -1696,6 +1696,7 @@ class SurveillanceForegroundService : LifecycleService() {
             visitMaxPeople = seenCount
             visitShots = 0
             lastShotMs = 0L
+            log("face visit started (seen=$seenCount)")
         } else if (seenCount > visitMaxPeople) {
             visitMaxPeople = seenCount
         }
@@ -1770,7 +1771,12 @@ class SurveillanceForegroundService : LifecycleService() {
         val fc = faces ?: return
         try {
             aiExecutor.execute {
-                val jpeg = fc.finishVisit() ?: return@execute
+                val hadAny = fc.hasAny
+                val jpeg = fc.finishVisit()
+                if (jpeg == null) {
+                    log("face finishVisit: nothing to save (keep=$keepAlive hadAny=$hadAny)")
+                    return@execute
+                }
                 // Someone the owner named? (Faces list: write a name under a shot.)
                 val who = fc.lastSavedName?.let { n -> try { FaceBook.identifyNew(this, n, jpeg) } catch (_: Throwable) { null } }
                 DailyStats.add(this, DailyStats.FACES)

@@ -95,18 +95,25 @@ class FaceCollector(private val ctx: Context) {
                 if (top != null) {
                     val area = top.width() * top.height()
                     if (bestHead == null || area > bestHeadArea * 1.15f) {
-                        headArea(top, photo.width, photo.height, frameAspect)?.let { hr ->
-                            val rawH = Bitmap.createBitmap(photo, hr.left, hr.top, hr.width(), hr.height())
-                            val sc = min(1f, CROP_MAX.toFloat() / maxOf(rawH.width, rawH.height))
-                            val cropped = if (sc < 1f) {
-                                Bitmap.createScaledBitmap(rawH, (rawH.width * sc).toInt().coerceAtLeast(1), (rawH.height * sc).toInt().coerceAtLeast(1), true)
-                                    .also { if (it !== rawH) rawH.recycle() }
-                            } else rawH
-                            bestHead?.recycle()
-                            bestHead = cropped
-                            bestHeadArea = area
-                            bestHeadAt = System.currentTimeMillis()
+                        val hr = headArea(top, photo.width, photo.height, frameAspect)
+                            ?: mapArea(top.left, top.top, top.right, top.bottom, photo.width, photo.height, frameAspect)
+                        val rawH = if (hr != null) {
+                            Bitmap.createBitmap(photo, hr.left, hr.top, hr.width(), hr.height())
+                        } else {
+                            photo
                         }
+                        val sc = min(1f, CROP_MAX.toFloat() / maxOf(rawH.width, rawH.height))
+                        val scaled = if (sc < 1f) {
+                            Bitmap.createScaledBitmap(rawH, (rawH.width * sc).toInt().coerceAtLeast(1), (rawH.height * sc).toInt().coerceAtLeast(1), true)
+                                .also { if (it !== rawH && rawH !== photo) rawH.recycle() }
+                        } else {
+                            rawH
+                        }
+                        val cropped = if (scaled === photo) scaled.copy(Bitmap.Config.ARGB_8888, false) else scaled
+                        bestHead?.recycle()
+                        bestHead = cropped
+                        bestHeadArea = area
+                        bestHeadAt = System.currentTimeMillis()
                     }
                 }
                 for (p in people.take(4)) {
@@ -124,6 +131,7 @@ class FaceCollector(private val ctx: Context) {
                     }
                 }
             }
+            android.util.Log.i("FlipGuard", "face offer: boxes=${people.size} hasFace=$hasFace hasAny=$hasAny")
         } catch (t: Throwable) {
             android.util.Log.w("FlipGuard", "face offer error: ${t.message}")
         } finally {
