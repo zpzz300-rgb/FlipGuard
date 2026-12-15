@@ -29,8 +29,9 @@
 <body>
 <header>
   <button id="back" class="back" aria-label="رجوع للتطبيق">→ رجوع</button>
-  <h1>📺 كل الكاميرات</h1>
-  <span class="hint">دوس على كاميرا تكبّرها</span>
+  <h1>📺 شاشة DVR — كل الكاميرات</h1>
+  <span id="count" class="hint"></span>
+  <button id="reloadAll" class="back" aria-label="تحديث الكل" style="font-size:14px">🔄 تحديث الكل</button>
 </header>
 <div id="grid"></div>
 <script>
@@ -81,6 +82,17 @@ function collapse() {
 }
 // The app's back key: a big camera goes back to the grid first.
 window.fgBack = () => collapse();
+window.cleanup = () => {
+  for (const c of cells) {
+    try { c.frame.contentWindow.postMessage({ fg: 'cleanup' }, location.origin); } catch (e) {}
+  }
+};
+document.getElementById('reloadAll').onclick = () => {
+  for (const c of cells) {
+    try { c.frame.contentWindow.postMessage({ fg: 'reconnect' }, location.origin); } catch (e) {}
+  }
+};
+window.addEventListener('pagehide', () => window.cleanup());
 
 window.addEventListener('message', (e) => {
   if (e.origin !== location.origin || !e.data) return;
@@ -95,6 +107,8 @@ document.getElementById('back').onclick = () => {
 };
 
 const list = readList();
+const countEl = document.getElementById('count');
+if (countEl) countEl.textContent = list.length ? `${list.length} كاميرات • دوس على أي كاميرا تكبّرها` : '';
 if (!list.length) {
   grid.append(Object.assign(document.createElement('div'), { className: 'empty', textContent: 'مفيش كاميرات. ارجع للتطبيق وضيف كاميرا الأول.' }));
 } else {

@@ -981,15 +981,32 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                               child: FilledButton.icon(
                                 onPressed: () async {
                                   Navigator.pop(ctx);
+                                  final ok = await _bridge.watchOpenAll();
+                                  if (!ok && mounted) _selectTab(5);
+                                },
+                                style: FilledButton.styleFrom(backgroundColor: s.primary),
+                                icon: const Icon(Icons.videocam_rounded, size: 18),
+                                label: const Text('كل الكاميرات (DVR)', style: TextStyle(fontSize: 12)),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: FilledButton.icon(
+                                onPressed: () async {
+                                  Navigator.pop(ctx);
                                   final ok = await _bridge.remoteOpenAll();
                                   if (!ok && mounted) _selectTab(5);
                                 },
                                 style: FilledButton.styleFrom(backgroundColor: s.secondary),
                                 icon: const Icon(Icons.grid_view, size: 18),
-                                label: const Text('شاشات الأجهزة معاً', style: TextStyle(fontSize: 12)),
+                                label: const Text('شاشات الأجهزة', style: TextStyle(fontSize: 12)),
                               ),
                             ),
-                            const SizedBox(width: 8),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
                             Expanded(
                               child: OutlinedButton.icon(
                                 onPressed: () {

@@ -370,6 +370,25 @@ class _WatchTabState extends State<WatchTab> {
                 ),
               ),
             if (cams.isNotEmpty) ...[
+              if (cams.length >= 2)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: FilledButton.icon(
+                    onPressed: () async {
+                      await bridge.watchOpenAll();
+                      await _load();
+                    },
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(56),
+                      backgroundColor: s.primary,
+                    ),
+                    icon: const Icon(Icons.grid_view_rounded, size: 22),
+                    label: Text(
+                      '🎥 شاشة DVR: كل الكاميرات لايف مع بعض (${cams.length > 6 ? 6 : cams.length})',
+                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w900),
+                    ),
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: FilledButton.icon(
@@ -378,11 +397,11 @@ class _WatchTabState extends State<WatchTab> {
                     await _load();
                   },
                   style: FilledButton.styleFrom(
-                    minimumSize: const Size.fromHeight(52),
+                    minimumSize: const Size.fromHeight(48),
                     backgroundColor: s.secondary,
                   ),
                   icon: const Icon(Icons.phonelink_setup),
-                  label: Text('🧱 فتح شاشات الأجهزة جنب بعض + سحب بينهم (${cams.length > 4 ? 4 : cams.length})', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+                  label: Text('🧱 شاشات الأجهزة جنب بعض + سحب بينهم (${cams.length > 4 ? 4 : cams.length})', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
                 ),
               ),
               Padding(
@@ -429,19 +448,6 @@ class _WatchTabState extends State<WatchTab> {
                 ),
               ),
             ],
-            if (cams.length >= 2)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: OutlinedButton.icon(
-                  onPressed: () async {
-                    await bridge.watchOpenAll();
-                    await _load();
-                  },
-                  style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
-                  icon: const Icon(Icons.grid_view),
-                  label: Text('📺 كل الكاميرات جنب بعض (${cams.length > 6 ? 6 : cams.length})', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-                ),
-              ),
             for (final c in cams) _camCard(c),
             const SizedBox(height: 10),
             const Text('ضيف كاميرا', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
