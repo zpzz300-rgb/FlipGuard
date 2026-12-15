@@ -10,6 +10,7 @@ class MyCloudUploadJobService : JobService() {
             var reschedule = false
             try {
                 MyCloudUploader.runCycle(applicationContext)
+                MyCloudUploader.checkRadar(applicationContext)
                 reschedule = MyCloudUploader.stopRequested
             } catch (_: Throwable) {
             } finally {

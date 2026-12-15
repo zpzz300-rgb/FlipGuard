@@ -1258,14 +1258,18 @@ class SurveillanceForegroundService : LifecycleService() {
             val caption = "$what — $time\nابعت 🔔 جرس أو رسالة صوتية تتسمع في المكان"
             val msgId = if (jpeg != null) TelegramBot.sendPhotoId(token, chat, jpeg, caption) else 0L
             if (msgId == 0L) TelegramBot.sendText(token, chat, caption)
+            if (jpeg != null) MyCloudUploader.uploadEmergencySnapshotAsync(applicationContext, jpeg, what)
+            var aiDesc: String? = null
             // Gemini (owner's key): what's in the photo, in words, written under the same photo.
             if (jpeg != null && CctvPrefs.geminiDescribe(this) && GeminiClient.key(this).isNotEmpty()) {
                 GeminiClient.describe(this, jpeg)?.let {
+                    aiDesc = it
                     if (msgId > 1L) TelegramBot.editCaption(token, chat, msgId, "$what — $time\n🤖 $it")
                     else TelegramBot.sendText(token, chat, "🤖 $it")
                     DailyStats.event(this, "🤖", it)
                 }
             }
+            MyCloudUploader.recordTimelineEvent(applicationContext, "alert", what, System.currentTimeMillis(), aiDesc)
         }
     }
 
@@ -1685,6 +1689,7 @@ class SurveillanceForegroundService : LifecycleService() {
                 DailyStats.add(this, DailyStats.FACES)
                 DailyStats.saveFaceThumb(this, jpeg)
                 DailyStats.event(this, "👤", if (who != null) "${who.person.name} دخل" else "اتحفظت لقطة وش")
+                MyCloudUploader.recordTimelineEvent(applicationContext, "face", who?.person?.name ?: "مجهول", System.currentTimeMillis(), null)
                 val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
                 val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
                 // "Warn me when he comes in": sent right away, even when faces wait for the evening report.
@@ -2279,18 +2284,23 @@ class SurveillanceForegroundService : LifecycleService() {
                                 }
                             }
                             // Someone was seen while it recorded: it goes to the "important" folder for quick upload.
+                            var hadPersonClip = false
+                            var recordedDurMs = 0L
                             try {
                                 val durMs = event.recordingStats.recordedDurationNanos / 1_000_000L
+                                recordedDurMs = durMs
                                 val endMs = System.currentTimeMillis()
                                 if (durMs > 0L && lastPersonMs >= endMs - durMs - 5_000L) {
+                                    hadPersonClip = true
                                     val u = event.outputResults.outputUri
                                     val startMs = endMs - durMs
                                     if (u != android.net.Uri.EMPTY) ioExecutorForMove.execute { UploadFolders.markImportant(applicationContext, u, startMs) }
                                 }
                             } catch (_: Exception) {
                             }
-                            // A finished clip is ready: let the Drive uploader pick it up.
+                            // A finished clip is ready: let the Drive & My Cloud Home uploaders pick it up.
                             DriveUploader.onRecordingFinished(this)
+                            MyCloudUploader.onRecordingFinished(applicationContext, event.outputResults.outputUri, recordedDurMs, hadPersonClip)
                             if (isStopping) {
                                 RecordingIndicator.setActive(this, "cctv", false)
                                 return@start

@@ -661,6 +661,42 @@ class HubBridge {
     await _methods.invokeMethod('myCloudUploadNow');
   }
 
+  Future<Map<String, dynamic>> myCloudList({String? folderId, String filter = 'all', String query = ''}) async =>
+      _map(await _methods.invokeMethod('myCloudList', {'folderId': folderId, 'filter': filter, 'query': query}));
+
+  Future<Map<String, dynamic>> myCloudPinImportant(String uri, String label) async =>
+      _map(await _methods.invokeMethod('myCloudPinImportant', {'uri': uri, 'label': label}));
+
+  Future<Map<String, dynamic>> myCloudDownloadPlay(String fileId, String fileName) async =>
+      _map(await _methods.invokeMethod('myCloudDownloadPlay', {'fileId': fileId, 'fileName': fileName}));
+
+  Future<Map<String, dynamic>> myCloudTrimShare({
+    required String source,
+    required bool isCloudId,
+    required String fileName,
+    int startMs = 0,
+    int endMs = 30000,
+  }) async =>
+      _map(await _methods.invokeMethod('myCloudTrimShare', {
+        'source': source,
+        'isCloudId': isCloudId,
+        'fileName': fileName,
+        'startMs': startMs,
+        'endMs': endMs,
+      }));
+
+  Future<Map<String, dynamic>> myCloudDelete(String fileId, {String pin = ''}) async =>
+      _map(await _methods.invokeMethod('myCloudDelete', {'fileId': fileId, 'pin': pin}));
+
+  Future<bool> myCloudSetPin(String oldPin, String newPin) async =>
+      await _methods.invokeMethod<bool>('myCloudSetPin', {'oldPin': oldPin, 'newPin': newPin}) ?? false;
+
+  Future<Map<String, dynamic>> myCloudAnalyzeGemini(String fileId, String fileName) async =>
+      _map(await _methods.invokeMethod('myCloudAnalyzeGemini', {'fileId': fileId, 'fileName': fileName}));
+
+  Future<Map<String, dynamic>> myCloudRadarCheck() async =>
+      _map(await _methods.invokeMethod('myCloudRadarCheck'));
+
   Future<Map<String, dynamic>> shareToMyCloud(List<String> uris, {bool video = false}) async =>
       _map(await _methods.invokeMethod('shareToMyCloud', {'uris': uris, 'video': video}));
 
@@ -675,6 +711,9 @@ class HubBridge {
   Future<String?> toggleFileServer(bool enable) async {
     return await _methods.invokeMethod<String>('toggleFileServer', {'enable': enable});
   }
+
+  Future<Map<String, dynamic>> dayActivity(String day) async =>
+      _map(await _methods.invokeMethod('dayActivity', {'day': day}));
 
   /// Makes "today so far" pack (summary video + report) now.
   Future<void> packToday() async {

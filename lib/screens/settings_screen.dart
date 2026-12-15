@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../theme.dart';
 import '../services/hub_bridge.dart';
 import 'faces_screen.dart';
+import 'my_cloud_browser_screen.dart';
 import 'protection_screen.dart';
 import 'zones_screen.dart';
 
@@ -59,8 +60,9 @@ class SNode {
     dynamic def,
     List<(dynamic, String)> options, {
     String? sub,
+    SStore store = SStore.cctv,
     bool Function(SettingsModel)? visible,
-  }) => SNode._(title, SKind.choice, key: key, def: def, options: options, sub: sub, visible: visible);
+  }) => SNode._(title, SKind.choice, key: key, def: def, options: options, sub: sub, store: store, visible: visible);
   factory SNode.text(String title, String key, {String? sub, SStore store = SStore.cctv, dynamic def = ''}) =>
       SNode._(title, SKind.text, key: key, def: def, sub: sub, store: store);
   factory SNode.action(
@@ -600,13 +602,35 @@ List<SNode> buildSettingsTree() => [
       sub: 'أوفر للبطارية والحرارة',
       visible: (m) => m.mycloud['connected'] == true,
     ),
-    SNode.toggle(
-      'فيديوهات الكاميرا العادية كمان',
-      'includeCamera',
-      true,
+    SNode.toggle('فيديوهات الكاميرا العادية كمان', 'includeCamera', true, store: SStore.mycloud, visible: (m) => m.mycloud['connected'] == true),
+    SNode.choice(
+      'طريقة الرفع والحجم',
+      'uploadMode',
+      'hybrid',
+      [
+        ('hybrid', '⚡ هجين ذكي (مباشر بالنهار + ضغط للكبير على الشاحن)'),
+        ('direct', '📦 مباشر كامل (أعلى جودة بدون ضغط)'),
+        ('compressed', '🗜️ مضغوط دايماً (توفير 4× مساحة)'),
+      ],
       store: SStore.mycloud,
       visible: (m) => m.mycloud['connected'] == true,
     ),
+    SNode.toggle('🚨 رفع طوارئ لحظي عند الحركة الخطيرة', 'instantEmergency', true, store: SStore.mycloud, visible: (m) => m.mycloud['connected'] == true),
+    SNode.toggle(
+      '🧹 فرّغ من الموبايل بعد تأكيد وصوله',
+      'deleteAfterVerify',
+      false,
+      store: SStore.mycloud,
+      sub: 'بيفحص الحجم على الكلاود الأول قبل المسح',
+      visible: (m) => m.mycloud['connected'] == true,
+    ),
+    SNode.toggle('🧑 ارفع ألبوم الوشوش وملخص اليوم', 'uploadFacesAndPacks', true, store: SStore.mycloud, visible: (m) => m.mycloud['connected'] == true),
+    SNode.toggle('🤖 وصف ذكي للبحث بالكلام (Gemini)', 'aiTagging', true, store: SStore.mycloud, visible: (m) => m.mycloud['connected'] == true),
+    SNode.toggle('📡 رادار تنبيه تليجرام لو الكلاود فصل', 'radarAlert', true, store: SStore.mycloud, visible: (m) => m.mycloud['connected'] == true),
+    SNode.action('☁️ فتح خزنة وفولدرات My Cloud Home', Icons.folder_open, (c, m) async {
+      await Navigator.of(c).push(MaterialPageRoute(builder: (_) => const MyCloudBrowserScreen()));
+      await m.load();
+    }, visible: (m) => m.mycloud['connected'] == true),
     SNode.action('ارفع دلوقتي لـ My Cloud', Icons.sync, (c, m) async {
       await m.bridge.myCloudUploadNow();
       if (c.mounted) _snack(c, 'بدأ الرفع لـ My Cloud Home في الخلفية');

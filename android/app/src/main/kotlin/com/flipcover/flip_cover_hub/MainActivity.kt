@@ -242,6 +242,95 @@ class MainActivity : FlutterActivity() {
                         MyCloudUploader.uploadNow(this)
                         result.success(true)
                     }
+                    "myCloudList" -> {
+                        val fid = call.argument<String>("folderId")
+                        val filter = call.argument<String>("filter") ?: "all"
+                        val query = call.argument<String>("query") ?: ""
+                        bgExecutor.execute {
+                            val res = MyCloudUploader.listCloudFolder(this, fid, filter, query)
+                            runOnUiThread { result.success(res) }
+                        }
+                    }
+                    "myCloudPinImportant" -> {
+                        val uri = call.argument<String>("uri") ?: ""
+                        val label = call.argument<String>("label") ?: "مهم"
+                        bgExecutor.execute {
+                            val res = MyCloudUploader.pinImportantClip(this, uri, label)
+                            runOnUiThread { result.success(res) }
+                        }
+                    }
+                    "myCloudDownloadPlay" -> {
+                        val fid = call.argument<String>("fileId") ?: ""
+                        val fname = call.argument<String>("fileName") ?: "video.mp4"
+                        bgExecutor.execute {
+                            val res = try {
+                                val path = MyCloudUploader.downloadCloudToCache(this, fid, fname)
+                                mapOf("ok" to true, "path" to path)
+                            } catch (t: Throwable) {
+                                mapOf("ok" to false, "error" to (t.message ?: "خطأ"))
+                            }
+                            runOnUiThread { result.success(res) }
+                        }
+                    }
+                    "myCloudTrimShare" -> {
+                        val src = call.argument<String>("source") ?: ""
+                        val isCloud = call.argument<Boolean>("isCloudId") == true
+                        val fname = call.argument<String>("fileName") ?: "clip.mp4"
+                        val startMs = (call.argument<Number>("startMs")?.toLong()) ?: 0L
+                        val endMs = (call.argument<Number>("endMs")?.toLong()) ?: 30_000L
+                        bgExecutor.execute {
+                            val res = MyCloudUploader.trimClip30s(this, src, isCloud, fname, startMs, endMs)
+                            val path = res["path"] as? String
+                            var shared = false
+                            if (res["ok"] == true && path != null) {
+                                try {
+                                    val contentUri = androidx.core.content.FileProvider.getUriForFile(
+                                        this, "${packageName}.fileprovider", java.io.File(path)
+                                    )
+                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                        type = "video/mp4"
+                                        putExtra(Intent.EXTRA_STREAM, contentUri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        clipData = android.content.ClipData.newRawUri("", contentUri)
+                                    }
+                                    runOnUiThread {
+                                        try {
+                                            startActivity(Intent.createChooser(send, "مشاركة مقطع 30 ثانية").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                        } catch (_: Throwable) {}
+                                    }
+                                    shared = true
+                                } catch (_: Throwable) {}
+                            }
+                            runOnUiThread { result.success(res + ("shared" to shared)) }
+                        }
+                    }
+                    "myCloudDelete" -> {
+                        val fid = call.argument<String>("fileId") ?: ""
+                        val pin = call.argument<String>("pin") ?: ""
+                        bgExecutor.execute {
+                            val res = MyCloudUploader.deleteCloudItem(this, fid, pin)
+                            runOnUiThread { result.success(res) }
+                        }
+                    }
+                    "myCloudSetPin" -> {
+                        val oldPin = call.argument<String>("oldPin") ?: ""
+                        val newPin = call.argument<String>("newPin") ?: ""
+                        result.success(MyCloudUploader.setVaultPin(this, oldPin, newPin))
+                    }
+                    "myCloudAnalyzeGemini" -> {
+                        val fid = call.argument<String>("fileId") ?: ""
+                        val fname = call.argument<String>("fileName") ?: ""
+                        bgExecutor.execute {
+                            val res = MyCloudUploader.analyzeCloudFileWithGemini(this, fid, fname)
+                            runOnUiThread { result.success(res) }
+                        }
+                    }
+                    "myCloudRadarCheck" -> {
+                        bgExecutor.execute {
+                            val res = MyCloudUploader.checkRadar(this)
+                            runOnUiThread { result.success(res) }
+                        }
+                    }
                     "shareToMyCloud" -> {
                         val uris = (call.argument<List<String>>("uris") ?: emptyList())
                             .filter { it.startsWith("content://") }
@@ -1077,6 +1166,19 @@ class MainActivity : FlutterActivity() {
                             if (!CctvPrefs.pcArchive(this)) fileServer.stop()
                             result.success(null)
                         }
+                    }
+                    "dayActivity" -> {
+                        val dayRaw = (call.argument<String>("day") ?: DailyPack.today()).replace("-", "")
+                        val log = ActivityLog.read(this, dayRaw)
+                        val arr = log.optJSONArray("seg")
+                        val segs = mutableListOf<List<Long>>()
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val s = arr.optJSONArray(i) ?: continue
+                                segs.add(listOf(s.optLong(0), s.optLong(1), s.optLong(2, 1L)))
+                            }
+                        }
+                        result.success(mapOf("seg" to segs))
                     }
                     "packToday" -> {
                         DailyPack.makeTodayAsync(this)

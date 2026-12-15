@@ -44,6 +44,8 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
   int _orientMode = 0; // 0=auto(all 4), 1=landscapeLeft, 2=landscapeRight, 3=portrait
   bool _fillCrop = false;
   bool _showOverlay = true;
+  bool _peopleOnly = false;
+  List<(int, int)> _peopleSegs = const [];
   String? _toast;
   Timer? _poll, _toastTimer, _jump, _hideTimer;
   bool _dragging = false;
@@ -184,11 +186,31 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
       if (old != null) _ch.invokeMethod('dispose', {'id': old});
       _poll ??= Timer.periodic(const Duration(milliseconds: 250), (_) => _tick());
       if (mounted) setState(() {});
+      if (old == null || _peopleSegs.isEmpty) await _loadActivityMarkers();
     } catch (e) {
       _say('تعذّر تشغيل الفيديو');
     } finally {
       _opening = false;
     }
+  }
+
+  Future<void> _loadActivityMarkers() async {
+    if (_days.isEmpty) return;
+    final dayStr = _days[_dayIx];
+    final parts = dayStr.split('-');
+    if (parts.length != 3) return;
+    final midnight = DateTime(int.parse(parts[0]), int.parse(parts[1]), int.parse(parts[2])).millisecondsSinceEpoch;
+    final res = await _bridge.dayActivity(dayStr);
+    final raw = (res['seg'] as List?) ?? const [];
+    final list = <(int, int)>[];
+    for (final item in raw) {
+      if (item is List && item.length >= 2) {
+        final s = ((item[0] as num).toInt() - midnight).clamp(0, _dayMs);
+        final e = ((item[1] as num).toInt() - midnight).clamp(0, _dayMs);
+        if (e >= s) list.add((s, e));
+      }
+    }
+    if (mounted) setState(() => _peopleSegs = list);
   }
 
   Future<void> _tick() async {
@@ -203,6 +225,18 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
       _vh = (st['height'] as num?)?.toInt() ?? 0;
       _rot = (st['rotation'] as num?)?.toInt() ?? 0;
     });
+    if (_peopleOnly && _playing && !ended && _peopleSegs.isNotEmpty) {
+      final now = _nowDayMs;
+      final inPeople = _peopleSegs.any((s) => now >= s.$1 - 2000 && now <= s.$2 + 4000);
+      if (!inPeople) {
+        final nextSeg = _peopleSegs.where((s) => s.$1 > now).firstOrNull;
+        if (nextSeg != null && nextSeg.$1 - now > 5000) {
+          _say('⏩ قفزنا للحركة التالية');
+          await _seekDay(nextSeg.$1);
+          return;
+        }
+      }
+    }
     if (ended && _playing) await _next(auto: true);
   }
 
@@ -288,11 +322,13 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
     final n = _dayIx + delta;
     if (n < 0 || n >= _days.length) return;
     _dayIx = n;
+    _peopleSegs = const [];
     final old = _vid;
     _vid = null;
     _cur = -1;
     if (old != null) _ch.invokeMethod('dispose', {'id': old});
     setState(() {});
+    await _loadActivityMarkers();
     if (_clips.isNotEmpty) await _openClip(jumpToLast ? _clips.length - 1 : 0, 0);
   }
 
@@ -381,6 +417,15 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
                         },
                       ),
                       IconButton(
+                        icon: Icon(_peopleOnly ? Icons.directions_run : Icons.skip_next_outlined, color: _peopleOnly ? Colors.amberAccent : Colors.white),
+                        tooltip: 'الناس والحركة فقط',
+                        onPressed: () {
+                          setState(() => _peopleOnly = !_peopleOnly);
+                          _say(_peopleOnly ? '⏩ وضع الناس والحركة فقط' : '🎬 عرض اليوم كله');
+                          _kickHide();
+                        },
+                      ),
+                      IconButton(
                         icon: const Icon(Icons.screen_rotation, color: Colors.white),
                         tooltip: 'تدوير الشاشة يمين/شمال',
                         onPressed: _cycleOrientation,
@@ -446,7 +491,7 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
           child: SizedBox(
             height: 74,
             width: double.infinity,
-            child: CustomPaint(painter: _DayBarPainter(_clips, shown, _dayMs)),
+            child: CustomPaint(painter: _DayBarPainter(_clips, _peopleSegs, shown, _dayMs)),
           ),
         );
       },
@@ -513,9 +558,10 @@ class _DayPlayerScreenState extends State<DayPlayerScreen> {
 
 class _DayBarPainter extends CustomPainter {
   final List<_Clip> clips;
+  final List<(int, int)> peopleSegs;
   final int nowMs;
   final int dayMs;
-  _DayBarPainter(this.clips, this.nowMs, this.dayMs);
+  _DayBarPainter(this.clips, this.peopleSegs, this.nowMs, this.dayMs);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -529,6 +575,16 @@ class _DayBarPainter extends CustomPainter {
       final x1 = c.startMs / dayMs * w;
       final x2 = c.endMs / dayMs * w;
       canvas.drawRect(Rect.fromLTRB(x1, 22, (x2 > x1 + 1.5 ? x2 : x1 + 1.5), 52), green);
+    }
+    // علامات ملونة: أصفر للناس/الحركة، وأحمر لحركة بالليل (<7 أو >=23).
+    final yellow = Paint()..color = const Color(0xFFFACC15);
+    final red = Paint()..color = const Color(0xFFEF4444);
+    for (final s in peopleSegs) {
+      final x1 = s.$1 / dayMs * w;
+      final x2 = (s.$2 / dayMs * w).clamp(x1 + 2.0, w);
+      final h = (s.$1 ~/ 3600000);
+      final isNight = h < 7 || h >= 23;
+      canvas.drawRect(Rect.fromLTRB(x1, 22, x2, 34), isNight ? red : yellow);
     }
     canvas.restore();
     // Hour ticks and labels (every 3 h).
@@ -551,5 +607,5 @@ class _DayBarPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_DayBarPainter o) => o.nowMs != nowMs || o.clips != clips;
+  bool shouldRepaint(_DayBarPainter o) => o.nowMs != nowMs || o.clips != clips || o.peopleSegs != peopleSegs;
 }

@@ -760,6 +760,28 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
           if (_curIsVideo) ...[
             _iconBtn(Icons.camera_alt_outlined, _takeSnapshot, color: Fg.pinkOnVideo, tip: 'لقطة صورة'),
             _iconBtn(
+              Icons.content_cut,
+              () async {
+                final src = _curUri.isNotEmpty ? _curUri : widget.path;
+                if (src.isEmpty) return;
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✂️ جاري قص 30 ثانية للمشاركة واتساب...')));
+                final start = (_posMs - 5000).clamp(0, (_durMs > 30000 ? _durMs - 30000 : 0));
+                final res = await HubBridge.instance.myCloudTrimShare(
+                  source: src,
+                  isCloudId: false,
+                  fileName: _curName,
+                  startMs: start,
+                  endMs: start + 30000,
+                );
+                if (!mounted) return;
+                if (res['ok'] != true) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('❌ ${(res['error'] as String?) ?? 'تعذّر القص'}')));
+                }
+              },
+              color: Colors.cyanAccent,
+              tip: 'قص 30 ث واتساب',
+            ),
+            _iconBtn(
               _clipStartMs != null ? Icons.stop_circle : Icons.fiber_manual_record,
               _toggleClipRecord,
               color: _clipStartMs != null ? Colors.redAccent : Colors.amberAccent,

@@ -5,6 +5,7 @@ import '../services/hub_bridge.dart';
 import 'media_viewer_screen.dart';
 import 'faces_screen.dart';
 import 'day_player_screen.dart';
+import 'my_cloud_browser_screen.dart';
 
 class GalleryTab extends StatefulWidget {
   const GalleryTab({super.key});
@@ -119,6 +120,41 @@ class _GalleryTabState extends State<GalleryTab> {
     }
   }
 
+  Future<void> _pinImportant(List<Map<String, dynamic>> items) async {
+    final first = items.firstOrNull;
+    if (first == null) return;
+    final uri = (first['uri'] as String?) ?? '';
+    if (uri.isEmpty) return;
+    final ctrl = TextEditingController();
+    final label = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('⭐ حفظ في خزنة المهم / الفواتير'),
+        content: TextField(
+          controller: ctrl,
+          decoration: const InputDecoration(
+            labelText: 'الاسم أو رقم الفاتورة (اختياري)',
+            hintText: 'مثال: فاتورة_1045 أو ضمان_آيفون',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(c, ctrl.text.trim().isEmpty ? 'مهم' : ctrl.text.trim()), child: const Text('احفظ في الكلاود')),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (label == null || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('⏳ جاري الحفظ في خزنة المهم بالكلاود...')));
+    final res = await _bridge.myCloudPinImportant(uri, label);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(res['ok'] == true ? '⭐ اتحفظ في 00_هام_ممنوع_المسح ✓' : '❌ ${(res['error'] as String?) ?? 'فشل'}')),
+    );
+    setState(() => _sel.clear());
+  }
+
   Future<void> _sendMyCloud(List<Map<String, dynamic>> items) async {
     final uris = items
         .map((i) => (i['uri'] as String?) ?? '')
@@ -189,6 +225,12 @@ class _GalleryTabState extends State<GalleryTab> {
                     onPressed: () => _sendMyCloud(picked),
                     icon: const Icon(Icons.cloud_upload, size: 16),
                     label: const Text('My Cloud', style: TextStyle(fontSize: 12)),
+                  ),
+                  const SizedBox(width: 6),
+                  OutlinedButton.icon(
+                    onPressed: () => _pinImportant(picked),
+                    icon: const Icon(Icons.star_outline, size: 16),
+                    label: const Text('⭐ مهم/فاتورة', style: TextStyle(fontSize: 12)),
                   ),
                   const SizedBox(width: 6),
                   OutlinedButton.icon(
@@ -279,6 +321,12 @@ class _GalleryTabState extends State<GalleryTab> {
                 avatar: const Icon(Icons.movie_filter, size: 15),
                 label: const Text('🎞️ اليوم كله', style: TextStyle(fontSize: 11)),
                 onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DayPlayerScreen())),
+              ),
+              const SizedBox(width: 6),
+              ActionChip(
+                avatar: const Icon(Icons.cloud_done_outlined, size: 15),
+                label: const Text('☁️ خزنة الكلاود', style: TextStyle(fontSize: 11)),
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MyCloudBrowserScreen())),
               ),
               const SizedBox(width: 6),
               ActionChip(
