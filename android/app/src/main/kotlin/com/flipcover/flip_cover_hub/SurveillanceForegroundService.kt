@@ -130,6 +130,18 @@ class SurveillanceForegroundService : LifecycleService() {
             private set
 
         @Volatile
+        var currentEffectiveQuality: String = "HD"
+            private set
+
+        @Volatile
+        var currentEffectiveFps: Int = 15
+            private set
+
+        @Volatile
+        var isAdaptiveBoostedNow: Boolean = false
+            private set
+
+        @Volatile
         private var instance: SurveillanceForegroundService? = null
 
         /**
@@ -203,6 +215,36 @@ class SurveillanceForegroundService : LifecycleService() {
         fun isTorchOn(): Boolean = instance?.torchOn == true
         fun isFrontLens(context: Context): Boolean =
             instance?.effectiveFront() ?: ((CctvPrefs.getConfig(context)["lensKey"] as? String) == "front")
+
+        /** Immediately applies quality / FPS / lockQuality / lens changes to a running surveillance service. */
+        fun applyQualitySettings(context: Context) {
+            val s = instance ?: return
+            if (!isServiceRunning) return
+            s.handler.post {
+                if (CctvPrefs.lockQuality(context)) {
+                    s.thermalLow = false
+                    s.isCoolingPause = false
+                    s.adaptiveBoosted = false
+                    isAdaptiveBoostedNow = false
+                }
+                s.startHeadlessCameraAfterStop()
+            }
+        }
+
+        fun setRemoteQuality(context: Context, quality: String, lock: Boolean? = null): String {
+            val clean = if (quality in listOf("SD", "HD", "FHD")) quality else "HD"
+            val upd = mutableMapOf<String, Any?>("quality" to clean)
+            if (lock != null) upd["lockQuality"] = lock
+            CctvPrefs.saveConfig(context, upd)
+            applyQualitySettings(context)
+            return clean
+        }
+
+        fun setRemoteCaptureMode(context: Context, mode: String): String {
+            val clean = if (mode in listOf("av", "audio", "video")) mode else "av"
+            CctvPrefs.saveConfig(context, mapOf("captureMode" to clean))
+            return clean
+        }
 
         /** A line to the owner's Telegram, when the bot is running. */
         fun tell(text: String) {
@@ -366,6 +408,8 @@ class SurveillanceForegroundService : LifecycleService() {
 
     @Volatile
     private var shotBusy = false
+    @Volatile
+    private var shotBusyAt = 0L
     private var zoneKey: String? = null
     private var zoneMask: BooleanArray? = null
 
@@ -374,6 +418,7 @@ class SurveillanceForegroundService : LifecycleService() {
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private val networkExecutor = Executors.newSingleThreadExecutor()
     private val aiExecutor = Executors.newSingleThreadExecutor()
+    private val faceOfferPool = Executors.newCachedThreadPool { r -> Thread(r, "fg-face").apply { isDaemon = true } }
 
     override fun onCreate() {
         super.onCreate()
@@ -397,6 +442,12 @@ class SurveillanceForegroundService : LifecycleService() {
                 if (clean.isEmpty()) return
                 CctvPrefs.saveConfig(this@SurveillanceForegroundService, mapOf("camLabel" to clean))
                 CloudLink.beatSoon()
+            }
+            override fun setQuality(q: String, lock: Boolean) {
+                setRemoteQuality(this@SurveillanceForegroundService, q, lock)
+            }
+            override fun setCaptureMode(m: String) {
+                setRemoteCaptureMode(this@SurveillanceForegroundService, m)
             }
         })
         // Samsung's camera refuses the flash while the Flip stands half open: watch the hinge
@@ -1516,10 +1567,11 @@ class SurveillanceForegroundService : LifecycleService() {
             ActivityLog.visit(this, now)
         }
         lastPersonMs = now
-        if (CctvPrefs.adaptiveQuality(this) && !adaptiveBoosted && !thermalLow && !thermalWarm && !isCoolingPause && activeRecording != null) {
+        if (CctvPrefs.adaptiveQuality(this) && !CctvPrefs.lockQuality(this) && !adaptiveBoosted && !thermalLow && !thermalWarm && !isCoolingPause && activeRecording != null) {
             val cfg0 = CctvPrefs.getConfig(this)
             if (bumpQuality(cfg0["quality"] as? String ?: "HD") != (cfg0["quality"] as? String ?: "HD")) {
                 adaptiveBoosted = true
+                isAdaptiveBoostedNow = true
                 handler.post { log("adaptive: person in frame, stepping quality up"); startHeadlessCameraAfterStop() }
             }
         }
@@ -1705,30 +1757,29 @@ class SurveillanceForegroundService : LifecycleService() {
         if (fc.goodEnough) return
         // Once some face is in hand, shoot a little faster to catch the moment they look up.
         val every = if (fc.hasFace) 1_500L else SHOT_EVERY_MS
+        // Clear stale shotBusy after 10 s so a slow face scan can never permanently block future shots.
+        if (shotBusy && now - shotBusyAt > 10_000L) shotBusy = false
         if (visitShots >= faceShotCap() || shotBusy || now - lastShotMs < every) return
         lastShotMs = now
         visitShots++
         shotBusy = true
-        // Always grab an upright fallback bitmap from the live analysis frame in case takePicture fails during recording.
-        val fallbackFrame = personDetector?.frameToBitmap(img, 960)
-        val tryStill = imageCapture != null && !thermalWarm
-        if (!tryStill && fallbackFrame == null) {
+        shotBusyAt = now
+        // Fast upright 960px YUV frame directly from ImageAnalysis: avoids CameraX takePicture stalls while VideoCapture is busy.
+        val liveFrame = personDetector?.frameToBitmap(img, 960)
+        if (liveFrame == null) {
             shotBusy = false
             return
         }
         try {
-            aiExecutor.execute {
+            faceOfferPool.execute {
                 try {
-                    val stillBmp = if (tryStill) captureStillBitmap() else null
-                    val pic = stillBmp ?: fallbackFrame
-                    if (stillBmp != null && fallbackFrame !== stillBmp) fallbackFrame?.recycle()
-                    pic?.let { fc.offer(it, boxes, aspect) }
+                    fc.offer(liveFrame, boxes, aspect)
                 } finally {
                     shotBusy = false
                 }
             }
         } catch (_: Exception) {
-            fallbackFrame?.recycle()
+            liveFrame.recycle()
             shotBusy = false
         }
     }
@@ -1853,13 +1904,28 @@ class SurveillanceForegroundService : LifecycleService() {
         return cfg["quality"] == "SD" && (cfg["fps"] as? Int ?: 15) <= 15
     }
 
-    /** Quality and fps actually used now: the user's choice, or 480p / 15 while hot. */
+    /** Quality and fps actually used now: locked user choice when lockQuality=true, else adaptive/thermal. */
     private fun effectiveQuality(): Pair<String, Int> {
         val cfg = CctvPrefs.getConfig(this)
-        if (thermalLow) return "SD" to 15
         val base = cfg["quality"] as? String ?: "HD"
         val fps = (cfg["fps"] as? Int ?: 15).coerceIn(15, 30)
-        return (if (adaptiveBoosted) bumpQuality(base) else base) to fps
+        val lockQ = cfg["lockQuality"] as? Boolean ?: false
+        if (lockQ) {
+            currentEffectiveQuality = base
+            currentEffectiveFps = fps
+            isAdaptiveBoostedNow = false
+            return base to fps
+        }
+        if (thermalLow) {
+            currentEffectiveQuality = "SD"
+            currentEffectiveFps = 15
+            return "SD" to 15
+        }
+        val eff = if (adaptiveBoosted) bumpQuality(base) else base
+        currentEffectiveQuality = eff
+        currentEffectiveFps = fps
+        isAdaptiveBoostedNow = adaptiveBoosted
+        return eff to fps
     }
 
     private fun bumpQuality(q: String) = when (q) {
@@ -2357,10 +2423,15 @@ class SurveillanceForegroundService : LifecycleService() {
                             DailyStats.add(this, DailyStats.CLIPS)
                             recoveryAttempts = 0
                             RecordingIndicator.setActive(this, "cctv", true)
+                            val qLabel = when (qualityStr) {
+                                "FHD" -> "1080p"
+                                "SD" -> "480p"
+                                else -> "720p"
+                            }
                             updateNotification(
-                                (if (thermalLow) "🌡️ سخن: بيسجل بجودة أقل" else "يسجل في الخلفية") +
+                                (if (thermalLow) "🌡️ سخن: 480p" else if (CctvPrefs.lockQuality(this)) "🔒 $qLabel" else "يسجل محلياً") +
                                     " ${CctvPrefs.captureModeLabel(CctvPrefs.captureMode(this))}" +
-                                    " ($qualityStr • ${fps}fps) | مقطع #$chunksRecorded | ${"%.1f".format(currentTempC)}°C"
+                                    " ($qLabel • ${fps}fps) | #$chunksRecorded | ${"%.1f".format(currentTempC)}°C"
                             )
                             handler.removeCallbacks(chunkRollRunnable)
                             handler.postDelayed(chunkRollRunnable, TimeUnit.MINUTES.toMillis(chunkMin.toLong()))
@@ -2565,7 +2636,8 @@ class SurveillanceForegroundService : LifecycleService() {
         val thermalStatus = systemThermalStatus()
 
         val cfg = CctvPrefs.getConfig(this)
-        val thermalGuard = cfg["thermalGuard"] as? Boolean ?: true
+        val lockQ = cfg["lockQuality"] as? Boolean ?: false
+        val thermalGuard = (cfg["thermalGuard"] as? Boolean ?: true) && !lockQ
         val motionOnly = cfg["motionOnly"] as? Boolean ?: false
 
         // Low-battery protection: pause (not stop) when the battery is low and not charging,
@@ -2680,8 +2752,9 @@ class SurveillanceForegroundService : LifecycleService() {
         if (thermalGuard) updateWarm(thermalStatus, nowMs) else if (thermalWarm) leaveWarm()
 
         // Adaptive quality: step back down once nobody's been seen for a while, or if heat forced SD meanwhile.
-        if (adaptiveBoosted && (nowMs - lastPersonMs > ADAPTIVE_HOLD_MS || thermalLow || thermalWarm)) {
+        if (adaptiveBoosted && (CctvPrefs.lockQuality(this) || nowMs - lastPersonMs > ADAPTIVE_HOLD_MS || thermalLow || thermalWarm)) {
             adaptiveBoosted = false
+            isAdaptiveBoostedNow = false
             if (!thermalLow && !isCoolingPause) {
                 log("adaptive: nobody around, stepping quality back down")
                 startHeadlessCameraAfterStop()

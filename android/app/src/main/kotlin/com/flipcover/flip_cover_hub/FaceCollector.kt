@@ -84,6 +84,7 @@ class FaceCollector(private val ctx: Context) {
      * kept (2026-12-09: Pictures/FlipGuard never existed on the Flip). Each person's head area
      * is cut out and enlarged first; the whole photo is searched only when there are no boxes.
      */
+    @Synchronized
     fun offer(photo: Bitmap, people: List<RectF> = emptyList(), frameAspect: Float = 0f) {
         try {
             keepBody(photo, people, frameAspect)
@@ -351,6 +352,7 @@ class FaceCollector(private val ctx: Context) {
         private set
 
     /** Ends the visit: saves the best face (if any) and returns it as JPEG. */
+    @Synchronized
     fun finishVisit(): ByteArray? {
         val bmp = best ?: bestHead ?: return null
         val shotAt = if (best != null) bestAt else bestHeadAt
@@ -455,6 +457,7 @@ class FaceCollector(private val ctx: Context) {
         return (sumSq / n - mean * mean).toFloat()
     }
 
+    @Synchronized
     fun close() {
         best?.recycle()
         best = null

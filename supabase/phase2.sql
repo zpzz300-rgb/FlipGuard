@@ -80,7 +80,7 @@ declare cid bigint;
 begin
   if auth.uid() is null then raise exception 'لازم تسجل دخول'; end if;
   if not _owns_node(p_node) then raise exception 'الفرع ده مش بتاعك'; end if;
-  if p_cmd not in ('snap','clip','rec_on','rec_off','siren','siren_off','status','preset','lens_flip','flash_on','flash_off','face_snap','rename') then
+  if p_cmd not in ('snap','clip','rec_on','rec_off','siren','siren_off','status','preset','lens_flip','flash_on','flash_off','face_snap','rename','qual_fhd','qual_hd','mode_av','mode_audio','mode_video') then
     raise exception 'أمر مش معروف';
   end if;
   -- keep the table small: a week of history

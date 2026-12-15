@@ -57,6 +57,7 @@ object CctvPrefs {
     private const val KEY_MAX_GB = "cctv_max_gb"
     private const val KEY_MIN_FREE_GB = "cctv_min_free_gb"
     private const val KEY_THERMAL_GUARD = "cctv_thermal_guard"
+    private const val KEY_LOCK_QUALITY = "cctv_lock_quality"
     private const val KEY_MOTION_ONLY = "cctv_motion_only"
     private const val KEY_TG_TOKEN = "cctv_tg_token"
     private const val KEY_TG_CHAT = "cctv_tg_chat"
@@ -179,6 +180,7 @@ object CctvPrefs {
             "maxGb" to p.getFloat(KEY_MAX_GB, 350f).toDouble(),
             "minFreeGb" to p.getFloat(KEY_MIN_FREE_GB, 20f).toDouble(),
             "thermalGuard" to p.getBoolean(KEY_THERMAL_GUARD, true),
+            "lockQuality" to p.getBoolean(KEY_LOCK_QUALITY, false),
             "motionOnly" to p.getBoolean(KEY_MOTION_ONLY, false),
             // "wide" = 16:9 landscape video while the Flip stands upright (half folded).
             "frame" to (p.getString("cctv_frame", "auto") ?: "auto"),
@@ -467,6 +469,8 @@ object CctvPrefs {
 
     // v2.4: the camera's own zoom (0.5 = wide lens on phones that have one) and the light
     // that switches on by itself in the dark while someone watches or something moves.
+    fun lockQuality(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_LOCK_QUALITY, false)
+
     fun camZoom(ctx: Context) = prefs(ctx).getFloat("cctv_zoom", 1.0f)
     fun autoLight(ctx: Context) = prefs(ctx).getBoolean("cctv_auto_light", false)
     fun setAutoLight(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("cctv_auto_light", v).apply()
@@ -507,6 +511,7 @@ object CctvPrefs {
         (map["maxGb"] as? Number)?.let { ed.putFloat(KEY_MAX_GB, it.toFloat()) }
         (map["minFreeGb"] as? Number)?.let { ed.putFloat(KEY_MIN_FREE_GB, it.toFloat()) }
         (map["thermalGuard"] as? Boolean)?.let { ed.putBoolean(KEY_THERMAL_GUARD, it) }
+        (map["lockQuality"] as? Boolean)?.let { ed.putBoolean(KEY_LOCK_QUALITY, it) }
         (map["motionOnly"] as? Boolean)?.let { ed.putBoolean(KEY_MOTION_ONLY, it) }
         (map["frame"] as? String)?.let { if (it == "auto" || it == "wide") ed.putString("cctv_frame", it) }
         (map["tgToken"] as? String)?.let { ed.putString(KEY_TG_TOKEN, it) }

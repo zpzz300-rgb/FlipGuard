@@ -501,6 +501,9 @@ class _WatchTabState extends State<WatchTab> {
     final survOn = c['survOn'] == true;
     final torchOn = c['torchOn'] == true;
     final frontLens = c['frontLens'] == true;
+    final quality = '${c['quality'] ?? ''}';
+    final lockQuality = c['lockQuality'] == true;
+    final captureMode = '${c['captureMode'] ?? 'av'}';
     final geminiReady = c['geminiReady'] == true;
     final lastSeen = (c['lastSeen'] ?? 0) as int;
     final onlineLan = lastSeen > 0 && DateTime.now().millisecondsSinceEpoch - lastSeen < 180000;
@@ -560,6 +563,15 @@ class _WatchTabState extends State<WatchTab> {
                                 _pill('${charging ? '⚡' : '🔋'} $bat%', bat <= 15 && !charging ? Fg.danger : s.primary),
                                 if (temp > 0) _pill('🌡️ ${temp.round()}°', s.secondary),
                                 _pill(survOn ? '📹 شغالة' : '⏸️ متوقفة', survOn ? Colors.green.shade700 : Fg.soft),
+                                if (survOn && quality.isNotEmpty)
+                                  _pill(
+                                    '${lockQuality ? '🔒 ' : ''}${quality == 'FHD' ? '1080p' : (quality == 'SD' ? '480p' : '720p')}',
+                                    quality == 'FHD' ? const Color(0xFF7C3AED) : s.primary,
+                                  ),
+                                if (captureMode == 'audio')
+                                  _pill('🎧 صوت بس', const Color(0xFF0F766E))
+                                else if (captureMode == 'video')
+                                  _pill('🎥 صورة بس', s.secondary),
                                 if (survOn) _pill(frontLens ? '🤳 أمامية' : '📷 خلفية', s.primary),
                                 if (torchOn) _pill('🔦 فلاش', Colors.amber.shade800),
                                 if (geminiReady) _pill('🤖 AI', s.secondary),
@@ -650,6 +662,31 @@ class _WatchTabState extends State<WatchTab> {
                     avatar: const Icon(Icons.notifications_active_outlined, size: 16),
                     label: const Text('🚨 سرينة'),
                     onPressed: () => _runOneTap(id, name, 'rmt:siren:10', timeoutMs: 10000, label: 'تشغيل سرينة'),
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.hd, size: 16),
+                    label: Text(quality == 'FHD' ? '🎬 1080p ✓' : '🎬 1080p'),
+                    onPressed: () => _runOneTap(id, name, 'rmt:surv:qual:FHD', timeoutMs: 10000, label: 'تحويل إلى 1080p'),
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.sd, size: 16),
+                    label: Text(quality == 'HD' ? '🎥 720p ✓' : '🎥 720p'),
+                    onPressed: () => _runOneTap(id, name, 'rmt:surv:qual:HD', timeoutMs: 10000, label: 'تحويل إلى 720p'),
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.hearing, size: 16),
+                    label: Text(captureMode == 'audio' ? '🎧 صوت بس ✓' : '🎧 صوت بس'),
+                    onPressed: () => _runOneTap(id, name, 'rmt:surv:mode:audio', timeoutMs: 10000, label: 'تسجيل صوت بس'),
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.videocam_off_outlined, size: 16),
+                    label: Text(captureMode == 'video' ? '🎥 صورة بس ✓' : '🎥 صورة بس'),
+                    onPressed: () => _runOneTap(id, name, 'rmt:surv:mode:video', timeoutMs: 10000, label: 'تسجيل صورة بس'),
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.movie_creation_outlined, size: 16),
+                    label: Text(captureMode == 'av' ? '🎬 صوت+صورة ✓' : '🎬 صوت+صورة'),
+                    onPressed: () => _runOneTap(id, name, 'rmt:surv:mode:av', timeoutMs: 10000, label: 'تسجيل صوت وصورة'),
                   ),
                   ActionChip(
                     avatar: Icon(survOn ? Icons.stop_circle_outlined : Icons.play_circle_outline, size: 16),

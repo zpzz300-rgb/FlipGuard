@@ -33,6 +33,8 @@ object NodeLink {
         fun setTorch(on: Boolean): Boolean
         fun faceSnap(): Int
         fun rename(newName: String)
+        fun setQuality(q: String, lock: Boolean)
+        fun setCaptureMode(m: String)
     }
 
     private const val POLL_SEC = 10L
@@ -178,6 +180,26 @@ object NodeLink {
                     a.rename(arg)
                     true to "✏️ الاسم اتغيّر إلى ${arg.take(40)}"
                 }
+            }
+            "qual_fhd" -> {
+                a.setQuality("FHD", true)
+                true to "🎬 الجودة اتظبطت على 1080p FHD (مثبّتة)"
+            }
+            "qual_hd" -> {
+                a.setQuality("HD", true)
+                true to "🎬 الجودة اتظبطت على 720p HD (مثبّتة)"
+            }
+            "mode_av" -> {
+                a.setCaptureMode("av")
+                true to "🎬 الوضع: صوت وصورة"
+            }
+            "mode_audio" -> {
+                a.setCaptureMode("audio")
+                true to "🎧 الوضع: صوت بس"
+            }
+            "mode_video" -> {
+                a.setCaptureMode("video")
+                true to "🎥 الوضع: صورة بس"
             }
             else -> false to "أمر مش معروف"
         }

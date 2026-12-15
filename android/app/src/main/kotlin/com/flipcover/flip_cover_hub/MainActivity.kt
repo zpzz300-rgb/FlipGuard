@@ -717,6 +717,9 @@ class MainActivity : FlutterActivity() {
                                 "statusText" to SurveillanceForegroundService.currentStatusText,
                                 "tempC" to SurveillanceForegroundService.currentTempC,
                                 "chunksRecorded" to SurveillanceForegroundService.chunksRecorded,
+                                "effectiveQuality" to SurveillanceForegroundService.currentEffectiveQuality,
+                                "effectiveFps" to SurveillanceForegroundService.currentEffectiveFps,
+                                "adaptiveBoosted" to SurveillanceForegroundService.isAdaptiveBoostedNow,
                                 "config" to cfg,
                                 "windows" to windows,
                                 "serverRunning" to fileServer.isRunning(),
@@ -738,9 +741,14 @@ class MainActivity : FlutterActivity() {
                             return listOf("tgToken", "tgChatId", "remoteEnabled", "motionAlert", "motionOnly", "liveEnabled", "faceShots", "camZoom")
                                 .joinToString("|") { c[it].toString() }
                         }
+                        val oldQualSig = listOf("quality", "fps", "lockQuality", "lensKey", "thermalGuard")
+                            .joinToString("|") { CctvPrefs.getConfig(this)[it].toString() }
                         val oldRemote = remoteSig()
                         CctvPrefs.saveConfig(this, args)
                         if (oldRemote != remoteSig()) SurveillanceForegroundService.refreshRemote(this)
+                        val newQualSig = listOf("quality", "fps", "lockQuality", "lensKey", "thermalGuard")
+                            .joinToString("|") { CctvPrefs.getConfig(this)[it].toString() }
+                        if (oldQualSig != newQualSig) SurveillanceForegroundService.applyQualitySettings(this)
                         CctvPrefs.rescheduleAllAlarms(this)
                         RecordingIndicator.refreshMode(this)
                         // Apply a changed time-stamp setting to the camera right away (no-op while recording).
@@ -1162,6 +1170,37 @@ class MainActivity : FlutterActivity() {
                     "captureFaceNow" -> bgExecutor.execute {
                         val res = SurveillanceForegroundService.captureFaceNow(this)
                         runOnUiThread { result.success(res) }
+                    }
+                    "openFacesFolder" -> {
+                        val sub = call.argument<String>("sub") ?: "Faces"
+                        val opened = try {
+                            // Ensure target folder exists under Pictures so Samsung My Files / DocumentsUI can open it directly
+                            val targetRel = if (sub == "archive") "Pictures/ملف الوشوش" else FaceCollector.RELATIVE_DIR
+                            try {
+                                @Suppress("DEPRECATION")
+                                java.io.File(android.os.Environment.getExternalStorageDirectory(), targetRel).mkdirs()
+                            } catch (_: Exception) {}
+                            val docUri = android.net.Uri.parse(
+                                if (sub == "archive") "content://com.android.externalstorage.documents/document/primary%3APictures%2F%D9%85%D9%84%D9%81%20%D8%A7%D9%84%D9%88%D8%B4%D9%88%D8%B4"
+                                else "content://com.android.externalstorage.documents/document/primary%3APictures%2FFlipGuard%2FFaces"
+                            )
+                            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(docUri, "vnd.android.document/directory")
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            try {
+                                startActivity(viewIntent)
+                                true
+                            } catch (_: Exception) {
+                                val fallback = Intent(Intent.ACTION_VIEW, android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                startActivity(fallback)
+                                true
+                            }
+                        } catch (_: Exception) {
+                            false
+                        }
+                        result.success(opened)
                     }
                     "cctvSaveWindows" -> {
                         val rawList = call.argument<List<*>>("windows") ?: emptyList<Any>()

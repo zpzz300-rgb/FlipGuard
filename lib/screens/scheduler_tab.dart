@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../theme.dart';
 import '../services/hub_bridge.dart';
+import 'day_player_screen.dart';
 import 'faces_screen.dart';
 import 'zones_screen.dart';
 
@@ -34,10 +35,15 @@ class _SchedulerTabState extends State<SchedulerTab> {
 
   String _lensKey = 'back_main';
   String _quality = 'HD';
+  String _effectiveQuality = 'HD';
   int _fps = 15;
+  int _effectiveFps = 15;
   int _chunkMinutes = 30;
   double _maxGb = 350;
   bool _thermalGuard = true;
+  bool _lockQuality = false;
+  bool _adaptiveBoosted = false;
+  String _captureMode = 'av';
   bool _motionOnly = false;
   bool _schedulerEnabled = false;
   String _offHours = 'off';
@@ -122,10 +128,15 @@ class _SchedulerTabState extends State<SchedulerTab> {
 
       _lensKey = (cfg['lensKey'] as String?) ?? _lensKey;
       _quality = (cfg['quality'] as String?) ?? _quality;
+      _effectiveQuality = (state['effectiveQuality'] as String?) ?? _quality;
       _fps = (cfg['fps'] as int?) ?? _fps;
+      _effectiveFps = (state['effectiveFps'] as int?) ?? _fps;
       _chunkMinutes = (cfg['chunkMinutes'] as int?) ?? _chunkMinutes;
       _maxGb = ((cfg['maxGb'] as num?) ?? _maxGb).toDouble();
       _thermalGuard = cfg['thermalGuard'] != false;
+      _lockQuality = cfg['lockQuality'] == true;
+      _adaptiveBoosted = state['adaptiveBoosted'] == true;
+      _captureMode = (cfg['captureMode'] as String?) ?? 'av';
       _motionOnly = cfg['motionOnly'] == true;
       _schedulerEnabled = cfg['schedulerEnabled'] == true;
       _offHours = (cfg['offHoursMode'] as String?) ?? 'off';
@@ -192,6 +203,8 @@ class _SchedulerTabState extends State<SchedulerTab> {
       'maxGb': _maxGb,
       'minFreeGb': 20.0,
       'thermalGuard': _thermalGuard,
+      'lockQuality': _lockQuality,
+      'captureMode': _captureMode,
       'motionOnly': _motionOnly,
       'schedulerEnabled': _schedulerEnabled,
       'tgToken': _tgTokenCtrl.text.trim(),
@@ -363,6 +376,60 @@ class _SchedulerTabState extends State<SchedulerTab> {
                         color: _tempC >= 42 ? Fg.danger : Fg.accent,
                         fontWeight: FontWeight.bold,
                       )),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: Colors.green.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Text('📴 يسجل محلياً بدون نت أو واي فاي', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.green)),
+                  ),
+                  if (_serviceRunning)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: _effectiveQuality == 'FHD' ? const Color(0xFF7C3AED).withValues(alpha: 0.18) : Fg.accent.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: _effectiveQuality == 'FHD' ? const Color(0xFF7C3AED) : Fg.accent,
+                        ),
+                      ),
+                      child: Text(
+                        '${_lockQuality ? '🔒 ' : (_adaptiveBoosted ? '⚡ ' : '')}يصور الآن: ${_effectiveQuality == 'FHD' ? '1080p FHD' : (_effectiveQuality == 'SD' ? '480p SD' : '720p HD')} • ${_effectiveFps}fps',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w900,
+                          color: _effectiveQuality == 'FHD' ? const Color(0xFF7C3AED) : Fg.accent,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DayPlayerScreen())),
+                      icon: const Icon(Icons.movie_filter, size: 16),
+                      label: const Text('🎬 المراجعة', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const FacesScreen())),
+                      icon: const Icon(Icons.face_retouching_natural, size: 16),
+                      label: const Text('👤 فولدر الوشوش', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                    ),
+                  ),
                 ],
               ),
               const SizedBox(height: 4),
@@ -548,6 +615,54 @@ class _SchedulerTabState extends State<SchedulerTab> {
                       ),
                     ),
                   ],
+                ),
+                const SizedBox(height: 8),
+                const Text('جودة التصوير الآن:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 4),
+                SegmentedButton<String>(
+                  showSelectedIcon: false,
+                  style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                  segments: const [
+                    ButtonSegment(value: 'FHD', label: Text('1080p FHD', style: TextStyle(fontSize: 10))),
+                    ButtonSegment(value: 'HD', label: Text('720p HD', style: TextStyle(fontSize: 10))),
+                    ButtonSegment(value: 'SD', label: Text('480p SD', style: TextStyle(fontSize: 10))),
+                  ],
+                  selected: {_quality},
+                  onSelectionChanged: (s) async {
+                    setState(() => _quality = s.first);
+                    await _saveConfig();
+                    await _loadAll();
+                  },
+                ),
+                const SizedBox(height: 8),
+                const Text('وضع المراقبة والتسجيل:', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 4),
+                SegmentedButton<String>(
+                  showSelectedIcon: false,
+                  style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                  segments: const [
+                    ButtonSegment(value: 'av', label: Text('🎬 صوت وصورة', style: TextStyle(fontSize: 10))),
+                    ButtonSegment(value: 'audio', label: Text('🎧 صوت بس', style: TextStyle(fontSize: 10))),
+                    ButtonSegment(value: 'video', label: Text('🎥 صورة بس', style: TextStyle(fontSize: 10))),
+                  ],
+                  selected: {_captureMode},
+                  onSelectionChanged: (s) async {
+                    setState(() => _captureMode = s.first);
+                    await _saveConfig();
+                    await _loadAll();
+                  },
+                ),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('🔒 تثبيت الجودة المختارة (1080/720 حتى لو سخن الجهاز)', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                  subtitle: const Text('ما ينزلش الجودة ولا يوقف التبريد لوحده مهما زادت الحرارة', style: TextStyle(fontSize: 9)),
+                  value: _lockQuality,
+                  onChanged: (v) async {
+                    setState(() => _lockQuality = v);
+                    await _saveConfig();
+                    await _loadAll();
+                  },
                 ),
                 SwitchListTile(
                   dense: true,

@@ -591,12 +591,48 @@ class _FacesScreenState extends State<FacesScreen> {
           child: CustomScrollView(
             slivers: [
               SliverToBoxAdapter(child: _controls()),
-              const SliverToBoxAdapter(
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(14, 2, 14, 0),
-                  child: Text(
-                    'كل وش بيتحفظ لوحده في فولدر «ملف الوشوش» على الموبايل: فولدر لكل شخص وجواه فولدر لكل يوم، واسم الصورة فيه الساعة. اختار الفولدر ده في برنامج الكلاود هوم عشان يترفع.',
-                    style: TextStyle(fontSize: 11, color: Fg.soft),
+              SliverToBoxAdapter(
+                child: Container(
+                  margin: const EdgeInsets.fromLTRB(10, 6, 10, 2),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Fg.tint,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Fg.accent.withValues(alpha: 0.35)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        '📁 مكان فولدر الوشوش على الموبايل:',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 3),
+                      const SelectableText(
+                        '• Pictures / FlipGuard / Faces / <التاريخ>\n• Pictures / ملف الوشوش / <الاسم أو غير معروف> / <التاريخ>',
+                        style: TextStyle(fontSize: 11, color: Fg.soft, height: 1.45),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton.tonalIcon(
+                              onPressed: () => bridge.openFacesFolder('faces'),
+                              icon: const Icon(Icons.folder_open, size: 16),
+                              label: const Text('افتح فولدر الوشوش', style: TextStyle(fontSize: 11)),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => bridge.openFacesFolder('archive'),
+                              icon: const Icon(Icons.folder_shared, size: 16),
+                              label: const Text('ملف الأسامي', style: TextStyle(fontSize: 11)),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
               ),

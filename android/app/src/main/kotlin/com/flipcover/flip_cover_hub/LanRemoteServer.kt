@@ -101,6 +101,9 @@ object LanRemoteServer {
             .put("survOn", SurveillanceForegroundService.isServiceRunning)
             .put("torchOn", SurveillanceForegroundService.isTorchOn())
             .put("frontLens", SurveillanceForegroundService.isFrontLens(app))
+            .put("quality", if (SurveillanceForegroundService.isServiceRunning) SurveillanceForegroundService.currentEffectiveQuality else (CctvPrefs.getConfig(app)["quality"] as? String ?: "HD"))
+            .put("lockQuality", CctvPrefs.lockQuality(app))
+            .put("captureMode", CctvPrefs.captureMode(app))
             .put("screenReady", FlipRemoteAccessibility.instance != null)
             .put("geminiReady", GeminiClient.key(app).isNotEmpty())
     }
@@ -474,6 +477,32 @@ object LanRemoteServer {
                         cmd == "rmt:surv:stop" -> {
                             SurveillanceForegroundService.stop(app)
                             sendJson(JSONObject().put("type", "note").put("msg", "⏹️ تم إيقاف المراقبة على الجهاز"))
+                            pushStatus()
+                        }
+                        cmd.startsWith("rmt:surv:qual:") -> {
+                            val sub = cmd.removePrefix("rmt:surv:qual:")
+                            when (sub) {
+                                "lock:1" -> {
+                                    CctvPrefs.saveConfig(app, mapOf("lockQuality" to true))
+                                    SurveillanceForegroundService.applyQualitySettings(app)
+                                    sendJson(JSONObject().put("type", "note").put("msg", "🔒 اتثبّتت الجودة مهما الجهاز سخن"))
+                                }
+                                "lock:0" -> {
+                                    CctvPrefs.saveConfig(app, mapOf("lockQuality" to false))
+                                    SurveillanceForegroundService.applyQualitySettings(app)
+                                    sendJson(JSONObject().put("type", "note").put("msg", "🌡️ الحماية الحرارية التلقائية رجعت"))
+                                }
+                                else -> {
+                                    val q = SurveillanceForegroundService.setRemoteQuality(app, sub, lock = true)
+                                    val label = when (q) { "FHD" -> "1080p FHD 🔒"; "SD" -> "480p"; else -> "720p HD 🔒" }
+                                    sendJson(JSONObject().put("type", "note").put("msg", "🎬 اتظبط التصوير على $label"))
+                                }
+                            }
+                            pushStatus()
+                        }
+                        cmd.startsWith("rmt:surv:mode:") -> {
+                            val mode = SurveillanceForegroundService.setRemoteCaptureMode(app, cmd.removePrefix("rmt:surv:mode:"))
+                            sendJson(JSONObject().put("type", "note").put("msg", "🎚️ وضع المراقبة: ${CctvPrefs.captureModeLabel(mode)}"))
                             pushStatus()
                         }
                         cmd == "rmt:surv:lens:flip" -> {

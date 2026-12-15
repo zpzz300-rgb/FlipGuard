@@ -5,6 +5,8 @@ import 'theme.dart';
 import 'screens/branches_screen.dart';
 import 'screens/camera_tab.dart';
 import 'screens/controls_tab.dart';
+import 'screens/day_player_screen.dart';
+import 'screens/faces_screen.dart';
 import 'screens/gallery_tab.dart';
 import 'screens/onboarding_screen.dart';
 import 'screens/settings_screen.dart';
@@ -374,6 +376,7 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                         ],
                       ),
                     ),
+                    if (!_touchLocked) _buildQuickBottomBar(),
                   ],
                 ),
               ),
@@ -698,6 +701,61 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
   void _selectTab(int index) {
     setState(() => _tabIndex = index);
     if (index == 0) _bridge.bindUiCamera();
+  }
+
+  Widget _buildQuickBottomBar() {
+    final s = FgStyle.current;
+    Widget item(IconData icon, String label, bool active, VoidCallback onTap, {Color? activeColor}) {
+      final col = active ? (activeColor ?? s.primary) : Fg.soft;
+      return Expanded(
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 20, color: col),
+                const SizedBox(height: 2),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 10, fontWeight: active ? FontWeight.w800 : FontWeight.w600, color: col),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: s.card,
+        border: Border(top: BorderSide(color: s.primary.withValues(alpha: 0.2))),
+      ),
+      child: Row(
+        children: [
+          item(Icons.camera_alt, 'كاميرا', _tabIndex == 0, () => _selectTab(0)),
+          item(
+            Icons.movie_filter,
+            'المراجعة',
+            false,
+            () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DayPlayerScreen())),
+            activeColor: s.secondary,
+          ),
+          item(
+            Icons.face_retouching_natural,
+            'الوشوش',
+            false,
+            () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const FacesScreen())),
+          ),
+          item(Icons.timer, 'التايمر', _tabIndex == 3, () => _selectTab(3)),
+          item(Icons.phonelink, 'أجهزتنا', _tabIndex == 5, () => _selectTab(5)),
+        ],
+      ),
+    );
   }
 
   Widget _buildTopPopupBar() {

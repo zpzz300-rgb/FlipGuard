@@ -386,6 +386,9 @@ object PairingManager {
                 "survOn" to o.optBoolean("survOn", false),
                 "torchOn" to o.optBoolean("torchOn", false),
                 "frontLens" to o.optBoolean("frontLens", false),
+                "quality" to o.optString("quality", ""),
+                "lockQuality" to o.optBoolean("lockQuality", false),
+                "captureMode" to o.optString("captureMode", "av"),
                 "branchId" to o.optString("branchId", ""),
                 "geminiReady" to o.optBoolean("geminiReady", false),
                 "lastSeen" to o.optLong("lastSeen", 0L)
@@ -559,6 +562,9 @@ object PairingManager {
         survOn: Boolean? = null,
         torchOn: Boolean? = null,
         frontLens: Boolean? = null,
+        quality: String? = null,
+        lockQuality: Boolean? = null,
+        captureMode: String? = null,
         geminiReady: Boolean? = null
     ) {
         val arr = load(ctx)
@@ -583,6 +589,9 @@ object PairingManager {
                     if (survOn != null) { it.put("survOn", survOn); changed = true }
                     if (torchOn != null) { it.put("torchOn", torchOn); changed = true }
                     if (frontLens != null) { it.put("frontLens", frontLens); changed = true }
+                    if (!quality.isNullOrBlank()) { it.put("quality", quality); changed = true }
+                    if (lockQuality != null) { it.put("lockQuality", lockQuality); changed = true }
+                    if (!captureMode.isNullOrBlank()) { it.put("captureMode", captureMode); changed = true }
                     if (geminiReady != null) { it.put("geminiReady", geminiReady); changed = true }
                     it.put("lastSeen", System.currentTimeMillis())
                     changed = true

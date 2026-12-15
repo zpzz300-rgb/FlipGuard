@@ -47,6 +47,11 @@ class _BranchControlScreenState extends State<BranchControlScreen> {
     'flash_off': '🔦 إطفاء الكشاف',
     'face_snap': '👤 لقطة وش فورية',
     'rename': '✏️ تغيير الاسم',
+    'qual_fhd': '🎬 جودة 1080p',
+    'qual_hd': '🎥 جودة 720p',
+    'mode_av': '🎬 صوت وصورة',
+    'mode_audio': '🎧 صوت بس',
+    'mode_video': '🎥 صورة بس',
   };
 
   @override
@@ -284,6 +289,11 @@ class _BranchControlScreenState extends State<BranchControlScreen> {
               _btn('👤 لقطة وش', () => _lanOrCloud('rmt:face_snap', 'face_snap', 'لقطة وش'), color: const Color(0xFF7C3AED)),
               _btn('🔄 اقلب الكاميرا', () => _lanOrCloud('rmt:surv:lens:flip', 'lens_flip', 'تبديل الكاميرا'), color: const Color(0xFF0284C7)),
               _btn('🔦 فلاش / كشاف', () => _lanOrCloud('rmt:surv:torch:toggle', 'flash_on', 'الكشاف'), color: const Color(0xFFD97706)),
+              _btn('🎬 جودة 1080p', () => _lanOrCloud('rmt:surv:qual:FHD', 'qual_fhd', '1080p FHD'), color: const Color(0xFF6D28D9)),
+              _btn('🎥 جودة 720p', () => _lanOrCloud('rmt:surv:qual:HD', 'qual_hd', '720p HD'), color: const Color(0xFF0369A1)),
+              _btn('🎧 صوت بس', () => _lanOrCloud('rmt:surv:mode:audio', 'mode_audio', 'صوت بس'), color: const Color(0xFF0D9488)),
+              _btn('🎥 صورة بس', () => _lanOrCloud('rmt:surv:mode:video', 'mode_video', 'صورة بس'), color: const Color(0xFF4338CA)),
+              _btn('🎬 صوت وصورة', () => _lanOrCloud('rmt:surv:mode:av', 'mode_av', 'صوت وصورة'), color: const Color(0xFF15803D)),
             ]),
             const SizedBox(height: 16),
           ],

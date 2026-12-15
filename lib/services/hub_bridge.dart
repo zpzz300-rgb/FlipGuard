@@ -615,6 +615,10 @@ class HubBridge {
     return await _methods.invokeMethod<int>('captureFaceNow') ?? -1;
   }
 
+  Future<bool> openFacesFolder([String sub = 'faces']) async {
+    return await _methods.invokeMethod<bool>('openFacesFolder', {'sub': sub}) ?? false;
+  }
+
   Future<void> saveCctvWindows(List<Map<String, dynamic>> windows) async {
     await _methods.invokeMethod('cctvSaveWindows', {'windows': windows});
   }

@@ -151,6 +151,9 @@ object RemoteLanHub {
             survOn = j.optBoolean("survOn", false),
             torchOn = if (j.has("torchOn")) j.optBoolean("torchOn") else null,
             frontLens = if (j.has("frontLens")) j.optBoolean("frontLens") else null,
+            quality = j.optString("quality").takeIf { it.isNotBlank() },
+            lockQuality = if (j.has("lockQuality")) j.optBoolean("lockQuality") else null,
+            captureMode = j.optString("captureMode").takeIf { it.isNotBlank() },
             geminiReady = j.optBoolean("geminiReady", false)
         )
         return true
@@ -257,6 +260,9 @@ object RemoteLanHub {
                                 survOn = j.optBoolean("survOn", false),
                                 torchOn = if (j.has("torchOn")) j.optBoolean("torchOn") else null,
                                 frontLens = if (j.has("frontLens")) j.optBoolean("frontLens") else null,
+                                quality = j.optString("quality").takeIf { it.isNotBlank() },
+                                lockQuality = if (j.has("lockQuality")) j.optBoolean("lockQuality") else null,
+                                captureMode = j.optString("captureMode").takeIf { it.isNotBlank() },
                                 geminiReady = j.optBoolean("geminiReady", false)
                             )
                             if (quickReturnNote) {
