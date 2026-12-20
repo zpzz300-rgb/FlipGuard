@@ -76,7 +76,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             listOf("/light_on" to "💡 نوّر", "/light_off" to "⚫ طفّي", "blink" to "✨ يرمش", "sos" to "🆘 استغاثة"),
             listOf("volup" to "🔊 علّي الصوت", "voldown" to "🔉 وطّي الصوت"),
             listOf("/status" to "📊 الحالة", "/report" to "📅 تقرير النهارده", "storage" to "💾 المساحة"),
-            listOf("faces" to "👤 وشوش النهارده", "who" to "🧑 مين جه النهارده"),
+            listOf("faces" to "👤 وشوش النهارده", "who" to "🧑 مين جه النهارده", "attendance" to "👷 حضور الموظفين"),
             listOf("askhelp" to "🤖 اسأل الكاميرا (اكتب سؤالك)"),
             listOf("/adb on" to "🔧 شغّل التصحيح اللاسلكي"),
             listOf("/arm" to "🛡️ شغّل الإنذار", "/disarm" to "😴 أنا موجود"),
@@ -229,7 +229,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
          * in [OfflineQueue] (unless [queueOnFail] is false) and 1 is returned, so callers don't
          * also send a text fallback.
          */
-        fun sendPhotoId(token: String, chatId: String, jpeg: ByteArray, caption: String, queueOnFail: Boolean = true): Long {
+        fun sendPhotoId(token: String, chatId: String, jpeg: ByteArray, caption: String, queueOnFail: Boolean = true, replyMarkup: String? = null): Long {
             if (queueOnFail && OfflineQueue.queueIfWaiting(token, chatId, caption, jpeg)) return 1L
             return try {
                 val boundary = "----FlipGuard${System.nanoTime()}"
@@ -248,6 +248,7 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                     field("chat_id", chatId)
                     topic().takeIf { it.isNotEmpty() }?.let { field("message_thread_id", it) }
                     field("caption", caption)
+                    if (!replyMarkup.isNullOrBlank()) field("reply_markup", replyMarkup)
                     out.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"snap.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n")
                     out.write(jpeg)
                     out.writeBytes("\r\n--$boundary--\r\n")
@@ -263,6 +264,67 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                 } else 0L
             } catch (_: Exception) {
                 0L
+            }
+        }
+
+        /** Inline buttons under a face shot sent to Telegram. */
+        fun faceButtonsJson(fileName: String, personId: String? = null, lowConf: Boolean = false): String {
+            val rows = JSONArray()
+            if (lowConf && !personId.isNullOrEmpty()) {
+                rows.put(JSONArray().apply {
+                    put(JSONObject().put("text", "✅ أيوه هو").put("callback_data", "f:ok:$fileName:$personId"))
+                    put(JSONObject().put("text", "❌ مش هو").put("callback_data", "f:no:$fileName"))
+                })
+            } else {
+                rows.put(JSONArray().apply {
+                    put(JSONObject().put("text", "⭐ زبون مهم").put("callback_data", "f:role:$fileName:vip"))
+                    put(JSONObject().put("text", "👷 موظف").put("callback_data", "f:role:$fileName:staff"))
+                })
+                rows.put(JSONArray().apply {
+                    put(JSONObject().put("text", "⚠️ تحذير").put("callback_data", "f:role:$fileName:alert"))
+                    put(JSONObject().put("text", "🙈 تجاهل").put("callback_data", "f:role:$fileName:ignore"))
+                    put(JSONObject().put("text", "🎥 فيديو الدخول").put("callback_data", "f:clip:15"))
+                })
+            }
+            return JSONObject().put("inline_keyboard", rows).toString()
+        }
+
+        private val faceMsgLock = Any()
+
+        /** Remembers Telegram message_id → face shot fileName so the owner can Reply with a name. */
+        fun rememberFaceMessage(ctx: Context, msgId: Long, fileName: String, personId: String? = null) {
+            if (msgId <= 1L || fileName.isBlank()) return
+            synchronized(faceMsgLock) {
+                try {
+                    val f = File(ctx.filesDir, "tg_face_msgs.json")
+                    val root = if (f.exists()) JSONObject(f.readText()) else JSONObject()
+                    val rec = JSONObject().put("fn", fileName).put("ts", System.currentTimeMillis())
+                    if (!personId.isNullOrEmpty()) rec.put("pid", personId)
+                    root.put(msgId.toString(), rec)
+                    val keys = root.keys().asSequence().toList()
+                    if (keys.size > 200) {
+                        keys.sortedBy { root.optJSONObject(it)?.optLong("ts", 0L) ?: 0L }
+                            .take(keys.size - 200)
+                            .forEach { root.remove(it) }
+                    }
+                    f.writeText(root.toString())
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        fun findFaceMessage(ctx: Context, msgId: Long): Pair<String, String?>? {
+            if (msgId <= 0L) return null
+            synchronized(faceMsgLock) {
+                return try {
+                    val f = File(ctx.filesDir, "tg_face_msgs.json")
+                    if (!f.exists()) return null
+                    val o = JSONObject(f.readText()).optJSONObject(msgId.toString()) ?: return null
+                    val fn = o.optString("fn")
+                    if (fn.isBlank()) null else fn to o.optString("pid").ifBlank { null }
+                } catch (_: Throwable) {
+                    null
+                }
             }
         }
 
@@ -549,10 +611,68 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
 
         val text = msg.optString("text").trim()
         if (text.isEmpty()) return
+
+        // Reply on a face photo -> name that person & sync to Supabase immediately.
+        val replyId = msg.optJSONObject("reply_to_message")?.optLong("message_id", 0L) ?: 0L
+        if (replyId > 0L && !text.startsWith("/")) {
+            val hit = findFaceMessage(ctx, replyId)
+            if (hit != null) {
+                val (fn, _) = hit
+                var clean = text.trim()
+                var role = ""
+                var alert: Boolean? = null
+                when {
+                    clean.endsWith(" موظف") -> { role = "staff"; clean = clean.removeSuffix(" موظف").trim() }
+                    clean.endsWith(" vip", true) || clean.endsWith(" مهم") -> { role = "vip"; clean = clean.substringBeforeLast(" ").trim() }
+                    clean.endsWith(" تحذير") -> { alert = true; clean = clean.removeSuffix(" تحذير").trim() }
+                }
+                Thread({
+                    val res = FaceBook.nameShotByFile(ctx, fn, clean, role, alert)
+                    if (res["ok"] == true) {
+                        NodeLink.syncFacesNow()
+                        send("✅ ${res["msg"]} واترفع للسيرفر — أول ما ييجي تاني هبلّغك على طول!")
+                    } else {
+                        send("⚠️ ${res["msg"] ?: "ما قدرتش أحفظ الاسم"}")
+                    }
+                }, "FlipGuard-FaceName").start()
+                return
+            }
+        }
+
         val cmd = text.substringBefore(' ').substringBefore('@').lowercase()
         val arg = text.substringAfter(' ', "").trim()
         if (handleTalkText(text, cmd, arg)) return
         when {
+            cmd == "/search" || cmd == "/بحث" -> {
+                if (arg.isEmpty()) return send("اكتب الاسم بعد الأمر، مثلاً:\n/search أحمد")
+                Thread({
+                    val hits = FaceBook.searchByName(ctx, arg)
+                    if (hits.isEmpty()) {
+                        send("🔍 مفيش حد مسجّل بالاسم ده: «$arg»")
+                    } else {
+                        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+                        val sb = StringBuilder("🔍 نتائج البحث عن «$arg»:\n")
+                        for (h in hits.take(5)) {
+                            val last = (h["lastSeenMs"] as? Long ?: 0L).let { if (it > 0L) fmt.format(java.util.Date(it)) else "غير مسجل" }
+                            val r = when (h["role"]) {
+                                "vip" -> "⭐ VIP"
+                                "staff" -> "👷 موظف"
+                                else -> if (h["alert"] == true) "⚠️ تحذير" else "👤 زبون"
+                            }
+                            sb.appendLine("• ${h["name"]} ($r) — الزيارات: ${h["shots"]} • آخر ظهور: $last")
+                        }
+                        send(sb.toString().trim())
+                    }
+                }, "FlipGuard-FaceSearch").start()
+            }
+            cmd == "/attendance" || cmd == "/حضور" -> runAction("attendance")
+            cmd == "/clear_faces" -> {
+                Thread({
+                    FaceBook.clearAll(ctx)
+                    NodeLink.syncFacesNow()
+                    send("🧹 اتمسحت كل الوشوش والأسماء القديمة من الجهاز والسيرفر، ونقدر نبدأ على نظافة.")
+                }, "FlipGuard-FaceClear").start()
+            }
             text == BTN_MORE || cmd == "/menu" || cmd == "/start" -> sendMenu()
             cmd == "/keys" || text == "الزراير" -> send("⌨️ الزراير السريعة طلعت تحت 👇 (بتختفي بعد ما تدوس، وترجّعها من علامة ⌨️ جنب الكتابة)", keyboard = true)
             text == BTN_VIDEO || cmd == "/clip" -> doClip(arg.toIntOrNull()?.coerceIn(5, 60) ?: 20)
@@ -779,12 +899,56 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             ?: cq.optJSONObject("from")?.optLong("id")?.toString() ?: ""
         val data = cq.optString("data")
         val t = token
-        if (from != chatId || !data.startsWith("m:")) {
+        if (from != chatId) {
+            post(t, "answerCallbackQuery", mapOf("callback_query_id" to id, "text" to "مش مسموح"))
+            return
+        }
+        if (data.startsWith("f:")) {
+            handleFaceCallback(id, data.removePrefix("f:"))
+            return
+        }
+        if (!data.startsWith("m:")) {
             post(t, "answerCallbackQuery", mapOf("callback_query_id" to id, "text" to "مش مسموح"))
             return
         }
         post(t, "answerCallbackQuery", mapOf("callback_query_id" to id))
         runAction(data.removePrefix("m:"))
+    }
+
+    private fun handleFaceCallback(cqId: String, payload: String) {
+        val parts = payload.split(":")
+        val op = parts.getOrNull(0) ?: return
+        Thread({
+            when (op) {
+                "role" -> {
+                    val fn = parts.getOrNull(1) ?: return@Thread
+                    val role = parts.getOrNull(2) ?: return@Thread
+                    val res = FaceBook.setShotRole(ctx, fn, role)
+                    NodeLink.syncFacesNow()
+                    val msg = res["msg"]?.toString() ?: "تم"
+                    post(token, "answerCallbackQuery", mapOf("callback_query_id" to cqId, "text" to msg))
+                    send("✅ $msg")
+                }
+                "ok" -> {
+                    val fn = parts.getOrNull(1) ?: return@Thread
+                    val pid = parts.getOrNull(2) ?: return@Thread
+                    val name = FaceBook.confirmShot(ctx, fn, pid) ?: "الشخص"
+                    NodeLink.syncFacesNow()
+                    post(token, "answerCallbackQuery", mapOf("callback_query_id" to cqId, "text" to "اتثبّتت لـ $name"))
+                    send("✅ تمام، اتضافت اللقطة لبصمة «$name» عشان الدقة تزيد.")
+                }
+                "no" -> {
+                    val fn = parts.getOrNull(1) ?: return@Thread
+                    FaceBook.clearShot(ctx, fn)
+                    post(token, "answerCallbackQuery", mapOf("callback_query_id" to cqId, "text" to "اتفصلت اللقطة"))
+                    send("❌ تمام، فصلت اللقطة دي. اعمل Reply على الصورة بالاسم الصح لو تحب.")
+                }
+                "clip" -> {
+                    post(token, "answerCallbackQuery", mapOf("callback_query_id" to cqId, "text" to "بجهّز الفيديو…"))
+                    doClip(parts.getOrNull(1)?.toIntOrNull()?.coerceIn(5, 60) ?: 15)
+                }
+            }
+        }, "FlipGuard-FaceCb").start()
     }
 
     /** Runs a panel button: either a typed command ("/snap") or one of the panel's own actions. */
@@ -902,6 +1066,21 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                 send("🗣️ تمام، ده الصوت دلوقتي. هيتقال جملة تجربة في المحل…")
                 if (CctvPrefs.allowTalk(ctx)) ShopSpeaker.say(ctx, "أهلاً، ده صوتي الجديد") { why ->
                     if (why != null) send("صوت جيميناي ما اشتغلش: $why")
+                }
+            }
+            key == "attendance" -> {
+                val list = FaceBook.staffAttendanceToday(ctx)
+                if (list.isEmpty()) {
+                    send("👷 مفيش موظفين اتسجّل حضورهم النهارده لسه.\n(صنّف أي شخص كـ «👷 موظف» تحت صورته عشان يظهر هنا)")
+                } else {
+                    val fmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
+                    val sb = StringBuilder("👷 حضور الموظفين النهارده (${label()}):\n")
+                    for (m in list) {
+                        val f = fmt.format(java.util.Date(m["firstMs"] as Long))
+                        val l = fmt.format(java.util.Date(m["lastMs"] as Long))
+                        sb.appendLine("• ${m["name"]}: أول ظهور $f — آخر ظهور $l")
+                    }
+                    send(sb.toString().trim())
                 }
             }
             key == "askhelp" -> send(askHelp())

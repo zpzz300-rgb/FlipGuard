@@ -350,6 +350,12 @@ class FaceCollector(private val ctx: Context) {
     /** File name of the last shot [finishVisit] saved (for FaceBook), or null. */
     var lastSavedName: String? = null
         private set
+    /** True if the last saved shot had a real ML Kit face (not just a head-and-shoulders fallback). */
+    var lastShotWasFace: Boolean = false
+        private set
+    /** Capture timestamp (ms) of the last saved shot. */
+    var lastSavedAtMs: Long = 0L
+        private set
 
     /** Ends the visit: saves the best face (if any) and returns it as JPEG. */
     @Synchronized
@@ -370,7 +376,10 @@ class FaceCollector(private val ctx: Context) {
             val out = ByteArrayOutputStream()
             bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
             val jpeg = out.toByteArray()
-            lastSavedName = save(jpeg, if (shotAt > 0L) shotAt else System.currentTimeMillis())
+            val ts = if (shotAt > 0L) shotAt else System.currentTimeMillis()
+            lastSavedAtMs = ts
+            lastShotWasFace = !fromHeadFallback
+            lastSavedName = save(jpeg, ts)
             android.util.Log.i("FlipGuard", "face saved=$lastSavedName (fallback=$fromHeadFallback)")
             jpeg
         } catch (t: Throwable) {

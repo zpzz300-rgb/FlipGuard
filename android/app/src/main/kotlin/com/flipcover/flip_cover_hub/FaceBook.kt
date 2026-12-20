@@ -44,6 +44,9 @@ object FaceBook {
         val id: String, var name: String, var alert: Boolean, val embs: MutableList<FloatArray>,
         var short: String = "", var visitor: Boolean = false,
         var gid: String = "", var rev: Long = 0L, var pushed: Long = 0L,
+        var role: String = "", var ignored: Boolean = false,
+        var lastSeenMs: Long = 0L, var prevSeenMs: Long = 0L, var lastNotifiedMs: Long = 0L,
+        var firstSeenTodayMs: Long = 0L, var lastSeenTodayMs: Long = 0L, var todayDay: String = "",
     )
     data class Tag(val id: String, val auto: Boolean, val score: Float)
     data class Match(val person: Person, val score: Float)
@@ -90,7 +93,10 @@ object FaceBook {
                     for (j in 0 until ea.length()) embs += toFloats(ea.getJSONArray(j))
                     people[p.getString("id")] = Person(
                         p.getString("id"), p.getString("name"), p.optBoolean("alert", false), embs, p.optString("short", ""),
-                        p.optBoolean("visitor", false), p.optString("gid", ""), p.optLong("rev", 0L), p.optLong("pushed", 0L)
+                        p.optBoolean("visitor", false), p.optString("gid", ""), p.optLong("rev", 0L), p.optLong("pushed", 0L),
+                        p.optString("role", ""), p.optBoolean("ignored", false),
+                        p.optLong("lastSeenMs", 0L), p.optLong("prevSeenMs", 0L), p.optLong("lastNotifiedMs", 0L),
+                        p.optLong("firstSeenTodayMs", 0L), p.optLong("lastSeenTodayMs", 0L), p.optString("todayDay", "")
                     )
                 }
                 o.optJSONObject("dead")?.let { d -> for (k in d.keys()) dead[k] = d.getLong(k) }
@@ -118,6 +124,16 @@ object FaceBook {
             arr.put(JSONObject().apply {
                 put("id", p.id); put("name", p.name); put("alert", p.alert); put("short", p.short); put("visitor", p.visitor)
                 if (p.gid.isNotEmpty()) { put("gid", p.gid); put("rev", p.rev); put("pushed", p.pushed) }
+                if (p.role.isNotEmpty()) put("role", p.role)
+                if (p.ignored) put("ignored", true)
+                if (p.lastSeenMs > 0L) put("lastSeenMs", p.lastSeenMs)
+                if (p.prevSeenMs > 0L) put("prevSeenMs", p.prevSeenMs)
+                if (p.lastNotifiedMs > 0L) put("lastNotifiedMs", p.lastNotifiedMs)
+                if (p.todayDay.isNotEmpty()) {
+                    put("todayDay", p.todayDay)
+                    put("firstSeenTodayMs", p.firstSeenTodayMs)
+                    put("lastSeenTodayMs", p.lastSeenTodayMs)
+                }
                 put("embs", JSONArray().apply { p.embs.forEach { put(toJson(it)) } })
             })
         }
@@ -624,5 +640,204 @@ object FaceBook {
         rejected.remove(fileName)
         if (changed) savePeople(ctx)
         FaceArchive.forget(ctx, fileName)
+    }
+
+    // ---------- Telegram interactive & analytics helpers ----------
+
+    private fun todayStr(nowMs: Long = System.currentTimeMillis()): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(nowMs))
+
+    private fun embedByFileName(ctx: Context, fileName: String): FloatArray? {
+        embCache[fileName]?.let { return it }
+        try {
+            val col = android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            ctx.contentResolver.query(
+                col, arrayOf(android.provider.MediaStore.Images.Media._ID),
+                "${android.provider.MediaStore.Images.Media.DISPLAY_NAME} = ?",
+                arrayOf(fileName), null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val uri = android.content.ContentUris.withAppendedId(col, c.getLong(0))
+                    return embedShot(ctx, fileName, uri.toString())
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return null
+    }
+
+    /** Records a visit timestamp for attendance & "last seen" display. */
+    @Synchronized
+    fun recordVisit(ctx: Context, personId: String, nowMs: Long = System.currentTimeMillis()) {
+        load(ctx)
+        val p = people[personId] ?: return
+        val day = todayStr(nowMs)
+        if (p.lastSeenMs > 0L && nowMs - p.lastSeenMs > 60_000L) {
+            p.prevSeenMs = p.lastSeenMs
+        }
+        p.lastSeenMs = nowMs
+        if (p.todayDay != day) {
+            p.todayDay = day
+            p.firstSeenTodayMs = nowMs
+        }
+        p.lastSeenTodayMs = nowMs
+        savePeople(ctx)
+    }
+
+    @Synchronized
+    fun markNotified(ctx: Context, personId: String, nowMs: Long = System.currentTimeMillis()) {
+        load(ctx)
+        val p = people[personId] ?: return
+        p.lastNotifiedMs = nowMs
+        savePeople(ctx)
+    }
+
+    /** Names a face shot directly from Telegram Reply (using cached or MediaStore embedding) and marks it for server sync. */
+    @Synchronized
+    fun nameShotByFile(ctx: Context, fileName: String, name: String, role: String = "", alert: Boolean? = null): Map<String, Any?> {
+        load(ctx)
+        val clean = name.trim()
+        if (clean.isEmpty()) return mapOf("ok" to false, "msg" to "اكتب اسم بعد الـ Reply")
+        val e = embedByFileName(ctx, fileName)
+            ?: return mapOf("ok" to false, "msg" to "الوش في الصورة دي مش واضح كفاية للحفظ")
+        val named = people.values.firstOrNull { !it.visitor && (it.name == clean || (it.short.isNotBlank() && it.short == clean)) }
+        val cur = tags[fileName]?.let { people[it.id] }?.takeIf { it.visitor }
+        val moved = HashSet<String>()
+        val p: Person
+        if (named != null) {
+            p = named
+            if (cur != null && cur.id != p.id) {
+                p.embs += cur.embs
+                for ((k, t) in tags.entries.toList()) if (t.id == cur.id) { tags[k] = t.copy(id = p.id); moved += k }
+                people.remove(cur.id)
+            }
+        } else if (cur != null) {
+            p = cur
+            p.name = clean
+            p.visitor = false
+            for ((k, t) in tags) if (t.id == p.id) moved += k
+        } else {
+            p = Person("p${nextId++}", clean, alert ?: false, ArrayList()).also { people[it.id] = it }
+        }
+        if (role.isNotEmpty()) p.role = role
+        if (alert != null) p.alert = alert
+        p.ignored = false
+        rejected.remove(fileName)
+        if (p.embs.none { cos(it, e) > 0.999f }) p.embs += e
+        while (p.embs.size > MAX_SAMPLES) p.embs.removeAt(0)
+        tags[fileName] = Tag(p.id, false, 1f)
+        moved += fileName
+        touch(p)
+        saveCache(ctx)
+        savePeople(ctx)
+        rearchive(ctx, moved)
+        return mapOf("ok" to true, "msg" to "اتحفظ باسم «${p.name}»", "id" to p.id, "name" to p.name)
+    }
+
+    /** Sets quick role/alert/ignore from Telegram inline buttons under a face shot. */
+    @Synchronized
+    fun setShotRole(ctx: Context, fileName: String, action: String): Map<String, Any?> {
+        load(ctx)
+        var p = tags[fileName]?.let { people[it.id] }
+        if (p == null) {
+            val e = embedByFileName(ctx, fileName)
+                ?: return mapOf("ok" to false, "msg" to "الوش في اللقطة دي مش واضح كفاية")
+            val autoName = when (action) {
+                "staff" -> "موظف ${nextVisitor++}"
+                "vip" -> "زبون مهم ${nextVisitor++}"
+                "alert" -> "مراقب ${nextVisitor++}"
+                else -> "متجاهل ${nextVisitor++}"
+            }
+            p = Person("p${nextId++}", autoName, action == "alert", ArrayList(), "", false).also { people[it.id] = it }
+            p.embs += e
+            tags[fileName] = Tag(p.id, false, 1f)
+        }
+        when (action) {
+            "vip" -> { p.role = "vip"; p.ignored = false; p.alert = false }
+            "staff" -> { p.role = "staff"; p.ignored = false; p.alert = false }
+            "alert" -> { p.alert = true; p.ignored = false }
+            "ignore" -> { p.ignored = true; p.alert = false }
+        }
+        if (!p.visitor) touch(p)
+        savePeople(ctx)
+        rearchive(ctx, listOf(fileName))
+        val label = when (action) {
+            "vip" -> "⭐ زبون مهم"
+            "staff" -> "👷 موظف"
+            "alert" -> "⚠️ تحذير عند الدخول"
+            "ignore" -> "🙈 تم التجاهل"
+            else -> action
+        }
+        return mapOf("ok" to true, "msg" to "${p.name}: $label", "name" to p.name)
+    }
+
+    /** Confirms a medium-confidence match so the new lighting/angle improves accuracy. */
+    @Synchronized
+    fun confirmShot(ctx: Context, fileName: String, personId: String): String? {
+        load(ctx)
+        val p = people[personId] ?: return null
+        val e = embedByFileName(ctx, fileName) ?: return p.name
+        if (p.embs.none { cos(it, e) > 0.999f }) {
+            p.embs += e
+            while (p.embs.size > MAX_SAMPLES) p.embs.removeAt(0)
+            touch(p)
+        }
+        tags[fileName] = Tag(p.id, false, 1f)
+        rejected.remove(fileName)
+        saveCache(ctx)
+        savePeople(ctx)
+        rearchive(ctx, listOf(fileName))
+        return p.name
+    }
+
+    /** Searches named people by partial name for Telegram `/search`. */
+    @Synchronized
+    fun searchByName(ctx: Context, query: String): List<Map<String, Any?>> {
+        load(ctx)
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return emptyList()
+        return people.values
+            .filter { !it.visitor && (it.name.lowercase().contains(q) || it.short.lowercase().contains(q)) }
+            .map { p ->
+                val shots = tags.filterValues { it.id == p.id }.keys.sortedDescending()
+                mapOf(
+                    "id" to p.id,
+                    "name" to p.name,
+                    "role" to p.role,
+                    "alert" to p.alert,
+                    "shots" to shots.size,
+                    "lastSeenMs" to p.lastSeenMs,
+                    "lastShot" to shots.firstOrNull()
+                )
+            }
+    }
+
+    /** Today's staff attendance (first seen & last seen) for `/attendance` & daily report. */
+    @Synchronized
+    fun staffAttendanceToday(ctx: Context): List<Map<String, Any?>> {
+        load(ctx)
+        val day = todayStr()
+        return people.values
+            .filter { it.role == "staff" && it.todayDay == day && it.firstSeenTodayMs > 0L }
+            .sortedBy { it.firstSeenTodayMs }
+            .map { p ->
+                mapOf("name" to p.name, "firstMs" to p.firstSeenTodayMs, "lastMs" to p.lastSeenTodayMs)
+            }
+    }
+
+    /** Clears all local face people/tags/cache (and marks synced people deleted). */
+    @Synchronized
+    fun clearAll(ctx: Context) {
+        load(ctx)
+        val now = System.currentTimeMillis()
+        for (p in people.values) if (p.gid.isNotEmpty()) dead[p.gid] = now
+        people.clear()
+        tags.clear()
+        embCache.clear()
+        rejected.clear()
+        nextId = 1
+        nextVisitor = 1
+        saveCache(ctx)
+        savePeople(ctx)
     }
 }

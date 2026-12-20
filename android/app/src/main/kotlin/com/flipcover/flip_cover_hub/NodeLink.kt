@@ -259,6 +259,12 @@ object NodeLink {
 
     // ───────────── shared faces ─────────────
 
+    /** Triggers an immediate face-people sync with Supabase in the background. */
+    fun syncFacesNow() {
+        if (!::app.isInitialized || CloudLink.nodeId(app).isEmpty()) return
+        Thread({ try { syncFaces() } catch (_: Throwable) {} }, "FlipGuard-FaceSync").start()
+    }
+
     private fun syncFaces() {
         val p = CloudLink.prefs(app)
         // Push what changed here (in small batches: each person carries up to 24×192 numbers).

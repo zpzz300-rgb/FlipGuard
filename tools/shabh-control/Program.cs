@@ -1664,6 +1664,29 @@ namespace ShabhControl
                     if (got >= 30) break;
                 }
                 if (got > 0 || !silent) Log("فيديوهات " + d.FriendlyName + ": اتنسخ " + got + " فيديو جديد (بدون حذف)");
+                // Auto-pull face shots into Faces\<date>\ alongside Videos.
+                try
+                {
+                    int faceGot = 0;
+                    string faceList = Sh(d, "find /sdcard/Pictures/FlipGuard/Faces -type f -name '*.jpg' 2>/dev/null", 10000);
+                    foreach (string rawF in faceList.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        string rf = rawF.Trim();
+                        if (!rf.StartsWith("/") || !rf.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)) continue;
+                        string fn = Path.GetFileName(rf);
+                        Match fm = Regex.Match(fn, @"(20\d{2})(\d{2})(\d{2})");
+                        string fday = fm.Success ? (fm.Groups[1].Value + "-" + fm.Groups[2].Value + "-" + fm.Groups[3].Value) : "other";
+                        string fdir = Path.Combine(ArchiveDir, Safe(d.FriendlyName), "Faces", fday);
+                        string flocal = Path.Combine(fdir, fn);
+                        if (File.Exists(flocal)) continue;
+                        Directory.CreateDirectory(fdir);
+                        RunCommand(AdbExe, "-s \"" + d.Serial + "\" pull -a \"" + rf + "\" \"" + flocal + "\"", 30000);
+                        if (File.Exists(flocal)) faceGot++;
+                        if (faceGot >= 100) break;
+                    }
+                    if (faceGot > 0) Log("وشوش " + d.FriendlyName + ": اتنسخ " + faceGot + " صورة وش جديدة");
+                }
+                catch { }
                 if (!silent) { try { Process.Start("explorer.exe", Path.Combine(ArchiveDir, Safe(d.FriendlyName), "Videos")); } catch { } }
             });
         }

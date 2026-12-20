@@ -201,7 +201,9 @@ object CctvPrefs {
             "nightPowerSave" to p.getBoolean(KEY_NIGHT_PSM, true),
             "heatScreenOff" to p.getBoolean("prot_heat_screen_off", true),
             "alertPhotoGapMin" to p.getInt("tg_photo_gap_min", 5),
-            "faceTgMode" to (p.getString("tg_face_mode", "daily") ?: "daily"),
+            "faceTgMode" to (p.getString("tg_face_mode", "visit") ?: "visit"),
+            "faceCooldownMin" to p.getInt("tg_face_cooldown_min", 120),
+            "vipGreet" to p.getBoolean("ai_vip_greet", true),
             "remoteEnabled" to p.getBoolean(KEY_REMOTE, true),
             "motionAlert" to p.getBoolean(KEY_MOTION_ALERT, true),
             "alertCooldownSec" to p.getInt(KEY_ALERT_COOLDOWN, 120),
@@ -437,7 +439,9 @@ object CctvPrefs {
 
     // Fewer photos: an alert photo at most every N minutes (texts in between), faces with the daily report.
     fun alertPhotoGapMin(ctx: Context) = prefs(ctx).getInt("tg_photo_gap_min", 5).coerceIn(0, 60)
-    fun faceTgMode(ctx: Context) = prefs(ctx).getString("tg_face_mode", "daily") ?: "daily" // daily | visit
+    fun faceTgMode(ctx: Context) = prefs(ctx).getString("tg_face_mode", "visit") ?: "visit" // daily | visit
+    fun faceCooldownMin(ctx: Context) = prefs(ctx).getInt("tg_face_cooldown_min", 120).coerceIn(0, 720)
+    fun vipGreet(ctx: Context) = prefs(ctx).getBoolean("ai_vip_greet", true)
 
     // Heat: let the screen sleep while warm ("stay awake while charging" is put back afterwards).
     fun heatScreenOff(ctx: Context) = prefs(ctx).getBoolean("prot_heat_screen_off", true)
@@ -532,6 +536,8 @@ object CctvPrefs {
         (map["heatScreenOff"] as? Boolean)?.let { ed.putBoolean("prot_heat_screen_off", it) }
         (map["alertPhotoGapMin"] as? Number)?.let { ed.putInt("tg_photo_gap_min", it.toInt()) }
         (map["faceTgMode"] as? String)?.let { ed.putString("tg_face_mode", it) }
+        (map["faceCooldownMin"] as? Number)?.let { ed.putInt("tg_face_cooldown_min", it.toInt()) }
+        (map["vipGreet"] as? Boolean)?.let { ed.putBoolean("ai_vip_greet", it) }
         (map["remoteEnabled"] as? Boolean)?.let { ed.putBoolean(KEY_REMOTE, it) }
         (map["motionAlert"] as? Boolean)?.let { ed.putBoolean(KEY_MOTION_ALERT, it) }
         (map["alertCooldownSec"] as? Number)?.let { ed.putInt(KEY_ALERT_COOLDOWN, it.toInt()) }

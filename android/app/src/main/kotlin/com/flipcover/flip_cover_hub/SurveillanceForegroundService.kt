@@ -1430,6 +1430,14 @@ class SurveillanceForegroundService : LifecycleService() {
             }
             appendLine("🚨 إنذارات اتبعتت: $alerts")
             appendLine("👤 لقطات وشوش اتحفظت: $faces")
+            val staff = FaceBook.staffAttendanceToday(this@SurveillanceForegroundService)
+            if (staff.isNotEmpty()) {
+                val tf = SimpleDateFormat("HH:mm", Locale.US)
+                appendLine("👷 حضور الموظفين:")
+                for (m in staff) {
+                    appendLine("  • ${m["name"]}: ${tf.format(Date(m["firstMs"] as Long))} ← ${tf.format(Date(m["lastMs"] as Long))}")
+                }
+            }
             appendLine("🎬 مقاطع اتسجلت: $clips")
             if (viewers > 0) appendLine("👁️ مرات فتح البث المباشر: $viewers")
             appendLine()
@@ -1795,7 +1803,7 @@ class SurveillanceForegroundService : LifecycleService() {
         val elapsed = now - visitStartMs
         val sinceFlush = now - lastFaceFlushMs
         val due = when {
-            fc.goodEnough && elapsed >= 8_000L && sinceFlush >= 90_000L -> true
+            fc.goodEnough && elapsed >= 1_500L && sinceFlush >= 15_000L -> true
             elapsed >= 25_000L && sinceFlush >= 45_000L -> true
             seenCount > visitMaxPeople && sinceFlush >= 15_000L -> true
             else -> false
@@ -1828,23 +1836,34 @@ class SurveillanceForegroundService : LifecycleService() {
                     log("face finishVisit: nothing to save (keep=$keepAlive hadAny=$hadAny)")
                     return@execute
                 }
-                // Someone the owner named? (Faces list: write a name under a shot.)
-                val who = fc.lastSavedName?.let { n -> try { FaceBook.identifyNew(this, n, jpeg) } catch (_: Throwable) { null } }
+                val fileName = fc.lastSavedName
+                val who = fileName?.let { n -> try { FaceBook.identifyNew(this, n, jpeg) } catch (_: Throwable) { null } }
+                val nowMs = System.currentTimeMillis()
+                if (who != null) FaceBook.recordVisit(this, who.person.id, nowMs)
                 DailyStats.add(this, DailyStats.FACES)
                 DailyStats.saveFaceThumb(this, jpeg)
                 DailyStats.event(this, "👤", if (who != null) "${who.person.name} دخل" else "اتحفظت لقطة وش")
-                MyCloudUploader.recordTimelineEvent(applicationContext, "face", who?.person?.name ?: "مجهول", System.currentTimeMillis(), null)
-                val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+                MyCloudUploader.recordTimelineEvent(applicationContext, "face", who?.person?.name ?: "مجهول", nowMs, null)
+                val time = SimpleDateFormat("HH:mm", Locale.US).format(Date(nowMs))
                 val label = CctvPrefs.camLabel(this).ifBlank { "FlipGuard" }
                 // "Warn me when he comes in": sent right away, even when faces wait for the evening report.
                 if (who != null && who.person.alert && CctvPrefs.knownAlerts(this) && CctvPrefs.alertsArmed(this) && CctvPrefs.telegramReady(this)) {
                     TelegramBot.asAlarm {
-                        TelegramBot.sendPhoto(
+                        val mid = TelegramBot.sendPhotoId(
                             CctvPrefs.tgToken(this), CctvPrefs.tgChatId(this), jpeg,
                             "⚠️ تحذير: ${who.person.name} دخل $label دلوقتي — $time"
                         )
+                        if (fileName != null) TelegramBot.rememberFaceMessage(this, mid, fileName, who.person.id)
+                        FaceBook.markNotified(this, who.person.id, nowMs)
                     }
                     return@execute
+                }
+                if (who?.person?.ignored == true) return@execute
+                val cooldownMs = CctvPrefs.faceCooldownMin(this) * 60_000L
+                val cooled = who == null || who.person.visitor || (nowMs - who.person.lastNotifiedMs >= cooldownMs)
+                if (!cooled) return@execute
+                if (who != null && who.person.role == "vip" && CctvPrefs.vipGreet(this) && CctvPrefs.allowTalk(this)) {
+                    ShopSpeaker.say(this, "أهلاً وسهلاً يا ${who.person.short.ifBlank { who.person.name }}")
                 }
                 if (!CctvPrefs.faceToTelegram(this) || !CctvPrefs.alertsArmed(this) || !CctvPrefs.telegramReady(this)) return@execute
                 // Daily mode: keep it for the evening report's album instead of a photo per visit.
@@ -1852,10 +1871,24 @@ class SurveillanceForegroundService : LifecycleService() {
                     keepReportFace(jpeg)
                     return@execute
                 }
-                TelegramBot.sendPhoto(
-                    CctvPrefs.tgToken(this), CctvPrefs.tgChatId(this), jpeg,
-                    if (who != null) "👤 ${who.person.name} دخل $label — $time (الزيارة رقم ${FaceBook.shotCount(this, who.person.id)})" else "👤 أوضح لقطة لوش اللي دخل $label — $time"
-                )
+                val count = if (who != null) FaceBook.shotCount(this, who.person.id) else 0
+                val prevText = if (who != null && who.person.prevSeenMs > 0L) {
+                    " • آخر مرة: ${SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date(who.person.prevSeenMs))}"
+                } else ""
+                val lowConf = who != null && !who.person.visitor && who.score < 0.72f
+                val cap = when {
+                    who != null && !who.person.visitor ->
+                        "👤 ${who.person.name} دخل $label — $time (الزيارة رقم $count$prevText)" +
+                            if (lowConf) "\n❓ متأكد إنه ${who.person.name}؟" else ""
+                    who != null && who.person.visitor && count >= 3 ->
+                        "🔁 الزائر ده جه $count مرات في $label — $time ومش متسمّي!\n✏️ اعمل Reply على الصورة دي بالاسم عشان يتحفظ في السيرفر"
+                    else ->
+                        "👤 وش جديد في $label — $time\n✏️ عايز تسمّيه؟ اعمل Reply على الصورة دي بالاسم عشان يتحفظ في السيرفر"
+                }
+                val markup = fileName?.let { TelegramBot.faceButtonsJson(it, who?.person?.id, lowConf) }
+                val mid = TelegramBot.sendPhotoId(CctvPrefs.tgToken(this), CctvPrefs.tgChatId(this), jpeg, cap, replyMarkup = markup)
+                if (fileName != null) TelegramBot.rememberFaceMessage(this, mid, fileName, who?.person?.id)
+                if (who != null) FaceBook.markNotified(this, who.person.id, nowMs)
             }
         } catch (_: Exception) {
         }
