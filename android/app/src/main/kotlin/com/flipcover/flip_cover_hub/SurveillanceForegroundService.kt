@@ -1799,7 +1799,7 @@ class SurveillanceForegroundService : LifecycleService() {
     private fun maybeFlushContinuousVisit(now: Long, seenCount: Int) {
         if (!visitActive) return
         val fc = faces ?: return
-        if (!fc.hasAny) return
+        if (!fc.hasFace) return
         val elapsed = now - visitStartMs
         val sinceFlush = now - lastFaceFlushMs
         val due = when {
@@ -1830,13 +1830,39 @@ class SurveillanceForegroundService : LifecycleService() {
         val fc = faces ?: return
         try {
             aiExecutor.execute {
-                val hadAny = fc.hasAny
-                val jpeg = fc.finishVisit()
-                if (jpeg == null) {
-                    log("face finishVisit: nothing to save (keep=$keepAlive hadAny=$hadAny)")
+                val hadFace = fc.hasFace
+                if (!hadFace) {
+                    fc.finishVisit(requireRealFace = true)
+                    log("face finishVisit: skipped (no clear frontal face)")
                     return@execute
                 }
-                val fileName = fc.lastSavedName
+                // Upgrade to a full-resolution ImageCapture camera photo whenever possible.
+                var jpeg: ByteArray? = null
+                var fileName: String? = null
+                val still = try { captureStillBitmap() } catch (_: Throwable) { null }
+                if (still != null) {
+                    val hi = FaceCollector(applicationContext)
+                    try {
+                        hi.offer(still, lastPeople, lastPeopleAspect)
+                        if (hi.hasFace) {
+                            jpeg = hi.finishVisit(requireRealFace = true)
+                            fileName = hi.lastSavedName
+                        }
+                    } finally {
+                        hi.close()
+                    }
+                }
+                if (jpeg != null) {
+                    // Discard the lower-res preview buffer without saving a duplicate file.
+                    fc.finishVisit(requireRealFace = true)
+                } else {
+                    jpeg = fc.finishVisit(requireRealFace = true)
+                    fileName = fc.lastSavedName
+                }
+                if (jpeg == null) {
+                    log("face finishVisit: nothing to save")
+                    return@execute
+                }
                 val who = fileName?.let { n -> try { FaceBook.identifyNew(this, n, jpeg) } catch (_: Throwable) { null } }
                 val nowMs = System.currentTimeMillis()
                 if (who != null) FaceBook.recordVisit(this, who.person.id, nowMs)

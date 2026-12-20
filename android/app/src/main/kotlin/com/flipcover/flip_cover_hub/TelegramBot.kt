@@ -277,6 +277,9 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
                 })
             } else {
                 rows.put(JSONArray().apply {
+                    put(JSONObject().put("text", "✏️ اكتب اسمه").put("callback_data", "f:askname:$fileName"))
+                })
+                rows.put(JSONArray().apply {
                     put(JSONObject().put("text", "⭐ زبون مهم").put("callback_data", "f:role:$fileName:vip"))
                     put(JSONObject().put("text", "👷 موظف").put("callback_data", "f:role:$fileName:staff"))
                 })
@@ -288,6 +291,11 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
             }
             return JSONObject().put("inline_keyboard", rows).toString()
         }
+
+        @Volatile
+        private var pendingNameFile: String? = null
+        @Volatile
+        private var pendingNameAtMs: Long = 0L
 
         private val faceMsgLock = Any()
 
@@ -612,6 +620,30 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         val text = msg.optString("text").trim()
         if (text.isEmpty()) return
 
+        // Pending face name from "✏️ اكتب اسمه" button -> accept plain text without needing Reply.
+        val pFile = pendingNameFile
+        if (pFile != null && !text.startsWith("/") && System.currentTimeMillis() - pendingNameAtMs < 5 * 60_000L) {
+            pendingNameFile = null
+            var clean = text.trim()
+            var role = ""
+            var alert: Boolean? = null
+            when {
+                clean.endsWith(" موظف") -> { role = "staff"; clean = clean.removeSuffix(" موظف").trim() }
+                clean.endsWith(" vip", true) || clean.endsWith(" مهم") -> { role = "vip"; clean = clean.substringBeforeLast(" ").trim() }
+                clean.endsWith(" تحذير") -> { alert = true; clean = clean.removeSuffix(" تحذير").trim() }
+            }
+            Thread({
+                val res = FaceBook.nameShotByFile(ctx, pFile, clean, role, alert)
+                if (res["ok"] == true) {
+                    NodeLink.syncFacesNow()
+                    send("✅ ${res["msg"]} واترفع للسيرفر — أول ما ييجي تاني هبلّغك على طول!")
+                } else {
+                    send("⚠️ ${res["msg"] ?: "ما قدرتش أحفظ الاسم"}")
+                }
+            }, "FlipGuard-FaceName").start()
+            return
+        }
+
         // Reply on a face photo -> name that person & sync to Supabase immediately.
         val replyId = msg.optJSONObject("reply_to_message")?.optLong("message_id", 0L) ?: 0L
         if (replyId > 0L && !text.startsWith("/")) {
@@ -920,6 +952,13 @@ class TelegramBot(private val ctx: Context, private val handler: Handler) {
         val op = parts.getOrNull(0) ?: return
         Thread({
             when (op) {
+                "askname" -> {
+                    val fn = parts.getOrNull(1) ?: return@Thread
+                    pendingNameFile = fn
+                    pendingNameAtMs = System.currentTimeMillis()
+                    post(token, "answerCallbackQuery", mapOf("callback_query_id" to cqId, "text" to "اكتب الاسم دلوقتي"))
+                    send("✍️ اكتب الاسم دلوقتي في رسالة عادية (مثلاً: ياسر أو ياسر موظف):")
+                }
                 "role" -> {
                     val fn = parts.getOrNull(1) ?: return@Thread
                     val role = parts.getOrNull(2) ?: return@Thread

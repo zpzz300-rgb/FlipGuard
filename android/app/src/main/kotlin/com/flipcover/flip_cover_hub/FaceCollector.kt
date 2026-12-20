@@ -33,9 +33,9 @@ class FaceCollector(private val ctx: Context) {
 
     companion object {
         const val RELATIVE_DIR = "Pictures/FlipGuard/Faces"
-        private const val CROP_MAX = 480
+        private const val CROP_MAX = 720
         /** A head area is enlarged to about this many pixels before the face search. */
-        private const val HEAD_SIDE = 640
+        private const val HEAD_SIDE = 800
 
         /** Today's saved face shots, oldest first: (file name, uri). */
         fun todayShots(ctx: Context): List<Pair<String, android.net.Uri>> {
@@ -169,9 +169,15 @@ class FaceCollector(private val ctx: Context) {
         for (f in faces) {
             val b = f.boundingBox
             val realW = b.width() / up
-            if (realW < 18f || b.height() / up < 18f) continue
+            if (realW < 34f || b.height() / up < 34f) continue
+            // Reject side profiles and heavily tilted heads: only keep clear frontal faces.
+            if (abs(f.headEulerAngleY) > 22f || abs(f.headEulerAngleZ) > 25f) continue
             val crop = cropWithMargin(img, b) ?: continue
             val sharp = sharpness(crop)
+            if (sharp < 55f) {
+                crop.recycle()
+                continue
+            }
             val turn = abs(f.headEulerAngleY).coerceAtMost(60f)
             val tilt = abs(f.headEulerAngleZ).coerceAtMost(60f)
             val frontal = (1f - turn / 70f) * (1f - tilt / 120f)
@@ -359,8 +365,14 @@ class FaceCollector(private val ctx: Context) {
 
     /** Ends the visit: saves the best face (if any) and returns it as JPEG. */
     @Synchronized
-    fun finishVisit(): ByteArray? {
-        val bmp = best ?: bestHead ?: return null
+    fun finishVisit(requireRealFace: Boolean = true): ByteArray? {
+        val bmp = best ?: (if (requireRealFace) null else bestHead) ?: run {
+            bestHead?.recycle()
+            bestHead = null
+            bestHeadArea = 0f
+            bestHeadAt = 0L
+            return null
+        }
         val shotAt = if (best != null) bestAt else bestHeadAt
         val fromHeadFallback = best == null
         best = null
@@ -374,7 +386,7 @@ class FaceCollector(private val ctx: Context) {
         bestHeadAt = 0L
         return try {
             val out = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
+            bmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
             val jpeg = out.toByteArray()
             val ts = if (shotAt > 0L) shotAt else System.currentTimeMillis()
             lastSavedAtMs = ts
