@@ -307,6 +307,28 @@ class ViewerActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun ntfyPost(topic: String, body: String): Int {
+            // Browser/WebView POST sends Origin: github.io which ntfy.sh now rejects (40399).
+            // Native HttpURLConnection omits Origin and succeeds (200) against existing shop cameras.
+            if (!topic.matches(Regex("^[a-zA-Z0-9_-]{8,80}$")) || body.length > 65_536) return -1
+            return try {
+                val conn = (java.net.URL("https://ntfy.sh/$topic").openConnection() as java.net.HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    setRequestProperty("Content-Type", "text/plain; charset=utf-8")
+                }
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                conn.disconnect()
+                code
+            } catch (_: Exception) {
+                0
+            }
+        }
+
+        @JavascriptInterface
         fun toast(msg: String) {
             runOnUiThread { Toast.makeText(this@ViewerActivity, msg.take(120), Toast.LENGTH_SHORT).show() }
         }

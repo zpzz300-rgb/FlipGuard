@@ -830,7 +830,15 @@ function listen() {
 }
 
 async function post(obj) {
-  const res = await fetch(`${NTFY}/${topic}`, { method: 'POST', body: await seal(obj) });
+  const sealed = await seal(obj);
+  // Inside FlipGuard Android WebView, use native POST (no Origin header) so ntfy.sh accepts it.
+  if (inApp && window.FlipGuardApp && typeof FlipGuardApp.ntfyPost === 'function') {
+    const code = FlipGuardApp.ntfyPost(topic, sealed);
+    if (code >= 200 && code < 300) return;
+    if (code > 0) throw new Error('HTTP ' + code);
+    throw new Error('network');
+  }
+  const res = await fetch(`${NTFY}/${topic}`, { method: 'POST', body: sealed });
   if (!res.ok) throw new Error('HTTP ' + res.status);
 }
 
