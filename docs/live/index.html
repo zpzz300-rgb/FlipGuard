@@ -259,6 +259,13 @@
     <h2>📷 الكاميرا نفسها <small id="camNow"></small></h2>
     <div id="zooms" class="zooms"></div>
     <input id="zoomRange" type="range" min="0.5" max="10" step="0.1" value="1" aria-label="زوم الكاميرا">
+    <div id="qualRow" class="zooms" aria-label="جودة التصوير">
+      <button class="btn" data-q="SD">480p</button>
+      <button class="btn" data-q="HD">720p</button>
+      <button class="btn" data-q="boost:8">1080p · 8د</button>
+      <button class="btn" data-q="boost:15">1080p · 15د</button>
+      <button class="btn" data-q="FHD">1080p دائم</button>
+    </div>
     <div class="row3">
       <button id="lensBtn" class="btn">🔄 الكاميرا الأمامية</button>
       <button id="autoLightBtn" class="btn">🌙 نور تلقائي: مقفول</button>
@@ -1093,7 +1100,18 @@ function zf(z) { return (Math.round(z * 10) / 10).toString(); }
 function renderCam(o) {
   camState = o;
   const minZ = o.minZoom || 1, maxZ = o.maxZoom || 1, z = o.zoom || 1;
-  $('camNow').textContent = (o.front ? 'الأمامية' : 'الخلفية') + ' · ' + zf(z) + '×' + (o.dark ? ' · 🌑 المكان ضلمة' : '');
+  const rq = o.recQ === 'FHD' ? '1080p' : o.recQ === 'SD' ? '480p' : o.recQ === 'HD' ? '720p' : '';
+  const bs = Number(o.fhdBoostSec || 0);
+  const qTxt = rq ? ` · ${rq}${bs > 0 ? ` (${Math.ceil(bs / 60)}د)` : ''}` : '';
+  $('camNow').textContent = (o.front ? 'الأمامية' : 'الخلفية') + ' · ' + zf(z) + '×' + qTxt + (o.dark ? ' · 🌑 المكان ضلمة' : '');
+  const qRow = $('qualRow');
+  if (qRow) {
+    for (const qb of qRow.querySelectorAll('button[data-q]')) {
+      const dq = qb.dataset.q;
+      const active = (dq === o.recQ && bs <= 0) || (bs > 0 && dq.startsWith('boost:'));
+      qb.classList.toggle('active', active);
+    }
+  }
   const steps = [0.5, 1, 2, 4, 8].filter((s) => s >= minZ - 0.01 && s <= maxZ + 0.01);
   const box = $('zooms');
   const sig = steps.join(',');
@@ -1209,6 +1227,11 @@ $('lensBtn').onclick = () => {
   if (!confirm(camState.front ? 'ترجع للكاميرا الخلفية؟ التسجيل هيقف ثانيتين وهو بيقلب.' : 'تقلب للكاميرا الأمامية؟ التسجيل هيقف ثانيتين وهو بيقلب.')) return;
   send(camState.front ? 'lens:back' : 'lens:front');
 };
+if ($('qualRow')) {
+  for (const qb of $('qualRow').querySelectorAll('button[data-q]')) {
+    qb.onclick = () => send('qual:' + qb.dataset.q);
+  }
+}
 $('autoLightBtn').onclick = () => { if (camState) send(camState.autoLight ? 'autolight:0' : 'autolight:1'); };
 $('camSave').onclick = () => send('cam:save');
 

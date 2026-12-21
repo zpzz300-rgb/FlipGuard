@@ -103,6 +103,7 @@ object LanRemoteServer {
             .put("frontLens", SurveillanceForegroundService.isFrontLens(app))
             .put("quality", if (SurveillanceForegroundService.isServiceRunning) SurveillanceForegroundService.currentEffectiveQuality else (CctvPrefs.getConfig(app)["quality"] as? String ?: "HD"))
             .put("lockQuality", CctvPrefs.lockQuality(app))
+            .put("fhdBoostSec", SurveillanceForegroundService.boostRemainingSec())
             .put("captureMode", CctvPrefs.captureMode(app))
             .put("screenReady", FlipRemoteAccessibility.instance != null)
             .put("geminiReady", GeminiClient.key(app).isNotEmpty())
@@ -493,9 +494,17 @@ object LanRemoteServer {
                                     sendJson(JSONObject().put("type", "note").put("msg", "🌡️ الحماية الحرارية التلقائية رجعت"))
                                 }
                                 else -> {
-                                    val q = SurveillanceForegroundService.setRemoteQuality(app, sub, lock = true)
-                                    val label = when (q) { "FHD" -> "1080p FHD 🔒"; "SD" -> "480p"; else -> "720p HD 🔒" }
-                                    sendJson(JSONObject().put("type", "note").put("msg", "🎬 اتظبط التصوير على $label"))
+                                    if (sub.startsWith("boost:")) {
+                                        val mins = sub.removePrefix("boost:").toIntOrNull() ?: 0
+                                        val set = SurveillanceForegroundService.setTimedFhdBoost(app, mins)
+                                        val msg = if (set > 0) "🎬 اتشغّل 1080p مؤقتاً لمدة $set دقيقة وهيرجع بعدها تلقائي" else "🎥 رجع للجودة الأساسية (720p HD)"
+                                        sendJson(JSONObject().put("type", "note").put("msg", msg))
+                                    } else {
+                                        SurveillanceForegroundService.setTimedFhdBoost(app, 0)
+                                        val q = SurveillanceForegroundService.setRemoteQuality(app, sub, lock = true)
+                                        val label = when (q) { "FHD" -> "1080p FHD 🔒"; "SD" -> "480p"; else -> "720p HD 🔒" }
+                                        sendJson(JSONObject().put("type", "note").put("msg", "🎬 اتظبط التصوير على $label"))
+                                    }
                                 }
                             }
                             pushStatus()

@@ -142,6 +142,27 @@ class SurveillanceForegroundService : LifecycleService() {
             private set
 
         @Volatile
+        var fhdBoostUntilMs: Long = 0L
+            private set
+
+        fun boostRemainingSec(): Int {
+            val left = fhdBoostUntilMs - System.currentTimeMillis()
+            return if (left > 0L) ((left + 999L) / 1000L).toInt() else 0
+        }
+
+        fun setTimedFhdBoost(context: Context, minutes: Int): Int {
+            if (minutes <= 0) {
+                fhdBoostUntilMs = 0L
+                applyQualitySettings(context)
+                return 0
+            }
+            val clean = minutes.coerceIn(1, 180)
+            fhdBoostUntilMs = System.currentTimeMillis() + clean * 60_000L
+            applyQualitySettings(context)
+            return clean
+        }
+
+        @Volatile
         private var instance: SurveillanceForegroundService? = null
 
         /**
@@ -1969,6 +1990,15 @@ class SurveillanceForegroundService : LifecycleService() {
         val base = cfg["quality"] as? String ?: "HD"
         val fps = (cfg["fps"] as? Int ?: 15).coerceIn(15, 30)
         val lockQ = cfg["lockQuality"] as? Boolean ?: false
+        val now = System.currentTimeMillis()
+        if (fhdBoostUntilMs > now && !isCoolingPause) {
+            currentEffectiveQuality = "FHD"
+            currentEffectiveFps = fps
+            isAdaptiveBoostedNow = true
+            return "FHD" to fps
+        } else if (fhdBoostUntilMs != 0L && now >= fhdBoostUntilMs) {
+            fhdBoostUntilMs = 0L
+        }
         if (lockQ) {
             currentEffectiveQuality = base
             currentEffectiveFps = fps
@@ -2809,6 +2839,13 @@ class SurveillanceForegroundService : LifecycleService() {
         }
 
         if (thermalGuard) updateWarm(thermalStatus, nowMs) else if (thermalWarm) leaveWarm()
+
+        // Timed 1080p boost: revert smoothly when timer ends.
+        if (fhdBoostUntilMs in 1L..System.currentTimeMillis()) {
+            fhdBoostUntilMs = 0L
+            log("boost: timed 1080p ended, reverting to base quality")
+            startHeadlessCameraAfterStop()
+        }
 
         // Adaptive quality: step back down once nobody's been seen for a while, or if heat forced SD meanwhile.
         if (adaptiveBoosted && (CctvPrefs.lockQuality(this) || nowMs - lastPersonMs > ADAPTIVE_HOLD_MS || thermalLow || thermalWarm)) {

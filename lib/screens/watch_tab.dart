@@ -672,7 +672,56 @@ class _WatchTabState extends State<WatchTab> {
                   ActionChip(
                     avatar: const Icon(Icons.hd, size: 16),
                     label: Text(quality == 'FHD' ? '🎬 1080p ✓' : '🎬 1080p'),
-                    onPressed: () => _runOneTap(id, name, 'rmt:surv:qual:FHD', timeoutMs: 10000, label: 'تحويل إلى 1080p'),
+                    onPressed: () async {
+                      final pick = await showModalBottomSheet<String>(
+                        context: context,
+                        builder: (ctx) => Directionality(
+                          textDirection: TextDirection.rtl,
+                          child: SafeArea(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ListTile(
+                                  leading: const Icon(Icons.timer, color: Color(0xFF7C3AED)),
+                                  title: const Text('1080p لمدة 8 دقائق (مؤقت)', style: TextStyle(fontWeight: FontWeight.w700)),
+                                  subtitle: const Text('يرجع تلقائي بعد 8 دقائق عشان الحرارة والباقة'),
+                                  onTap: () => Navigator.pop(ctx, 'rmt:surv:qual:boost:8'),
+                                ),
+                                ListTile(
+                                  leading: const Icon(Icons.timer_outlined, color: Color(0xFF7C3AED)),
+                                  title: const Text('1080p لمدة 15 دقيقة (ربع ساعة)', style: TextStyle(fontWeight: FontWeight.w700)),
+                                  subtitle: const Text('مناسب لتصوير موقف أو حدث في المحل'),
+                                  onTap: () => Navigator.pop(ctx, 'rmt:surv:qual:boost:15'),
+                                ),
+                                ListTile(
+                                  leading: const Icon(Icons.schedule, color: Color(0xFF6D28D9)),
+                                  title: const Text('1080p لمدة 30 دقيقة', style: TextStyle(fontWeight: FontWeight.w700)),
+                                  onTap: () => Navigator.pop(ctx, 'rmt:surv:qual:boost:30'),
+                                ),
+                                ListTile(
+                                  leading: const Icon(Icons.lock, color: Color(0xFF0284C7)),
+                                  title: const Text('1080p دائم (مثبّت)', style: TextStyle(fontWeight: FontWeight.w700)),
+                                  onTap: () => Navigator.pop(ctx, 'rmt:surv:qual:FHD'),
+                                ),
+                                ListTile(
+                                  leading: const Icon(Icons.restore),
+                                  title: const Text('الرجوع إلى 720p HD'),
+                                  onTap: () => Navigator.pop(ctx, 'rmt:surv:qual:HD'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                      if (pick != null) {
+                        await _runOneTap(id, name, pick, timeoutMs: 10000, label: 'ضبط الجودة');
+                      }
+                    },
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.sd, size: 16),
+                    label: Text(quality == 'SD' ? '📱 480p ✓' : '📱 480p'),
+                    onPressed: () => _runOneTap(id, name, 'rmt:surv:qual:SD', timeoutMs: 10000, label: 'تحويل إلى 480p'),
                   ),
                   ActionChip(
                     avatar: const Icon(Icons.sd, size: 16),

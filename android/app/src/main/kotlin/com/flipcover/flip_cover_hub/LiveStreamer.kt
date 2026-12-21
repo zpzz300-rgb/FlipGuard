@@ -644,6 +644,8 @@ class LiveStreamer(ctx: Context, private val host: Host, private val standbyOnly
         st.put("mic", CctvPrefs.liveAudio(app) && CctvPrefs.captureMode(app) != "video")
         st.put("mode", CctvPrefs.captureMode(app))
         st.put("armed", CctvPrefs.alertsArmed(app))
+        st.put("recQ", SurveillanceForegroundService.currentEffectiveQuality)
+        st.put("fhdBoostSec", SurveillanceForegroundService.boostRemainingSec())
         // What this camera version can do, so a newer viewer page only shows working buttons.
         st.put("feat", "siren,say,clips,viewers,again,cam,hqsnap,speed16,lightfx,vol,gvoice,vclip,screen,rmt")
         st.put("screenReady", FlipRemoteAccessibility.instance != null)
@@ -927,6 +929,20 @@ class LiveStreamer(ctx: Context, private val host: Host, private val standbyOnly
                             if (!quiet) tick(s)
                         }
                     }
+                }
+                text.startsWith("qual:") -> {
+                    val sub = text.removePrefix("qual:").trim()
+                    if (sub.startsWith("boost:")) {
+                        val mins = sub.removePrefix("boost:").toIntOrNull() ?: 0
+                        val set = SurveillanceForegroundService.setTimedFhdBoost(app, mins)
+                        sendDc(s, note(if (set > 0) "🎬 اتشغّل 1080p مؤقت لمدة $set دقيقة" else "🎥 رجع للجودة الأساسية"))
+                    } else if (sub in listOf("SD", "HD", "FHD")) {
+                        SurveillanceForegroundService.setTimedFhdBoost(app, 0)
+                        SurveillanceForegroundService.setRemoteQuality(app, sub, lock = (sub == "FHD"))
+                        val lbl = when (sub) { "FHD" -> "1080p"; "SD" -> "480p"; else -> "720p" }
+                        sendDc(s, note("🎬 اتغيّرت الجودة إلى $lbl"))
+                    }
+                    s.tasks += later({ if (live(s)) tick(s) }, 600, TimeUnit.MILLISECONDS)
                 }
                 text.startsWith("zoom:") -> {
                     val z = text.removePrefix("zoom:").toFloatOrNull() ?: return
