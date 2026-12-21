@@ -854,11 +854,14 @@ object MyCloudUploader {
                 }
             }
 
-            val url = "$base/sdk/v2/filesSearch/parents?fields=id,name,mimeType,size,mTime,cTime&limit=200&parentID=${URLEncoder.encode(targetId, "UTF-8")}"
+            val url = "$base/sdk/v2/filesSearch/parents?ids=${URLEncoder.encode(targetId, "UTF-8")}&fields=id,name,mimeType,size,mTime,cTime&limit=200"
             var r = http("GET", url, tok)
+            if (r.code == 400) {
+                r = http("GET", "$base/sdk/v2/filesSearch/parents?ids=${URLEncoder.encode(targetId, "UTF-8")}", tok)
+            }
             if (r.code == 0 || r.code >= 500) {
                 base = discoverDevice(ctx)
-                r = http("GET", "$base/sdk/v2/filesSearch/parents?fields=id,name,mimeType,size,mTime,cTime&limit=200&parentID=${URLEncoder.encode(targetId, "UTF-8")}", tok)
+                r = http("GET", "$base/sdk/v2/filesSearch/parents?ids=${URLEncoder.encode(targetId, "UTF-8")}&fields=id,name,mimeType,size,mTime,cTime&limit=200", tok)
             }
             if (r.code !in 200..299) {
                 return mapOf("ok" to false, "error" to "تعذّر قراءة المجلد (HTTP ${r.code})")
