@@ -508,6 +508,17 @@ object MyCloudUploader {
             val files = j.optJSONArray("files")
             if (files != null && files.length() > 0) return files.getJSONObject(0).optString("id").takeIf { it.isNotBlank() }
         }
+        // Fallback: list parent with ?ids= and match folder name (works across all MCH firmware versions).
+        val lr = http("GET", "$base/sdk/v2/filesSearch/parents?ids=$p&fields=id,name,mimeType&limit=200", tok)
+        if (lr.code in 200..299) {
+            val arr = JSONObject(lr.body).optJSONArray("files") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val f = arr.getJSONObject(i)
+                if (f.optString("name").equals(name, ignoreCase = false) && f.optString("mimeType") == FOLDER_MIME) {
+                    return f.optString("id").takeIf { it.isNotBlank() }
+                }
+            }
+        }
         return null
     }
 
@@ -690,9 +701,11 @@ object MyCloudUploader {
                 .putString(K_LAST_RESULT, if (uploaded > 0) "اترفع وتأكد $uploaded ملف على My Cloud Home" else "مفيش ملفات جديدة للرفع")
                 .putLong(K_LAST_RUN, System.currentTimeMillis())
                 .apply()
+            android.util.Log.i("FlipGuard", "mycloud: uploaded=$uploaded")
         } catch (t: Throwable) {
+            android.util.Log.w("FlipGuard", "mycloud error: ${t.message}")
             p.edit()
-                .putString(K_LAST_RESULT, "تعذّر الرفع: ${t.message?.take(80)}")
+                .putString(K_LAST_RESULT, "تعذّر الرفع: ${t.message?.take(120)}")
                 .putLong(K_LAST_RUN, System.currentTimeMillis())
                 .apply()
             maybeSendRadarAlert(ctx, t.message ?: "فشل الاتصال")
@@ -1201,10 +1214,16 @@ object MyCloudUploader {
         var offset = 0L
         if (uploadUrl == null) {
             val meta = JSONObject().put("name", name).put("parentID", parentId).put("mimeType", "video/mp4").put("size", total).toString()
-            val cr = http("POST", "$base/sdk/v2/files/resumable?resolveNameConflict=true", tok, meta)
+            var cr = http("POST", "$base/sdk/v2/files/resumable?resolveNameConflict=true", tok, meta)
+            if (cr.code !in 200..299) {
+                val boundary = "fgup" + System.currentTimeMillis()
+                val mp = "--$boundary\r\nContent-Type: application/json; charset=utf-8\r\n\r\n$meta\r\n--$boundary--\r\n"
+                cr = http("POST", "$base/sdk/v2/files/resumable?resolveNameConflict=true", tok, mp, "multipart/related; boundary=$boundary")
+            }
             if (cr.code !in 200..299) {
                 pfd.close()
-                throw IllegalStateException("create resumable HTTP ${cr.code}")
+                val hint = cr.body.take(80).replace("\n", " ")
+                throw IllegalStateException("resumable HTTP ${cr.code} $hint".trim())
             }
             fid = cr.headers.entries.firstOrNull { it.key.equals("Location", true) }?.value?.firstOrNull()?.substringAfterLast('/')
                 ?: JSONObject(cr.body).optString("id")

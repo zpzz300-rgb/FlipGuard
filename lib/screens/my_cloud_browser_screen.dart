@@ -294,6 +294,18 @@ class _MyCloudBrowserScreenState extends State<MyCloudBrowserScreen> {
                         ),
                     ],
                   ),
+                  if (((_status['lastResult'] as String?) ?? '').isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        _status['running'] == true ? '⏳ جاري الرفع الآن...' : '${_status['lastResult']}',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: '${_status['lastResult']}'.contains('تعذّر') ? Fg.warn : Fg.soft,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
                   const SizedBox(height: 6),
                   Wrap(
                     spacing: 6,
@@ -303,6 +315,9 @@ class _MyCloudBrowserScreenState extends State<MyCloudBrowserScreen> {
                         onPressed: () async {
                           await _bridge.myCloudUploadNow();
                           _snack('⚡ بدأ الرفع الفوري للكلاود هوم...');
+                          Future.delayed(const Duration(seconds: 3), () {
+                            if (mounted) _load();
+                          });
                         },
                         icon: const Icon(Icons.cloud_upload, size: 16),
                         label: Text(pending > 0 ? 'ارفع الآن ($pending)' : 'ارفع الآن', style: const TextStyle(fontSize: 12)),
