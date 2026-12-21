@@ -5,8 +5,8 @@ import '../services/hub_bridge.dart';
 
 /// Multi-Camera Synchronized DVR Playback ("مراجعة DVR متعددة الكاميرات"):
 /// Plays up to 4 cameras simultaneously (e.g. Flip + S10+ from My Cloud Home or local),
-/// with synchronized timelines so scrubbing/seeking one seeks all together,
-/// and tap-to-enlarge / minimize any camera just like a hardware DVR.
+/// with synchronized timelines, event markers, per-cam audio, smart skip idle,
+/// auto-advance, and tap-to-enlarge / minimize any camera like a hardware DVR.
 class MultiDvrScreen extends StatefulWidget {
   const MultiDvrScreen({super.key});
 
@@ -34,14 +34,16 @@ class _CamTrack {
   final String label;
   final Color color;
   final Map<String, List<_DvrClip>> byDay = {};
+  final Map<String, List<int>> eventsByDay = {};
   int? vid;
   int curClipIdx = -1;
   int vw = 0, vh = 0;
   bool opening = false;
   bool hasSignal = false;
+  bool muted = true;
   String? statusNote;
 
-  _CamTrack({required this.label, required this.color});
+  _CamTrack({required this.label, required this.color, this.muted = true});
 }
 
 class _MultiDvrScreenState extends State<MultiDvrScreen> {
@@ -62,11 +64,12 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
   bool _loading = true;
   String? _loadError;
 
-  int _clockMs = 12 * 3600 * 1000; // current synchronized clock position (ms since midnight)
+  int _clockMs = 12 * 3600 * 1000;
   bool _playing = true;
   bool _syncLock = true;
+  bool _skipIdle = true;
   double _speed = 1.0;
-  int? _expandedIdx; // null = grid, 0..3 = enlarged single camera
+  int? _expandedIdx;
   bool _dragging = false;
   int _dragMs = 0;
   Timer? _poll;
@@ -108,10 +111,10 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
     final tracks = <_CamTrack>[];
     final allDays = <String>{};
 
-    // 1) Local device clips
+    // 1) Local device clips + face/event markers
     try {
       final local = await _bridge.getRecentMedia(kind: 'video', limit: 600);
-      final t = _CamTrack(label: 'هذا الجهاز', color: _colors[0]);
+      final t = _CamTrack(label: 'هذا الجهاز', color: _colors[0], muted: false);
       for (final m in local) {
         if (m['isVideo'] != true) continue;
         final name = (m['name'] as String?) ?? '';
@@ -141,7 +144,11 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
           final place = (folder['name'] as String?) ?? 'كاميرا';
           final placeId = (folder['id'] as String?) ?? '';
           if (placeId.isEmpty || place.startsWith('00_')) continue;
-          final cam = _CamTrack(label: place, color: _colors[tracks.length % _colors.length]);
+          final cam = _CamTrack(
+            label: place,
+            color: _colors[tracks.length % _colors.length],
+            muted: tracks.isNotEmpty,
+          );
           await _collectCloudClips(placeId, cam, allDays, depth: 0);
           if (cam.byDay.isNotEmpty && tracks.length < 4) tracks.add(cam);
         }
@@ -169,7 +176,6 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
     });
 
     if (tracks.isNotEmpty && sortedDays.isNotEmpty) {
-      // Start at the latest recorded clip start time of the first camera
       final day = sortedDays.first;
       int startClock = 12 * 3600 * 1000;
       for (final c in tracks) {
@@ -208,6 +214,13 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
           durMs: 30 * 60_000,
         ));
         allDays.add(day);
+      } else if (!isDir && name.startsWith('FACE_') && name.endsWith('.jpg')) {
+        final m = RegExp(r'FACE_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})').firstMatch(name);
+        if (m != null) {
+          final day = '${m.group(1)}-${m.group(2)}-${m.group(3)}';
+          final evMs = ((int.parse(m.group(4)!) * 60 + int.parse(m.group(5)!)) * 60 + int.parse(m.group(6)!)) * 1000;
+          cam.eventsByDay.putIfAbsent(day, () => []).add(evMs);
+        }
       }
     }
   }
@@ -216,7 +229,6 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
     _poll?.cancel();
     _poll = Timer.periodic(const Duration(milliseconds: 500), (_) async {
       if (!mounted || _dragging || _cams.isEmpty || _days.isEmpty) return;
-      // Advance clock from the primary active camera (or expanded camera)
       final masterIdx = _expandedIdx ?? 0;
       if (masterIdx < _cams.length) {
         final master = _cams[masterIdx];
@@ -224,10 +236,20 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
           final st = await _ch.invokeMethod<Map>('getState', {'id': master.vid});
           if (st != null && mounted) {
             final pos = (st['posMs'] as num?)?.toInt() ?? 0;
+            final dur = (st['durMs'] as num?)?.toInt() ?? 0;
+            final ended = st['ended'] == true || (dur > 1000 && pos >= dur - 600);
             final day = _days[_dayIx];
             final clips = master.byDay[day] ?? const [];
             if (master.curClipIdx >= 0 && master.curClipIdx < clips.length) {
-              setState(() => _clockMs = (clips[master.curClipIdx].startMs + pos).clamp(0, _dayMs - 1));
+              final nextClock = (clips[master.curClipIdx].startMs + pos).clamp(0, _dayMs - 1);
+              setState(() => _clockMs = nextClock);
+              // Auto-advance or smart skip idle to next clip when current clip finishes
+              if (ended && _playing) {
+                final nextStart = _findNextClipStart(day, nextClock + 1500);
+                if (nextStart != null) {
+                  await _seekAllToClock(nextStart);
+                }
+              }
             }
           }
         }
@@ -235,11 +257,31 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
     });
   }
 
+  int? _findNextClipStart(String day, int afterMs) {
+    int? earliest;
+    for (final c in _cams) {
+      for (final clip in (c.byDay[day] ?? const <_DvrClip>[])) {
+        if (clip.startMs >= afterMs && (earliest == null || clip.startMs < earliest)) {
+          earliest = clip.startMs;
+          break;
+        }
+      }
+    }
+    return earliest;
+  }
+
   Future<void> _seekAllToClock(int targetMs) async {
     if (_days.isEmpty) return;
-    final clamped = targetMs.clamp(0, _dayMs - 1);
-    setState(() => _clockMs = clamped);
+    int clamped = targetMs.clamp(0, _dayMs - 1);
     final day = _days[_dayIx];
+    if (_skipIdle) {
+      final anyHere = _cams.any((c) => (c.byDay[day] ?? const []).any((cl) => clamped >= cl.startMs && clamped <= cl.endMs));
+      if (!anyHere) {
+        final next = _findNextClipStart(day, clamped);
+        if (next != null) clamped = next;
+      }
+    }
+    setState(() => _clockMs = clamped);
     await Future.wait(_cams.map((cam) => _seekCamToClock(cam, day, clamped)));
   }
 
@@ -253,9 +295,7 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
       }
     }
     if (idx < 0) {
-      if (cam.vid != null) {
-        await _ch.invokeMethod('pause', {'id': cam.vid});
-      }
+      if (cam.vid != null) await _ch.invokeMethod('pause', {'id': cam.vid});
       if (mounted) {
         setState(() {
           cam.curClipIdx = -1;
@@ -304,6 +344,7 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
       cam.curClipIdx = idx;
       cam.hasSignal = true;
       cam.statusNote = null;
+      await _ch.invokeMethod('setVolume', {'id': vid, 'volume': cam.muted ? 0.0 : 1.0});
       await _ch.invokeMethod('setSpeed', {'id': vid, 'speed': _speed});
       if (offsetMs > 1000) {
         await _ch.invokeMethod('seekTo', {'id': vid, 'ms': offsetMs, 'exact': false});
@@ -312,6 +353,15 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
       if (mounted) setState(() {});
     } finally {
       cam.opening = false;
+    }
+  }
+
+  Future<void> _toggleMute(int idx) async {
+    final cam = _cams[idx];
+    final nextMuted = !cam.muted;
+    setState(() => cam.muted = nextMuted);
+    if (cam.vid != null) {
+      await _ch.invokeMethod('setVolume', {'id': cam.vid, 'volume': nextMuted ? 0.0 : 1.0});
     }
   }
 
@@ -336,6 +386,16 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
     }
   }
 
+  void _copySyncTimestamp() {
+    final day = _days.isEmpty ? '' : _days[_dayIx];
+    final summary = '$day ${_fmtClock(_clockMs)} — ' +
+        _cams.map((c) => '${c.label}: ${c.hasSignal ? "متاح" : "فراغ"}').join(' | ');
+    Clipboard.setData(ClipboardData(text: summary));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('📋 تم نسخ توقيت المراجعة: $summary')),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final day = _days.isEmpty ? '' : _days[_dayIx];
@@ -344,14 +404,14 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
       appBar: AppBar(
         backgroundColor: const Color(0xFF111827),
         foregroundColor: Colors.white,
-        title: const Text('🎬 مراجعة DVR متزامنة', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+        title: const Text('🎬 مراجعة DVR متزامنة', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
         actions: [
           if (_days.isNotEmpty)
             DropdownButton<int>(
               value: _dayIx,
               dropdownColor: const Color(0xFF1F2937),
               underline: const SizedBox.shrink(),
-              style: const TextStyle(color: Colors.white, fontSize: 13),
+              style: const TextStyle(color: Colors.white, fontSize: 12),
               items: List.generate(_days.length, (i) => DropdownMenuItem(value: i, child: Text(_days[i]))),
               onChanged: (v) async {
                 if (v == null) return;
@@ -360,6 +420,11 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
                 await _seekAllToClock(first);
               },
             ),
+          IconButton(
+            tooltip: _skipIdle ? 'تخطي الفراغات شغال' : 'تخطي الفراغات مقفول',
+            icon: Icon(Icons.skip_next_rounded, color: _skipIdle ? Colors.amber : Colors.grey),
+            onPressed: () => setState(() => _skipIdle = !_skipIdle),
+          ),
           IconButton(
             tooltip: _syncLock ? 'المزامنة شغالة' : 'مزامنة مفصولة',
             icon: Icon(_syncLock ? Icons.link : Icons.link_off, color: _syncLock ? const Color(0xFF22C55E) : Colors.grey),
@@ -378,7 +443,6 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
                 )
               : Column(
                   children: [
-                    // DVR Video Grid (tap any camera to enlarge / minimize)
                     Expanded(
                       child: _expandedIdx != null && _expandedIdx! < _cams.length
                           ? _buildCamTile(_cams[_expandedIdx!], _expandedIdx!, expanded: true)
@@ -394,7 +458,6 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
                               itemBuilder: (_, i) => _buildCamTile(_cams[i], i, expanded: false),
                             ),
                     ),
-                    // Synchronized Multi-Timeline + DVR Transport Bar
                     _buildTimelinePanel(day),
                   ],
                 ),
@@ -450,6 +513,15 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
                     ),
                   ),
                   const Spacer(),
+                  GestureDetector(
+                    onTap: () => _toggleMute(idx),
+                    child: Container(
+                      padding: const EdgeInsets.all(4),
+                      margin: const EdgeInsets.only(right: 6),
+                      decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(6)),
+                      child: Icon(cam.muted ? Icons.volume_off : Icons.volume_up, color: cam.muted ? Colors.white54 : Colors.amber, size: 16),
+                    ),
+                  ),
                   Container(
                     padding: const EdgeInsets.all(4),
                     decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(6)),
@@ -474,25 +546,24 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
         children: [
           Row(
             children: [
-              Text(_fmtClock(displayMs), style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold, fontFeatures: [FontFeature.tabularFigures()])),
-              const SizedBox(width: 10),
-              Text(_syncLock ? '🔗 مزامنة الكل' : '🔓 منفصل', style: TextStyle(color: _syncLock ? const Color(0xFF22C55E) : Colors.amber, fontSize: 12)),
+              Text(_fmtClock(displayMs), style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold, fontFeatures: [FontFeature.tabularFigures()])),
+              const SizedBox(width: 8),
+              IconButton(onPressed: _copySyncTimestamp, icon: const Icon(Icons.copy_all, color: Colors.white70, size: 18), tooltip: 'نسخ التوقيت'),
               const Spacer(),
-              IconButton(onPressed: () => _seekAllToClock(_clockMs - 60_000), icon: const Icon(Icons.fast_rewind, color: Colors.white70, size: 20), tooltip: '-1 دقيقة'),
+              IconButton(onPressed: () => _seekAllToClock(_clockMs - 60_000), icon: const Icon(Icons.fast_rewind, color: Colors.white70, size: 20)),
               IconButton(onPressed: () => _seekAllToClock(_clockMs - 10_000), icon: const Icon(Icons.replay_10, color: Colors.white, size: 22)),
               IconButton(
                 onPressed: _togglePlay,
                 icon: Icon(_playing ? Icons.pause_circle_filled : Icons.play_circle_filled, color: const Color(0xFF22C55E), size: 36),
               ),
               IconButton(onPressed: () => _seekAllToClock(_clockMs + 10_000), icon: const Icon(Icons.forward_10, color: Colors.white, size: 22)),
-              IconButton(onPressed: () => _seekAllToClock(_clockMs + 60_000), icon: const Icon(Icons.fast_forward, color: Colors.white70, size: 20), tooltip: '+1 دقيقة'),
+              IconButton(onPressed: () => _seekAllToClock(_clockMs + 60_000), icon: const Icon(Icons.fast_forward, color: Colors.white70, size: 20)),
               TextButton(
                 onPressed: _cycleSpeed,
                 child: Text('${_speed.toInt()}x', style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold)),
               ),
             ],
           ),
-          // Separate timeline bar per camera — dragging any bar scrubs all cameras in sync!
           for (int i = 0; i < _cams.length; i++) _buildTrackBar(_cams[i], i, day, displayMs),
         ],
       ),
@@ -501,6 +572,7 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
 
   Widget _buildTrackBar(_CamTrack cam, int idx, String day, int displayMs) {
     final clips = cam.byDay[day] ?? const [];
+    final events = cam.eventsByDay[day] ?? const [];
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 3),
       child: Row(
@@ -547,7 +619,7 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
                     height: 20,
                     decoration: BoxDecoration(color: const Color(0xFF1F2937), borderRadius: BorderRadius.circular(4)),
                     child: CustomPaint(
-                      painter: _TrackPainter(clips: clips, color: cam.color, clockMs: displayMs, dayMs: _dayMs),
+                      painter: _TrackPainter(clips: clips, events: events, color: cam.color, clockMs: displayMs, dayMs: _dayMs),
                     ),
                   ),
                 );
@@ -562,11 +634,12 @@ class _MultiDvrScreenState extends State<MultiDvrScreen> {
 
 class _TrackPainter extends CustomPainter {
   final List<_DvrClip> clips;
+  final List<int> events;
   final Color color;
   final int clockMs;
   final int dayMs;
 
-  _TrackPainter({required this.clips, required this.color, required this.clockMs, required this.dayMs});
+  _TrackPainter({required this.clips, required this.events, required this.color, required this.clockMs, required this.dayMs});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -576,10 +649,15 @@ class _TrackPainter extends CustomPainter {
       final r = (c.endMs / dayMs) * size.width;
       canvas.drawRect(Rect.fromLTRB(l, 2, (r - l < 2 ? l + 2 : r), size.height - 2), segPaint);
     }
+    final evPaint = Paint()..color = const Color(0xFFFACC15);
+    for (final ev in events) {
+      final x = (ev / dayMs) * size.width;
+      canvas.drawRect(Rect.fromLTRB(x - 1, 0, x + 1, 5), evPaint);
+    }
     final cx = (clockMs / dayMs) * size.width;
     canvas.drawLine(Offset(cx, 0), Offset(cx, size.height), Paint()..color = Colors.white..strokeWidth = 2);
   }
 
   @override
-  bool shouldRepaint(covariant _TrackPainter old) => old.clockMs != clockMs || old.clips != clips;
+  bool shouldRepaint(covariant _TrackPainter old) => old.clockMs != clockMs || old.clips != clips || old.events != events;
 }

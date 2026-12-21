@@ -16,7 +16,15 @@ class ProvisionReceiver : BroadcastReceiver() {
             val cfg = mutableMapOf<String, Any?>()
             intent?.getStringExtra("tgToken")?.trim()?.takeIf { it.isNotEmpty() }?.let { cfg["tgToken"] = it }
             intent?.getStringExtra("tgChatId")?.trim()?.takeIf { it.isNotEmpty() }?.let { cfg["tgChatId"] = it }
-            intent?.getStringExtra("camLabel")?.trim()?.takeIf { it.isNotEmpty() }?.let { cfg["camLabel"] = it }
+            val b64Label = intent?.getStringExtra("camLabelB64")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                try { String(android.util.Base64.decode(it, android.util.Base64.DEFAULT), Charsets.UTF_8).trim() } catch (_: Throwable) { null }
+            }
+            val label = b64Label ?: intent?.getStringExtra("camLabel")?.trim()?.takeIf { it.isNotEmpty() }
+            label?.let {
+                cfg["camLabel"] = it
+                CloudLink.prefs(context).edit().putString("place", it).remove("live_sent").apply()
+                CloudLink.beatSoon()
+            }
             intent?.getStringExtra("quality")?.trim()?.takeIf { it in listOf("SD", "HD", "FHD") }?.let { cfg["quality"] = it }
             if (intent?.hasExtra("faceShots") == true) cfg["faceShots"] = intent.getBooleanExtra("faceShots", true)
             else cfg["faceShots"] = true
