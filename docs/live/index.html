@@ -883,9 +883,11 @@ async function connect() {
     if (myPc !== pc) return;
     listen();
     await post({ v: 'FG1', t: 'offer', sid, sdp: pc.localDescription.sdp, ts: Date.now(), dev: devName(), prev: prevSid });
-    loadPresence().then(() => {
-      if (presence && !presence.on && pc && !pc.currentRemoteDescription && !retryAt) show('connecting', 'بيتصل بالكاميرا...' + presenceText());
-    });
+    if (!mini) {
+      loadPresence().then(() => {
+        if (presence && !presence.on && pc && !pc.currentRemoteDescription && !retryAt) show('connecting', 'بيتصل بالكاميرا...' + presenceText());
+      });
+    }
     answerTimer = setTimeout(() => {
       if (pc && !pc.currentRemoteDescription) {
         const why = presenceText();
@@ -894,7 +896,16 @@ async function connect() {
       }
     }, 25000);
   } catch (e) {
-    reconnect(navigator.onLine === false ? 'مفيش نت على الموبايل ده.' : 'حصلت مشكلة في الاتصال.');
+    const em = String(e && e.message || '');
+    const is429 = em.includes('429');
+    reconnect(
+      navigator.onLine === false
+        ? 'مفيش نت على الموبايل ده.'
+        : is429
+          ? 'ضغط مؤقت على السيرفر (429). بيعيد لوحده...'
+          : 'حصلت مشكلة في الاتصال' + (em ? ' (' + em.slice(0, 24) + ')' : '.'),
+      is429 ? 15000 : null
+    );
   }
 }
 

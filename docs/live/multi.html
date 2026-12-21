@@ -15,10 +15,10 @@
     height: 100dvh; display: flex; flex-direction: column; overflow: hidden;
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
-  header { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
-  h1 { margin: 0; font-size: 19px; flex: 1; }
-  .back { height: 44px; min-width: 52px; padding: 0 12px; border-radius: 12px; border: 1px solid #243041; background: #141b22; color: #eef3f8; font-size: 17px; font-weight: 700; cursor: pointer; }
-  .hint { font-size: 13px; color: #93a1b3; }
+  header { display: flex; align-items: center; gap: 8px; padding: 8px 10px; min-width: 0; }
+  h1 { margin: 0; font-size: 15px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .back { height: 38px; min-width: 44px; padding: 0 10px; border-radius: 10px; border: 1px solid #243041; background: #141b22; color: #eef3f8; font-size: 14px; font-weight: 700; cursor: pointer; white-space: nowrap; flex: none; }
+  .hint { display: none; }
   #grid { flex: 1; min-height: 0; display: grid; gap: 6px; padding: 0 6px 6px; }
   .cell { position: relative; min-height: 0; background: #000; border: 1px solid #243041; border-radius: 14px; overflow: hidden; }
   .cell iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #000; }
@@ -29,9 +29,8 @@
 <body>
 <header>
   <button id="back" class="back" aria-label="رجوع للتطبيق">→ رجوع</button>
-  <h1>📺 شاشة DVR — كل الكاميرات</h1>
-  <span id="count" class="hint"></span>
-  <button id="reloadAll" class="back" aria-label="تحديث الكل" style="font-size:14px">🔄 تحديث الكل</button>
+  <h1 id="title">📺 DVR — كل الكاميرات</h1>
+  <button id="reloadAll" class="back" aria-label="تحديث الكل">🔄 تحديث</button>
 </header>
 <div id="grid"></div>
 <script>
@@ -88,9 +87,11 @@ window.cleanup = () => {
   }
 };
 document.getElementById('reloadAll').onclick = () => {
-  for (const c of cells) {
-    try { c.frame.contentWindow.postMessage({ fg: 'reconnect' }, location.origin); } catch (e) {}
-  }
+  cells.forEach((c, idx) => {
+    setTimeout(() => {
+      try { c.frame.contentWindow.postMessage({ fg: 'reconnect' }, location.origin); } catch (e) {}
+    }, idx * 900);
+  });
 };
 window.addEventListener('pagehide', () => window.cleanup());
 
@@ -107,23 +108,24 @@ document.getElementById('back').onclick = () => {
 };
 
 const list = readList();
-const countEl = document.getElementById('count');
-if (countEl) countEl.textContent = list.length ? `${list.length} كاميرات • دوس على أي كاميرا تكبّرها` : '';
+const titleEl = document.getElementById('title');
+if (titleEl && list.length) titleEl.textContent = `📺 DVR (${list.length}) — دوس تكبّر`;
 if (!list.length) {
   grid.append(Object.assign(document.createElement('div'), { className: 'empty', textContent: 'مفيش كاميرات. ارجع للتطبيق وضيف كاميرا الأول.' }));
 } else {
   const app = qs.get('app') === '1' ? '&app=1' : '';
-  for (const item of list) {
+  list.forEach((item, idx) => {
     const el = document.createElement('div');
     el.className = 'cell';
     const frame = document.createElement('iframe');
     frame.title = item.n || 'FlipGuard';
     frame.allow = 'microphone; autoplay; fullscreen; screen-wake-lock';
-    frame.src = `./index.html?mini=1${app}#${item.h}`;
+    // Stagger connections so ntfy.sh doesn't rate-limit 4 simultaneous offers from one IP.
+    setTimeout(() => { frame.src = `./index.html?mini=1${app}#${item.h}`; }, idx * 1200);
     el.append(frame);
     grid.append(el);
     cells.push({ el, frame });
-  }
+  });
   layout();
   addEventListener('resize', layout);
   // Leaving the app keeps the grid in a small floating window.
