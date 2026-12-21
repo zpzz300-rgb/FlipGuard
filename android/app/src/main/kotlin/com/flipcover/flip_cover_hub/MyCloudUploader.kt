@@ -1080,7 +1080,7 @@ object MyCloudUploader {
     private fun uploadBytesResumable(base: String, tok: String, parentId: String, name: String, mime: String, data: ByteArray): String? {
         val total = data.size.toLong()
         if (total <= 0L) return null
-        val meta = JSONObject().put("name", name).put("parentID", parentId).put("mimeType", mime).put("size", total).toString()
+        val meta = JSONObject().put("name", name).put("parentID", parentId).put("mimeType", mime).toString()
         val cr = http("POST", "$base/sdk/v2/files/resumable?resolveNameConflict=true", tok, meta)
         if (cr.code !in 200..299) return null
         val fid = cr.headers.entries.firstOrNull { it.key.equals("Location", true) }?.value?.firstOrNull()?.substringAfterLast('/')
@@ -1111,7 +1111,7 @@ object MyCloudUploader {
     private fun uploadLocalFileResumable(base: String, tok: String, parentId: String, name: String, mime: String, file: File): Pair<String?, Long> {
         val total = file.length()
         if (total <= 0L) return null to 0L
-        val meta = JSONObject().put("name", name).put("parentID", parentId).put("mimeType", mime).put("size", total).toString()
+        val meta = JSONObject().put("name", name).put("parentID", parentId).put("mimeType", mime).toString()
         val cr = http("POST", "$base/sdk/v2/files/resumable?resolveNameConflict=true", tok, meta)
         if (cr.code !in 200..299) return null to 0L
         val fid = cr.headers.entries.firstOrNull { it.key.equals("Location", true) }?.value?.firstOrNull()?.substringAfterLast('/')
@@ -1213,7 +1213,7 @@ object MyCloudUploader {
         var fid = uploadUrl?.substringAfter("/sdk/v2/files/")?.substringBefore("/") ?: ""
         var offset = 0L
         if (uploadUrl == null) {
-            val meta = JSONObject().put("name", name).put("parentID", parentId).put("mimeType", "video/mp4").put("size", total).toString()
+            val meta = JSONObject().put("name", name).put("parentID", parentId).put("mimeType", "video/mp4").toString()
             var cr = http("POST", "$base/sdk/v2/files/resumable?resolveNameConflict=true", tok, meta)
             if (cr.code !in 200..299) {
                 val boundary = "fgup" + System.currentTimeMillis()
