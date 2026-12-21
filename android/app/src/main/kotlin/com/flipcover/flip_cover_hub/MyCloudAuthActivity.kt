@@ -107,6 +107,8 @@ class MyCloudAuthActivity : Activity() {
                     .put("client_id", MyCloudUploader.CLIENT_ID)
                     .put("code", code)
                     .put("redirect_uri", MyCloudUploader.REDIRECT_URI)
+                    .put("audience", "mycloud.com")
+                    .put("scope", "openid offline_access")
                     .toString()
                 val c = URL("http://$localIp/proxy/account/oauth/token").openConnection() as HttpURLConnection
                 c.requestMethod = "POST"

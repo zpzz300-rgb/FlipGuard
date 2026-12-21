@@ -397,6 +397,8 @@ object MyCloudUploader {
             .put("grant_type", "refresh_token")
             .put("client_id", CLIENT_ID)
             .put("refresh_token", ref)
+            .put("audience", "mycloud.com")
+            .put("scope", "openid offline_access")
             .toString()
         val r = http("POST", "$AUTH_BASE/oauth/token", null, payload)
         if (r.code in 200..299) {
@@ -416,10 +418,35 @@ object MyCloudUploader {
         return access
     }
 
+    private fun jwtSub(token: String): String {
+        return try {
+            val parts = token.split('.')
+            if (parts.size < 2) return ""
+            val bytes = android.util.Base64.decode(parts[1], android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
+            JSONObject(String(bytes, Charsets.UTF_8)).optString("sub", "")
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     private fun discoverDevice(ctx: Context): String {
         val tok = validToken(ctx) ?: throw IllegalStateException("سجّل دخول My Cloud Home الأول")
-        val r = http("GET", KEYSTONE_DEVICES, tok)
-        if (r.code !in 200..299) throw IllegalStateException("تعذر قراءة أجهزة My Cloud (${r.code})")
+        val sub = jwtSub(tok)
+        val urls = mutableListOf<String>()
+        if (sub.isNotBlank()) {
+            urls += "https://prod.wdckeystone.com/device/v1/user/${URLEncoder.encode(sub, "UTF-8")}"
+        }
+        urls += KEYSTONE_DEVICES
+        var r: Resp? = null
+        for (u in urls) {
+            val resp = http("GET", u, tok)
+            r = resp
+            if (resp.code in 200..299) break
+        }
+        if (r == null || r.code !in 200..299) {
+            val hint = r?.body?.take(80)?.replace("\n", " ") ?: ""
+            throw IllegalStateException("تعذر قراءة أجهزة My Cloud (${r?.code ?: 0}) $hint".trim())
+        }
         val root = JSONObject(r.body)
         val arr = root.optJSONArray("data") ?: JSONArray()
         for (i in 0 until arr.length()) {
