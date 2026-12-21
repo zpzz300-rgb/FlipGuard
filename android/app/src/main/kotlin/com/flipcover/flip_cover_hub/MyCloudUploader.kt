@@ -836,11 +836,7 @@ object MyCloudUploader {
             }
             val targetId = when {
                 !folderId.isNullOrBlank() -> folderId
-                filter != "all" || query.isNotBlank() -> {
-                    // Use FlipGuard/<Place> root for smart filtered/search browsing
-                    ensurePlaceRoot(ctx, base, tok)
-                }
-                else -> ensurePlaceRoot(ctx, base, tok)
+                else -> try { ensurePlaceRoot(ctx, base, tok) } catch (_: Throwable) { "root" }
             }
 
             // If a filter or search query is active, also leverage local+cloud index for fast instant results across folders

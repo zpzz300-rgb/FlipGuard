@@ -8,6 +8,7 @@ import 'screens/controls_tab.dart';
 import 'screens/day_player_screen.dart';
 import 'screens/faces_screen.dart';
 import 'screens/gallery_tab.dart';
+import 'screens/my_cloud_browser_screen.dart';
 import 'screens/onboarding_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/scheduler_tab.dart';
@@ -1007,6 +1008,18 @@ class _CoverHomeScreenState extends State<CoverHomeScreen> with WidgetsBindingOb
                         const SizedBox(height: 8),
                         Row(
                           children: [
+                            Expanded(
+                              child: FilledButton.icon(
+                                onPressed: () {
+                                  Navigator.pop(ctx);
+                                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MyCloudBrowserScreen()));
+                                },
+                                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0284C7)),
+                                icon: const Icon(Icons.cloud_outlined, size: 18),
+                                label: const Text('☁️ خزنة الكلاود', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
                             Expanded(
                               child: OutlinedButton.icon(
                                 onPressed: () {
