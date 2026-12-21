@@ -960,6 +960,13 @@ object MyCloudUploader {
     }
 
     /** Downloads a cloud file to local cache for fullscreen playback or 30s clipping. */
+    fun getStreamInfo(ctx: Context, fileId: String): Map<String, Any?> {
+        val tok = validToken(ctx) ?: throw IllegalStateException("سجّل دخول My Cloud Home")
+        val base = sdkBase(ctx)
+        val url = "$base/sdk/v2/files/${URLEncoder.encode(fileId, "UTF-8")}/content"
+        return mapOf("ok" to true, "url" to url, "token" to tok)
+    }
+
     fun downloadCloudToCache(ctx: Context, fileId: String, fileName: String): String {
         val tok = validToken(ctx) ?: throw IllegalStateException("سجّل دخول My Cloud Home")
         val base = sdkBase(ctx)
@@ -1209,8 +1216,11 @@ object MyCloudUploader {
             return null to 0L
         }
         val key = id.toString()
-        var uploadUrl = sessions.optString(key).takeIf { it.isNotEmpty() }
-        var fid = uploadUrl?.substringAfter("/sdk/v2/files/")?.substringBefore("/") ?: ""
+        // Always start a fresh resumable session when uploading from offset 0 to avoid corrupted chunks.
+        sessions.remove(key)
+        p.edit().putString(K_SESSIONS, sessions.toString()).apply()
+        var uploadUrl: String? = null
+        var fid = ""
         var offset = 0L
         if (uploadUrl == null) {
             val meta = JSONObject().put("name", name).put("parentID", parentId).put("mimeType", "video/mp4").toString()

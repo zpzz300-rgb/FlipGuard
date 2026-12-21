@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../services/hub_bridge.dart';
 import '../theme.dart';
 import 'branches_screen.dart';
+import 'multi_dvr_screen.dart';
 import 'my_cloud_browser_screen.dart';
 
 /// "مشاهدة": watch the cameras linked to this phone, link a new one (QR or 6-digit code),
@@ -411,6 +412,11 @@ class _WatchTabState extends State<WatchTab> {
                   spacing: 6,
                   runSpacing: 6,
                   children: [
+                    ActionChip(
+                      avatar: const Icon(Icons.grid_view_rounded, size: 17),
+                      label: const Text('🎬 مراجعة DVR (كاميرتين مع بعض)'),
+                      onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MultiDvrScreen())),
+                    ),
                     ActionChip(
                       avatar: const Icon(Icons.cloud_outlined, size: 17),
                       label: const Text('☁️ خزنة الكلاود'),

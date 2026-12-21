@@ -259,6 +259,17 @@ class MainActivity : FlutterActivity() {
                             runOnUiThread { result.success(res) }
                         }
                     }
+                    "myCloudStreamInfo" -> {
+                        val fid = call.argument<String>("fileId") ?: ""
+                        bgExecutor.execute {
+                            val res = try {
+                                MyCloudUploader.getStreamInfo(this, fid)
+                            } catch (t: Throwable) {
+                                mapOf("ok" to false, "error" to (t.message ?: "خطأ"))
+                            }
+                            runOnUiThread { result.success(res) }
+                        }
+                    }
                     "myCloudDownloadPlay" -> {
                         val fid = call.argument<String>("fileId") ?: ""
                         val fname = call.argument<String>("fileName") ?: "video.mp4"

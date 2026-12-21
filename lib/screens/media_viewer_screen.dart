@@ -15,6 +15,7 @@ class MediaViewerScreen extends StatefulWidget {
   final int height;
   final List<Map<String, dynamic>> playlist;
   final int initialIndex;
+  final Map<String, String>? httpHeaders;
 
   const MediaViewerScreen({
     super.key,
@@ -26,6 +27,7 @@ class MediaViewerScreen extends StatefulWidget {
     required this.height,
     this.playlist = const [],
     this.initialIndex = 0,
+    this.httpHeaders,
   });
 
   @override
@@ -152,7 +154,10 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   Future<void> _openVideo() async {
     if (defaultTargetPlatform != TargetPlatform.android) return;
     try {
-      final r = await _ch.invokeMethod<Map>('create', {'uri': _curUri});
+      final r = await _ch.invokeMethod<Map>('create', {
+        'uri': _curUri,
+        if (widget.httpHeaders != null) 'headers': widget.httpHeaders,
+      });
       final id = (r?['id'] as num?)?.toInt();
       if (id == null || !mounted) {
         if (id != null) _ch.invokeMethod('dispose', {'id': id});

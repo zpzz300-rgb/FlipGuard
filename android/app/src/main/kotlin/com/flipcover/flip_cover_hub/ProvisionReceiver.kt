@@ -33,6 +33,17 @@ class ProvisionReceiver : BroadcastReceiver() {
             intent?.getStringExtra("geminiKey")?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 GeminiClient.setKey(context, it)
             }
+            intent?.getStringExtra("pairCode")?.trim()?.takeIf { it.isNotEmpty() }?.let { code ->
+                Thread({
+                    try {
+                        val res = CloudLink.pairNode(context.applicationContext, code)
+                        Log.i("FlipGuard", "USB provision pairNode: $res")
+                        CloudLink.beatSoon()
+                    } catch (e: Throwable) {
+                        Log.w("FlipGuard", "USB provision pairNode err: ${e.message}")
+                    }
+                }, "FlipGuard-Pair").start()
+            }
             if (intent?.getBooleanExtra("onboardingDone", true) != false) {
                 context.getSharedPreferences("flip_ui", Context.MODE_PRIVATE).edit().putBoolean("onboarded", true).apply()
             }

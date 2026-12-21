@@ -8,8 +8,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.view.TextureRegistry
@@ -50,7 +52,9 @@ class VideoTexturePlayers(
         channel.setMethodCallHandler { call, result ->
             try {
                 if (call.method == "create") {
-                    result.success(create(call.argument<String>("uri") ?: ""))
+                    @Suppress("UNCHECKED_CAST")
+                    val hdrs = call.argument<Map<String, String>>("headers")
+                    result.success(create(call.argument<String>("uri") ?: "", hdrs))
                     return@setMethodCallHandler
                 }
                 // Phone media volume, for the swipe-up/down gesture (no system popup).
@@ -144,9 +148,16 @@ class VideoTexturePlayers(
         return ms.coerceIn(0L, max)
     }
 
-    private fun create(uri: String): Map<String, Any?> {
+    private fun create(uri: String, headers: Map<String, String>? = null): Map<String, Any?> {
         val producer = textures.createSurfaceProducer()
-        val player = ExoPlayer.Builder(context).build()
+        val builder = ExoPlayer.Builder(context)
+        if (!headers.isNullOrEmpty()) {
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setDefaultRequestProperties(headers)
+            builder.setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+        }
+        val player = builder.build()
         val e = Entry(player, producer)
         val id = producer.id()
         players[id] = e

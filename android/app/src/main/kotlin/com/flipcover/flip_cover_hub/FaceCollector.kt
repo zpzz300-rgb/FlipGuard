@@ -169,12 +169,12 @@ class FaceCollector(private val ctx: Context) {
         for (f in faces) {
             val b = f.boundingBox
             val realW = b.width() / up
-            if (realW < 34f || b.height() / up < 34f) continue
-            // Reject side profiles and heavily tilted heads: only keep clear frontal faces.
-            if (abs(f.headEulerAngleY) > 22f || abs(f.headEulerAngleZ) > 25f) continue
+            if (realW < 26f || b.height() / up < 26f) continue
+            // Reject steep side profiles while allowing natural counter angles.
+            if (abs(f.headEulerAngleY) > 32f || abs(f.headEulerAngleZ) > 30f) continue
             val crop = cropWithMargin(img, b) ?: continue
             val sharp = sharpness(crop)
-            if (sharp < 55f) {
+            if (sharp < 35f) {
                 crop.recycle()
                 continue
             }

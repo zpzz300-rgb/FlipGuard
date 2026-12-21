@@ -86,6 +86,31 @@ class _MyCloudBrowserScreenState extends State<MyCloudBrowserScreen> {
     final name = (it['name'] as String?) ?? 'ملف';
     final mime = (it['mimeType'] as String?) ?? '';
     final isVid = mime.startsWith('video') || name.toLowerCase().endsWith('.mp4');
+    if (isVid) {
+      final sRes = await _bridge.myCloudStreamInfo(id);
+      if (sRes['ok'] == true && (sRes['url'] as String? ?? '').isNotEmpty) {
+        if (!mounted) return;
+        final url = sRes['url'] as String;
+        final tok = (sRes['token'] as String?) ?? '';
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => Theme(
+              data: Fg.videoTheme(),
+              child: MediaViewerScreen(
+                uri: url,
+                path: '',
+                name: name,
+                isVideo: true,
+                width: 0,
+                height: 0,
+                httpHeaders: tok.isNotEmpty ? {'Authorization': 'Bearer $tok'} : null,
+              ),
+            ),
+          ),
+        );
+        return;
+      }
+    }
     _snack('⏳ جاري فتح $name من الكلاود هوم...');
     final res = await _bridge.myCloudDownloadPlay(id, name);
     if (!mounted) return;

@@ -679,6 +679,9 @@ class HubBridge {
   Future<Map<String, dynamic>> myCloudPinImportant(String uri, String label) async =>
       _map(await _methods.invokeMethod('myCloudPinImportant', {'uri': uri, 'label': label}));
 
+  Future<Map<String, dynamic>> myCloudStreamInfo(String fileId) async =>
+      _map(await _methods.invokeMethod('myCloudStreamInfo', {'fileId': fileId}));
+
   Future<Map<String, dynamic>> myCloudDownloadPlay(String fileId, String fileName) async =>
       _map(await _methods.invokeMethod('myCloudDownloadPlay', {'fileId': fileId, 'fileName': fileName}));
 
