@@ -44,6 +44,7 @@
         android:label="FlipGuard"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true"
         android:resizeableActivity="true">
 
         <meta-data
