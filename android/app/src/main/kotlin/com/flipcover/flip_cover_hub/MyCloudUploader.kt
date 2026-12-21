@@ -513,8 +513,25 @@ object MyCloudUploader {
 
     private fun createFolder(base: String, tok: String, parentId: String, name: String): String {
         val meta = JSONObject().put("name", name).put("parentID", parentId).put("mimeType", FOLDER_MIME).toString()
-        val r = http("POST", "$base/sdk/v2/files", tok, meta)
-        if (r.code !in 200..299) throw IllegalStateException("folder HTTP ${r.code}")
+        val boundary = "fgboundary" + System.currentTimeMillis()
+        val mpBody = "--$boundary\r\n" +
+            "Content-Type: application/json; charset=utf-8\r\n\r\n" +
+            "$meta\r\n" +
+            "--$boundary--\r\n"
+        var r = http("POST", "$base/sdk/v2/files?resolveNameConflict=true", tok, mpBody, "multipart/related; boundary=$boundary")
+        if (r.code !in 200..299) {
+            r = http("POST", "$base/sdk/v2/files", tok, meta, "application/json")
+        }
+        if (r.code !in 200..299) {
+            // Try parentId lowercase / omit root as final fallback
+            val meta2 = JSONObject().put("name", name).put("parentId", parentId).put("mimeType", FOLDER_MIME).toString()
+            val mp2 = "--$boundary\r\nContent-Type: application/json; charset=utf-8\r\n\r\n$meta2\r\n--$boundary--\r\n"
+            r = http("POST", "$base/sdk/v2/files", tok, mp2, "multipart/related; boundary=$boundary")
+        }
+        if (r.code !in 200..299) {
+            val hint = r.body.take(100).replace("\n", " ")
+            throw IllegalStateException("folder HTTP ${r.code} $hint".trim())
+        }
         val loc = r.headers.entries.firstOrNull { it.key.equals("Location", true) }?.value?.firstOrNull()
         if (!loc.isNullOrBlank()) return loc.substringAfterLast('/')
         return findFolder(base, tok, parentId, name) ?: JSONObject(r.body).optString("id")
