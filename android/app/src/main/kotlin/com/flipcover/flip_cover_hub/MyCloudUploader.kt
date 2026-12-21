@@ -107,6 +107,45 @@ object MyCloudUploader {
     fun localIp(ctx: Context) = (prefs(ctx).getString(K_LOCAL_IP, "192.168.1.107") ?: "192.168.1.107").trim().ifEmpty { "192.168.1.107" }
     fun hasVaultPin(ctx: Context) = !prefs(ctx).getString(K_VAULT_PIN, "").isNullOrEmpty()
 
+    /** Compact auth bundle for syncing the owner's My Cloud Home login to branch phones via QR / LAN. */
+    fun exportAuthBundle(ctx: Context): JSONObject? {
+        val p = prefs(ctx)
+        val refresh = p.getString(K_REFRESH, null) ?: ""
+        val access = p.getString(K_ACCESS, null) ?: ""
+        if (refresh.isEmpty() && access.isEmpty()) return null
+        return JSONObject()
+            .put("at", access)
+            .put("rt", refresh)
+            .put("ex", p.getLong(K_EXPIRES_MS, 0L))
+            .put("ip", localIp(ctx))
+            .put("sb", p.getString(K_SDK_BASE, "") ?: "")
+            .put("dn", p.getString(K_DEVICE_NAME, "") ?: "")
+            .put("em", p.getString(K_EMAIL, "") ?: "")
+            .put("um", p.getString(K_UPLOAD_MODE, "hybrid") ?: "hybrid")
+            .put("en", true)
+    }
+
+    /** Applies a My Cloud Home auth bundle from the owner phone and starts scheduled Wi-Fi backup. */
+    fun importAuthBundle(ctx: Context, j: JSONObject): Boolean {
+        val at = j.optString("at")
+        val rt = j.optString("rt")
+        if (at.isEmpty() && rt.isEmpty()) return false
+        val ed = prefs(ctx).edit()
+            .putString(K_ACCESS, at)
+            .putString(K_REFRESH, rt)
+            .putLong(K_EXPIRES_MS, j.optLong("ex", 0L))
+            .putBoolean(K_ENABLED, j.optBoolean("en", true))
+            .putBoolean(K_WIFI_ONLY, true)
+        j.optString("ip").trim().takeIf { it.isNotEmpty() }?.let { ed.putString(K_LOCAL_IP, it) }
+        j.optString("sb").trim().takeIf { it.isNotEmpty() }?.let { ed.putString(K_SDK_BASE, it) }
+        j.optString("dn").trim().takeIf { it.isNotEmpty() }?.let { ed.putString(K_DEVICE_NAME, it) }
+        j.optString("em").trim().takeIf { it.isNotEmpty() }?.let { ed.putString(K_EMAIL, it) }
+        j.optString("um").trim().takeIf { it in listOf("hybrid", "direct", "compressed") }?.let { ed.putString(K_UPLOAD_MODE, it) }
+        ed.putString(K_LAST_RESULT, "اتربط تلقائي من موبايل المالك").apply()
+        try { scheduleJobs(ctx) } catch (_: Exception) {}
+        return true
+    }
+
     fun status(ctx: Context): Map<String, Any?> {
         val p = prefs(ctx)
         val connected = !p.getString(K_REFRESH, null).isNullOrEmpty() || !p.getString(K_ACCESS, null).isNullOrEmpty()

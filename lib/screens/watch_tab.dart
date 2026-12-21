@@ -417,9 +417,9 @@ class _WatchTabState extends State<WatchTab> {
                     ),
                     ActionChip(
                       avatar: const Icon(Icons.auto_awesome, size: 17),
-                      label: const Text('🤖 توزيع Gemini للكل'),
+                      label: const Text('🤖 توزيع الإعدادات (Gemini + TURN + Cloud)'),
                       onPressed: () async {
-                        _snack('🤖 جاري توزيع مفتاح Gemini على الأجهزة...');
+                        _snack('🤖 جاري توزيع Gemini + TURN + My Cloud على الأجهزة...');
                         final r = await bridge.geminiDistributeAll();
                         if (mounted) _snack('${r['msg'] ?? ''}');
                         _probeLan();

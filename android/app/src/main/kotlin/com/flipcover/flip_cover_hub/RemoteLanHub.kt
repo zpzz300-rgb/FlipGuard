@@ -333,13 +333,19 @@ object RemoteLanHub {
         }
     }
 
-    /** Pushes the owner's current Gemini API key to every reachable paired device on LAN. */
+    /** Pushes the owner's Gemini key, TURN relay config, and My Cloud Home login to every reachable paired device on LAN. */
     fun distributeGeminiKey(ctx: Context): Map<String, Any?> {
         val key = GeminiClient.key(ctx)
         val b64 = Base64.encodeToString(key.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        val turnJson = TurnCreds.exportBundle(ctx)?.toString()
+        val turnB64 = turnJson?.let { Base64.encodeToString(it.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING) }
+        val mcJson = MyCloudUploader.exportAuthBundle(ctx)?.toString()
+        val mcB64 = mcJson?.let { Base64.encodeToString(it.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING) }
         val cams = PairingManager.list(ctx)
         if (cams.isEmpty()) return mapOf("ok" to true, "synced" to 0, "total" to 0, "msg" to "مفيش موبايلات مربوطة حالياً")
         var synced = 0
+        var turnSynced = 0
+        var mcSynced = 0
         val names = ArrayList<String>()
         for (c in cams) {
             val id = c["id"] as? String ?: continue
@@ -347,13 +353,25 @@ object RemoteLanHub {
             if (r["ok"] == true) {
                 synced++
                 names.add("${c["name"] ?: id}")
+                if (turnB64 != null) {
+                    val rt = runOneTap(ctx, id, "rmt:syncturn:$turnB64", 4000L)
+                    if (rt["ok"] == true) turnSynced++
+                }
+                if (mcB64 != null) {
+                    val rm = runOneTap(ctx, id, "rmt:syncmycloud:$mcB64", 4500L)
+                    if (rm["ok"] == true) mcSynced++
+                }
             }
         }
+        val parts = ArrayList<String>()
+        if (key.isNotEmpty()) parts.add("Gemini ($synced)")
+        if (turnB64 != null) parts.add("TURN ($turnSynced)")
+        if (mcB64 != null) parts.add("My Cloud ($mcSynced)")
         val msg = if (synced > 0) {
-            if (key.isEmpty()) "🗑️ اتشال مفتاح Gemini من $synced موبايل"
-            else "🤖 تم توزيع مفتاح Gemini على $synced/${cams.size} جهاز (${names.joinToString("، ")})"
+            if (parts.isEmpty()) "✓ اتحدّث $synced/${cams.size} جهاز (${names.joinToString("، ")})"
+            else "✅ اتوزّع [${parts.joinToString(" + ")}] على: ${names.joinToString("، ")}"
         } else {
-            "⚠️ مفيش جهاز متصل على الواي فاي دلوقتي؛ أول ما تفتح أي موبايل هيتبعتله المفتاح تلقائي."
+            "⚠️ مفيش جهاز متصل على الواي فاي دلوقتي؛ أول ما تفتح أي موبايل هياخد الإعدادات."
         }
         return mapOf("ok" to (synced > 0), "synced" to synced, "total" to cams.size, "msg" to msg)
     }

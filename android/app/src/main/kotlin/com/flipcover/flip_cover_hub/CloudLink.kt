@@ -281,6 +281,8 @@ object CloudLink {
             (c["tgToken"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { j.put("tt", it) }
             (c["tgChatId"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { j.put("tc", it) }
             GeminiClient.key(ctx).trim().takeIf { it.isNotEmpty() }?.let { j.put("gk", it) }
+            TurnCreds.exportBundle(ctx)?.let { j.put("tn", it) }
+            MyCloudUploader.exportAuthBundle(ctx)?.let { j.put("mc", it) }
             val ws = CctvPrefs.getWindows(ctx)
             val arr = JSONArray()
             ws.forEach { w ->
@@ -379,6 +381,9 @@ object CloudLink {
             "faceShots" to (j?.optBoolean("fs", true) ?: true)
         )
         if (place.isNotBlank()) cfg["camLabel"] = place.take(40)
+        j?.optString("gk")?.trim()?.takeIf { it.isNotEmpty() }?.let { GeminiClient.setKey(ctx, it) }
+        j?.optJSONObject("tn")?.let { try { TurnCreds.importBundle(ctx, it) } catch (_: Exception) {} }
+        j?.optJSONObject("mc")?.let { try { MyCloudUploader.importAuthBundle(ctx, it) } catch (_: Exception) {} }
 
         val windows = ArrayList<CctvScheduleWindow>()
         val wArr = j?.optJSONArray("w")

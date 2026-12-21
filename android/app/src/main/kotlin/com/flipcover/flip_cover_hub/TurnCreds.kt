@@ -25,6 +25,34 @@ object TurnCreds {
 
     fun mode(ctx: Context) = prefs(ctx).getString("mode", "off") ?: "off" // off | cloudflare | static
 
+    /** Compact TURN config bundle for syncing from owner phone to branch phones via QR / LAN. */
+    fun exportBundle(ctx: Context): JSONObject? {
+        val m = mode(ctx)
+        if (m == "off") return null
+        val p = prefs(ctx)
+        return JSONObject()
+            .put("m", m)
+            .put("ck", p.getString("cf_key", "") ?: "")
+            .put("ct", p.getString("cf_token", "") ?: "")
+            .put("u", p.getString("urls", "") ?: "")
+            .put("un", p.getString("user", "") ?: "")
+            .put("pw", p.getString("pass", "") ?: "")
+    }
+
+    /** Applies a TURN config bundle received from the owner phone. */
+    fun importBundle(ctx: Context, j: JSONObject): Boolean {
+        val m = j.optString("m")
+        if (m !in listOf("off", "cloudflare", "static")) return false
+        val map = mutableMapOf<String, String>("turnMode" to m)
+        j.optString("ck").takeIf { it.isNotBlank() }?.let { map["turnCfKeyId"] = it }
+        j.optString("ct").takeIf { it.isNotBlank() }?.let { map["turnCfToken"] = it }
+        j.optString("u").takeIf { it.isNotBlank() }?.let { map["turnUrls"] = it }
+        j.optString("un").takeIf { it.isNotBlank() }?.let { map["turnUser"] = it }
+        j.optString("pw").takeIf { it.isNotBlank() }?.let { map["turnPass"] = it }
+        save(ctx, map)
+        return true
+    }
+
     fun config(ctx: Context): Map<String, Any> {
         val p = prefs(ctx)
         return mapOf(

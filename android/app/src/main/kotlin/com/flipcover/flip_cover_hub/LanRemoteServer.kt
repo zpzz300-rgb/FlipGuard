@@ -571,6 +571,18 @@ object LanRemoteServer {
                             )
                             pushStatus()
                         }
+                        cmd.startsWith("rmt:syncturn:") -> {
+                            val raw = decodeB64(cmd.removePrefix("rmt:syncturn:")).trim()
+                            val ok = try { TurnCreds.importBundle(app, JSONObject(raw)) } catch (_: Exception) { false }
+                            val myName = PairingManager.displayCamName(app)
+                            sendJson(JSONObject().put("type", "note").put("msg", if (ok) "🌐 تم حفظ TURN على $myName" else "⚠️ تعذّر حفظ TURN"))
+                        }
+                        cmd.startsWith("rmt:syncmycloud:") -> {
+                            val raw = decodeB64(cmd.removePrefix("rmt:syncmycloud:")).trim()
+                            val ok = try { MyCloudUploader.importAuthBundle(app, JSONObject(raw)) } catch (_: Exception) { false }
+                            val myName = PairingManager.displayCamName(app)
+                            sendJson(JSONObject().put("type", "note").put("msg", if (ok) "☁️ تم ربط My Cloud Home على $myName" else "⚠️ تعذّر ربط My Cloud Home"))
+                        }
                         cmd.startsWith("rmt:") -> {
                             val a11y = FlipRemoteAccessibility.instance
                             if (cmd == "rmt:nav:wake") {
