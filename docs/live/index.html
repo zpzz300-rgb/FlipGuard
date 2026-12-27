@@ -845,6 +845,18 @@ async function post(obj) {
     if (code > 0) throw new Error('HTTP ' + code);
     throw new Error('network');
   }
+  // On Windows PC browsers, try ShabhControl's loopback ntfy relay first (strips Origin so ntfy.sh returns 200).
+  try {
+    const ac = new AbortController();
+    const tm = setTimeout(() => ac.abort(), 3500);
+    const localRes = await fetch(`http://127.0.0.1:47192/ntfy/${topic}`, {
+      method: 'POST',
+      body: sealed,
+      signal: ac.signal,
+    });
+    clearTimeout(tm);
+    if (localRes.ok) return;
+  } catch (e) {}
   const res = await fetch(`${NTFY}/${topic}`, { method: 'POST', body: sealed });
   if (!res.ok) throw new Error('HTTP ' + res.status);
 }
